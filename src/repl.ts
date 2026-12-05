@@ -734,7 +734,7 @@ async function realOnDelegate(
   task: string,
   tools: string[],
   _budget?: any,
-): Promise<{ summary: string; confidence: string; success: boolean }> {
+): Promise<{ summary: string; confidence: string; success: boolean; tokensUsed?: number }> {
   if (!subtaskRegistry) return { summary: "Delegation unavailable (subtasks not initialized).", confidence: "low", success: false };
   const wrapped = `[Recipe step agent: ${agentId}]\n\n${task}`;
   const ticket = subtaskRegistry.spawn(wrapped, tools);
@@ -744,8 +744,8 @@ async function realOnDelegate(
     state = subtaskRegistry.poll(ticket);
   }
   if (!state) return { summary: "(worker lost)", confidence: "low", success: false };
-  if (state.status === "failed") return { summary: state.error || "step failed", confidence: "low", success: false };
-  return { summary: state.result || "", confidence: state.tokensUsed > 400 ? "high" : "medium", success: true };
+  if (state.status === "failed") return { summary: state.error || "step failed", confidence: "low", success: false, tokensUsed: state.tokensUsed };
+  return { summary: state.result || "", confidence: state.tokensUsed > 400 ? "high" : "medium", success: true, tokensUsed: state.tokensUsed };
 }
 
 /** Synchronous sleep — used by git retry backoff (execSync is sync, so consistent). */
@@ -2569,8 +2569,8 @@ export async function bootstrap(): Promise<EngineHandle> {
   const patchT=(fqn:string,fn:any)=>{const t=toolRegistry.resolve(fqn);if(t)(t as any).execute=fn;};
   patchT("ouroboros:load_skill",async(a:any)=>{const n=a.skill_name as string;const c=skillInstaller?.loadFullContent(n);return c?{success:true,output:c.slice(0,12000)}:{success:false,output:"",error:`Skill '${n}' not installed.`};});
   patchT("ouroboros:memory",async(a:any)=>{const op=a.operation as string||"search";const r:string[]=[];if(op==="search"||op==="recall"){const m=memoryStorage?.query((a.query as string)||"",(a.limit as number)||5)||[];r.push(...m.map((x:any)=>`[${x.confidence.replace(/_/g," ")}] ${x.fact}`));}if(op==="list"){const c=memoryStorage?.counts();r.push(`Working: ${c?.working||0}, Long-term: ${c?.longterm||0}`);}return{success:true,output:r.length>0?r.join("\n"):"No memories found."};});
-  patchT("ouroboros:plan_tasks",async(a:any)=>{const items=JSON.parse(a.tasks as string);todoList=items.map((t:any,i:number)=>({id:i+1,content:t.content||t,status:"pending"as const}));for(const t of items){taskRegistry.createTask({description:t.content||t,expectedDeliverable:"summary" as any});} try{emitEngine({type:"todo",todos:todoList.map(t=>({id:t.id,content:t.content,status:t.status}))});}catch{} return{success:true,output:`Plan: ${todoList.length} tasks.\n`+todoList.map(t=>`  ${t.id}. [ ] ${t.content}`).join("\n")};});
-  patchT("ouroboros:update_todo",async(a:any)=>{const id=a.id as number,st=a.status as string,t=todoList.find(x=>x.id===id);if(!t)return{success:false,output:"",error:`Task #${id} not found`};t.status=st as any;if(st==="completed"){const tasks=taskRegistry.getAllTasks();const match=tasks.find(tt=>tt.description===t.content);if(match)match.status="completed";} try{emitEngine({type:"todo",todos:todoList.map(tt=>({id:tt.id,content:tt.content,status:tt.status}))});}catch{} return{success:true,output:`${st==="completed"?"✓":"◉"} Task #${id}: ${t.content} → ${st}`};});
+  patchT("ouroboros:plan_tasks",async(a:any)=>{const items=JSON.parse(a.tasks as string);todoList=items.map((t:any,i:number)=>({id:i+1,content:t.content||t,status:"pending"as const}));items.forEach((t:any,i:number)=>taskRegistry.createTask({taskId:String(i+1),description:t.content||t,expectedDeliverable:"summary" as any})); try{emitEngine({type:"todo",todos:todoList.map(t=>({id:t.id,content:t.content,status:t.status}))});}catch{} return{success:true,output:`Plan: ${todoList.length} tasks.\n`+todoList.map(t=>`  ${t.id}. [ ] ${t.content}`).join("\n")};});
+  patchT("ouroboros:update_todo",async(a:any)=>{const id=a.id as number,st=a.status as string,t=todoList.find(x=>x.id===id);if(!t)return{success:false,output:"",error:`Task #${id} not found`};t.status=st as any;taskRegistry.updateStatus(String(id),st as any); try{emitEngine({type:"todo",todos:todoList.map(tt=>({id:tt.id,content:tt.content,status:tt.status}))});}catch{} return{success:true,output:`${st==="completed"?"✓":"◉"} Task #${id}: ${t.content} → ${st}`};});
   patchT("ouroboros:save_memory",async(a:any)=>{const s:any=(a.scope as string)||((a.category as string)==="user_preference"?"global":`project:${sessionId}`);const m=memoryStorage.write({fact:a.fact as string,category:(a.category as any)||"general",scope:s,source:{agentId:"coordinator",sessionId},confidence:"auto_high"} as any);memoryStorage.flushToDisk();return{success:true,output:`Saved: [${m.category}] ${m.fact}`};});
   patchT("ouroboros:correct_memory",async(a:any)=>{const n=memoryStorage.forget(a.old_pattern as string);memoryStorage.write({fact:a.corrected_fact as string,category:"correction",scope:"project",source:{agentId:"coordinator",sessionId},confidence:"auto_high"} as any);memoryStorage.flushToDisk();return{success:true,output:`Corrected: removed ${n} old memories, saved new fact.`};});
   // Workspace write gate (P1-D): system paths hard-blocked; out-of-workspace → permission prompt.

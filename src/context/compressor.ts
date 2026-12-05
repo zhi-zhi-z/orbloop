@@ -5,7 +5,11 @@
 // Layer 2: Snip Compact (dropping old conversation turns)
 // =============================================================================
 
+import { appendFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import type { FormattedMessage } from "../types/messages.js";
+import { estimateTokenCount } from "../llm/token-counter.js";
+import { dataPath } from "../data-home.js";
 
 // ---- Layer 1: Tool Result Budget -------------------------------------------
 
@@ -224,8 +228,10 @@ export function checkAndCompress(
     return msg;
   });
 
-  // Re-estimate after Layer 1
-  const afterL1Tokens = estimatedTokens; // Could re-estimate, but heuristic is cheap
+  // Re-estimate after Layer 1: truncation may have freed a lot of room, and
+  // deciding L2 on the pre-truncation number would snip turns although the
+  // history now fits the budget.
+  const afterL1Tokens = estimateTokenCount(layer1Messages as any);
   const threshold = maxTokens * compressThreshold;
 
   // Layer 2: Snip compact
@@ -265,6 +271,30 @@ export interface MicrocompactResult {
 }
 
 /**
+ * Tokenize a task description into relevance keywords for L3.
+ *
+ * Latin text splits on whitespace/punctuation. CJK text carries no spaces, so
+ * `split(/\s+/)` alone would turn a whole Chinese sentence into ONE token and
+ * make every tool result irrelevant — L3 then silently does nothing. CJK is
+ * therefore cut into overlapping bigrams (single chars as a fallback), mirroring
+ * memory/storage.ts's tokenizer.
+ */
+export function tokenizeForRelevance(text: string): string[] {
+  const lower = String(text || "").toLowerCase();
+  const tokens: string[] = [];
+  const words = lower.match(/[a-z0-9_]+/g) || [];
+  for (const w of words) if (w.length > 1) tokens.push(w);
+
+  const cjk = lower.match(/[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/g)?.join("") || "";
+  if (cjk.length > 1) {
+    for (let i = 0; i < cjk.length - 1; i++) tokens.push(cjk.slice(i, i + 2));
+  } else if (cjk.length === 1) {
+    tokens.push(cjk);
+  }
+  return [...new Set(tokens)];
+}
+
+/**
  * L3: Microcompact — scan tool_result blocks, remove those with low relevance
  * to the current task description. Keeps results referenced by subsequent calls.
  */
@@ -273,7 +303,7 @@ export function microcompact(
   taskDescription: string,
   relevanceThreshold: number = 0.3,
 ): MicrocompactResult {
-  const taskKeywords = taskDescription.toLowerCase().split(/\s+/).filter((k) => k.length > 2);
+  const taskKeywords = tokenizeForRelevance(taskDescription);
   if (taskKeywords.length === 0) return { messages, removedCount: 0, removedIds: [] };
 
   const removedIds: string[] = [];
@@ -431,6 +461,9 @@ function buildEpisodeSummary(messages: FormattedMessage[]): string {
 
 // =============================================================================
 // Layer 5: Auto-Compact — LLM-powered conversation summarization (Phase 4)
+//
+// Originals are archived to <dataHome>/context-archive/<day>.jsonl before the
+// summary replaces them — the same non-destructive guarantee L4 gives.
 // =============================================================================
 
 export interface AutoCompactResult {
@@ -438,6 +471,22 @@ export interface AutoCompactResult {
   summary: string;
   originalMessageCount: number;
   compactedMessageCount: number;
+}
+
+/** Best-effort archive of the pre-compaction messages. Never blocks L5. */
+function archiveOriginalMessages(messages: FormattedMessage[]): void {
+  try {
+    const dir = dataPath("context-archive");
+    mkdirSync(dir, { recursive: true });
+    const day = new Date().toISOString().slice(0, 10);
+    appendFileSync(
+      join(dir, `compact-${day}.jsonl`),
+      JSON.stringify({ archivedAt: Date.now(), messageCount: messages.length, messages }) + "\n",
+      "utf-8",
+    );
+  } catch {
+    /* archival is best-effort — compaction must still proceed */
+  }
 }
 
 /**
@@ -450,6 +499,7 @@ export async function autoCompact(
   provider: { call: (params: any) => AsyncGenerator<{ type: string; delta?: string }> },
 ): Promise<AutoCompactResult> {
   const originalCount = messages.length;
+  archiveOriginalMessages(messages);
   const conversationText = messages
     .map((m) => `[${m.role}] ${m.content.slice(0, 500)}`)
     .join("\n");

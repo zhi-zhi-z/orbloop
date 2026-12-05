@@ -23,8 +23,27 @@ export interface AssemblySources {
 }
 
 
-function createSystemMessage(obj: any): any { return { role: obj.role || "system", content: obj.content || "" }; }
-function applyContextPolicy(msgs: any[], _policy: any, _agentId: string): any[] { return msgs; }
+function createSystemMessage(obj: any): any {
+  return { role: obj.role || "system", content: obj.content || "", agentId: obj.agentId };
+}
+
+/**
+ * Apply an agent's context policy to the injected conversation history.
+ *   none     — inject no history (the agent works from its prompt + project context)
+ *   snapshot — inject only the last `maxSnapshotMessages` (default 10)
+ *   clean    — inject no history; assemble() swaps in `cleanSystemPrompt` at step 1
+ * Unknown levels fall back to "snapshot" so a typo never leaks the full history.
+ */
+function applyContextPolicy(msgs: any[], policy: any, _agentId: string): any[] {
+  if (!Array.isArray(msgs) || msgs.length === 0) return [];
+  const level = policy?.level ?? "snapshot";
+  if (level === "none" || level === "clean") return [];
+  const max =
+    typeof policy?.maxSnapshotMessages === "number" && policy.maxSnapshotMessages > 0
+      ? policy.maxSnapshotMessages
+      : 10;
+  return msgs.length <= max ? msgs : msgs.slice(-max);
+}
 
 export class ContextAssembler {
   private cache = new Map<string, { messages: UnifiedMessage[]; version: number }>();
@@ -52,9 +71,13 @@ export class ContextAssembler {
 
     const messages: UnifiedMessage[] = [];
 
-    // Step 1: System prompt
+    // Step 1: System prompt ("clean" policy swaps in the contract's own prompt)
+    const basePrompt =
+      contract.contextPolicy?.level === "clean" && contract.contextPolicy.cleanSystemPrompt
+        ? contract.contextPolicy.cleanSystemPrompt
+        : sources.systemPrompt;
     const systemPrompt = this.buildSystemPrompt(
-      sources.systemPrompt,
+      basePrompt,
       sources.claudeMdRules,
       mergeStrategy,
     );

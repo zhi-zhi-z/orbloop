@@ -18,7 +18,9 @@
   "scripts": {
     "dev": "tsx src/repl.ts",
     "build": "tsc",
-    "start": "node dist/repl.js"
+    "start": "node dist/repl.js",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx tests/run.ts"
   },
   "repository": {
     "type": "git",
