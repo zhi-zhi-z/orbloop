@@ -19,7 +19,7 @@ CLI-native AI agent with full terminal integration. Built with TypeScript, runs 
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/chenyb-svg/ouroboros-agent.git
+git clone https://github.com/zhi-zhi-z/ouroboros-agent.git
 cd ouroboros-agent
 
 # 2. 一键安装
