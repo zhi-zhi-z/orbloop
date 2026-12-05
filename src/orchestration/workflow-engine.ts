@@ -7,11 +7,21 @@ import type { WorkflowDefinition, WorkflowStep, WorkflowInstanceState, WorkflowS
 import type { ParsedSlashCommand } from "../cli/slash-parser.js";
 import type { EventBus } from "../bus/event-bus.js";
 
+export interface StepDelegateResult {
+  summary: string;
+  confidence: string;
+  success: boolean;
+  artifacts?: string[];
+  details?: string;
+  /** Tokens the step consumed — used for real per-step accounting. */
+  tokensUsed?: number;
+}
+
 export class WorkflowEngine {
   private instances = new Map<string, WorkflowInstanceState>();
   private bus: EventBus;
   private sessionId: string;
-  private onDelegate: (agentId: string, task: string, tools: string[], budget?: any) => Promise<{ summary: string; confidence: string; success: boolean; artifacts?: string[]; details?: string }>;
+  private onDelegate: (agentId: string, task: string, tools: string[], budget?: any) => Promise<StepDelegateResult>;
   private onRender: (text: string) => void;
   private resumeResolver: (() => void) | null = null;
 
@@ -19,7 +29,7 @@ export class WorkflowEngine {
     bus: EventBus,
     sessionId: string,
     callbacks: {
-      onDelegate: (agentId: string, task: string, tools: string[], budget?: any) => Promise<{ summary: string; confidence: string; success: boolean; artifacts?: string[]; details?: string }>;
+      onDelegate: (agentId: string, task: string, tools: string[], budget?: any) => Promise<StepDelegateResult>;
       onRender: (text: string) => void;
     },
   ) {
@@ -142,7 +152,7 @@ export class WorkflowEngine {
           summary: result.summary,
           confidence: result.confidence,
         };
-        stepState.tokensUsed = 100; // mock
+        stepState.tokensUsed = result.tokensUsed ?? 0;
 
         // Store output in shared state
         if (step.outputKey) {
@@ -244,6 +254,7 @@ export class WorkflowEngine {
           const result = await this.onDelegate(step.agent, prompt, step.tools ?? [], step.budget);
           stepState.status = "completed";
           stepState.result = { summary: result.summary, confidence: result.confidence };
+          stepState.tokensUsed = result.tokensUsed ?? 0;
           if (step.outputKey) state.sharedState[step.outputKey] = result.summary;
           state.sharedState[`${step.id}.output.summary`] = result.summary;
           const idx = state.steps.findIndex((ss) => ss.stepId === step.id);
@@ -273,36 +284,47 @@ export class WorkflowEngine {
    * References resolve against shared state (`steps[N].output.*`).
    * Fail-open: missing/unknown references or unparseable expressions → true.
    */
+  /**
+   * Evaluate a step condition string, e.g. `$steps.step1.confidence == 'high'`.
+   * References resolve against shared state (`steps[N].output.*`).
+   *
+   * Fail-closed: an unparseable expression, an unsupported reference, or a
+   * reference to a step that does not exist SKIPS the step and surfaces a
+   * warning. A typo must never silently let a step run — that was the old
+   * fail-open behaviour (return true on anything it could not parse).
+   */
   private evaluateCondition(cond: string, workflow: WorkflowDefinition, state: WorkflowInstanceState): boolean {
+    const fail = (reason: string): boolean => {
+      this.onRender(`  ⚠ Step skipped — condition ${reason}: ${cond.trim()}`);
+      return false;
+    };
     try {
       const m = cond.trim().match(/^(.+?)\s*(==|!=|>=|<=|>|<|contains)\s*(.+)$/);
-      if (!m) return true;
+      if (!m) return fail("unparseable");
       const [, refRaw, op, valRaw] = m;
       const ref = refRaw.trim().replace(/^\$/, "");
 
       const stepM = ref.match(/^steps\.(.+?)\.(summary|confidence)$/);
-      if (stepM) {
-        const stepId = stepM[1];
-        const field = stepM[2];
-        const idx = workflow.steps.findIndex((s) => s.id === stepId);
-        if (idx >= 0) {
-          const actual = String(state.sharedState[`steps[${idx}].output.${field}`] ?? "");
-          const want = valRaw.trim().replace(/^['"]|['"]$/g, "");
-          switch (op) {
-            case "==": return actual === want;
-            case "!=": return actual !== want;
-            case "contains": return actual.includes(want);
-            case ">": return Number(actual) > Number(want);
-            case ">=": return Number(actual) >= Number(want);
-            case "<": return Number(actual) < Number(want);
-            case "<=": return Number(actual) <= Number(want);
-            default: return true;
-          }
-        }
+      if (!stepM) return fail(`has an unsupported reference "${ref}"`);
+      const stepId = stepM[1];
+      const field = stepM[2];
+      const idx = workflow.steps.findIndex((s) => s.id === stepId);
+      if (idx < 0) return fail(`references an unknown step "${stepId}"`);
+
+      const actual = String(state.sharedState[`steps[${idx}].output.${field}`] ?? "");
+      const want = valRaw.trim().replace(/^['"]|['"]$/g, "");
+      switch (op) {
+        case "==": return actual === want;
+        case "!=": return actual !== want;
+        case "contains": return actual.includes(want);
+        case ">": return Number(actual) > Number(want);
+        case ">=": return Number(actual) >= Number(want);
+        case "<": return Number(actual) < Number(want);
+        case "<=": return Number(actual) <= Number(want);
+        default: return fail(`uses an unknown operator "${op}"`);
       }
-      return true; // missing ref → pass
-    } catch {
-      return true; // fail-open
+    } catch (err: any) {
+      return fail(`failed to evaluate (${err?.message ?? String(err)})`);
     }
   }
 
