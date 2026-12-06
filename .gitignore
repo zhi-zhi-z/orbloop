@@ -17,6 +17,9 @@ generate_docx_*
 generate_formatted_docx.*
 generate_q.*
 
+# Local agent/tool metadata (MCP schemas, attachments) — never committed
+.trae/
+
 # Desktop client build artifacts
 /desktop/node_modules/
 /desktop/out/
