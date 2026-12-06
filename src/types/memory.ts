@@ -10,6 +10,7 @@ export type MemoryCategory =
   | "correction"
   | "architecture"
   | "tool_usage"
+  | "session_digest"
   | "general";
 
 export type MemoryScope = "global" | `project:${string}` | `session:${string}`;

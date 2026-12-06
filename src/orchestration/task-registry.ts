@@ -17,8 +17,11 @@ export class TaskRegistry {
     description: string;
     parentTaskId?: string;
     expectedDeliverable: TaskEntry["expectedDeliverable"];
+    /** Explicit id — callers that already own an id space (the todo list uses
+     *  1..N) pass it so the two tables stay keyed by the same value. */
+    taskId?: string;
   }): TaskEntry {
-    const taskId = `task-${randomUUID().slice(0, 8)}`;
+    const taskId = params.taskId || `task-${randomUUID().slice(0, 8)}`;
 
     const task: TaskEntry = {
       taskId,

@@ -11,13 +11,56 @@ import { homedir } from "node:os";
 export interface SecurityPathsConfig {
   workspaceRoot?: string;
   allowedWritePaths?: string[];
+  /** Persisted "workspace the user selected" (desktop/CLI). */
+  selectedWorkspace?: string;
 }
 
 let config: SecurityPathsConfig = {};
+/** The workspace the user explicitly selected. null = none selected → writes denied. */
+let selectedWorkspace: string | null = null;
 
 /** Called once at startup with the merged security config (see config/defaults.ts). */
 export function setSecurityPathsConfig(cfg: SecurityPathsConfig): void {
   config = cfg ?? {};
+  if (typeof cfg?.selectedWorkspace === "string" && cfg.selectedWorkspace.trim()) {
+    selectedWorkspace = resolve(cfg.selectedWorkspace.trim());
+  }
+}
+
+/**
+ * Select (or clear, with null/"") the workspace writes are allowed in.
+ * The project root (`workspaceRoot`) is the READ set / desanitization root; it
+ * is NOT writable by default anymore. Callers must select a workspace — the CLI
+ * selects its project root at startup so the default flow keeps working, while a
+ * worker with no selection gets a clear "outside workspace" denial.
+ */
+export function setSelectedWorkspace(dir: string | null | undefined): void {
+  selectedWorkspace = dir && String(dir).trim() ? resolve(String(dir).trim()) : null;
+}
+
+/** Currently selected workspace, or null when none is selected. */
+export function getSelectedWorkspace(): string | null {
+  return selectedWorkspace;
+}
+
+/** True if `path` lives inside the selected workspace (false when none selected). */
+export function isInsideSelectedWorkspace(path: string): boolean {
+  if (!selectedWorkspace) return false;
+  const root = norm(selectedWorkspace);
+  const target = norm(path);
+  return target === root || target.startsWith(root + "/");
+}
+
+/** `.ouroboros/workspace/` under the project root (or selected workspace) is a
+ *  task-scratch area and never needs a permission prompt. */
+export function isScratchWorkspacePath(path: string): boolean {
+  const target = norm(path);
+  const roots = [getWorkspaceRoot(), ...(selectedWorkspace ? [selectedWorkspace] : [])];
+  for (const root of roots) {
+    const scratch = norm(join(root, ".ouroboros", "workspace"));
+    if (target === scratch || target.startsWith(scratch + "/")) return true;
+  }
+  return false;
 }
 
 /** Workspace root — config `security.workspaceRoot` ?? cwd. */
@@ -87,22 +130,26 @@ export function isSystemWriteBlocked(path: string): string | null {
   return null;
 }
 
-/** Full writability check: system path + workspace containment. */
+/** Full writability check: system path + selected-workspace containment. */
 export function assertWritable(path: string): { ok: true } | { ok: false; reason: string } {
   const sys = isSystemWriteBlocked(path);
   if (sys) return { ok: false, reason: `Write to ${sys} is not allowed: ${path}` };
 
-  if (isInsideWorkspace(path) || isAllowedOutsideWrite(path)) {
+  if (isInsideSelectedWorkspace(path) || isAllowedOutsideWrite(path) || isScratchWorkspacePath(path)) {
     return { ok: true };
   }
 
-  return {
-    ok: false,
-    reason: `Path is outside the workspace (${getWorkspaceRoot()}) and not in security.allowedWritePaths: ${path}`,
-  };
+  if (!selectedWorkspace) {
+    return {
+      ok: false,
+      reason: `Denied: outside workspace — no workspace selected (project root ${getWorkspaceRoot()} is read-only for writes by default): ${path}`,
+    };
+  }
+  return { ok: false, reason: `Denied: outside workspace (${selectedWorkspace}): ${path}` };
 }
 
 /** Cross-platform test hook (unit tests). */
 export function _resetSecurityPathsConfigForTest(): void {
   config = {};
+  selectedWorkspace = null;
 }

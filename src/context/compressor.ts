@@ -5,7 +5,13 @@
 // Layer 2: Snip Compact (dropping old conversation turns)
 // =============================================================================
 
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { FormattedMessage } from "../types/messages.js";
+import { estimateTokenCount } from "../llm/token-counter.js";
+import { dataPath } from "../data-home.js";
+import { SUMMARY_TAG } from "../session/history-budget.js";
+import { textOf } from "../llm/content-text.js";
 
 // ---- Layer 1: Tool Result Budget -------------------------------------------
 
@@ -175,10 +181,139 @@ function buildDropSummary(messages: FormattedMessage[]): string {
 
   // Sample first user message as context
   if (userMsgs[0]) {
-    parts.push(`(e.g., "${userMsgs[0].content.slice(0, 80)}...")`);
+    parts.push(`(e.g., "${textOf(userMsgs[0].content).slice(0, 80)}...")`);
   }
 
   return parts.join(", ");
+}
+
+// ---- Summarize (L5 write-side gate) ---------------------------------------
+
+/** Hard cap for a stored summary — a chatty summarizer must not grow it. */
+export const SUMMARY_MAX_CHARS = 1200;
+
+const SUMMARY_TRUNCATED_MARK = "\n…（摘要已截断，可对原文使用 history search 查回）";
+
+/** Cap a generated summary at {@link SUMMARY_MAX_CHARS}, keeping a visible
+ *  marker (and the `history search` pointer) when something was cut. */
+export function capSummary(text: string): string {
+  const t = String(text ?? "");
+  if (t.length <= SUMMARY_MAX_CHARS) return t;
+  return t.slice(0, SUMMARY_MAX_CHARS - SUMMARY_TRUNCATED_MARK.length) + SUMMARY_TRUNCATED_MARK;
+}
+
+/** A summary row is a SYSTEM row carrying SUMMARY_TAG (nothing else counts). */
+export function isSummaryRow(m: { role?: string; content?: unknown } | null | undefined): boolean {
+  return !!m && m.role === "system" && typeof m.content === "string" && m.content.includes(SUMMARY_TAG);
+}
+
+/**
+ * Find the first index of a safe tail window. Opening the kept history on a
+ * tool result (whose call was dropped) or on a user turn that follows an
+ * unresolved tool-call assistant produces a request the provider rejects.
+ */
+export function findSafeBoundary(messages: FormattedMessage[], keepLast: number): number {
+  if (messages.length === 0) return 0;
+  let start = Math.max(0, messages.length - Math.max(0, keepLast));
+  while (start < messages.length) {
+    const cur = messages[start];
+    const prev = start > 0 ? messages[start - 1] : undefined;
+    const orphanedTool = cur?.role === "tool";
+    const afterUnresolvedCall =
+      cur?.role === "user" &&
+      prev?.role === "assistant" &&
+      Array.isArray(prev.toolCalls) &&
+      prev.toolCalls.length > 0;
+    if (!orphanedTool && !afterUnresolvedCall) break;
+    start++;
+  }
+  if (start >= messages.length) start = messages.length - 1;
+  return start;
+}
+
+export interface SummarizeResult {
+  messages: FormattedMessage[];
+  /** How many old messages were condensed/dropped. */
+  summarizedCount: number;
+  /** true when the summarizer failed/returned empty and we snipped instead. */
+  fallback: boolean;
+  summary: string;
+}
+
+/** Flatten old messages into the summarizer payload, capped head+tail. */
+function buildSummaryPayload(old: FormattedMessage[], cap: number): string {
+  const full = old.map((m) => `[${m.role}] ${textOf(m.content)}`).join("\n");
+  if (full.length <= cap) return full;
+  const side = Math.max(1, Math.floor(cap * 0.45));
+  const head = full.slice(0, side);
+  const tail = full.slice(-side);
+  return `${head}\n\n[... 中间 ${old.length} 条已省略 ...]\n\n${tail}`;
+}
+
+/**
+ * L5: condense the old segment into ONE SUMMARY_TAG system row, keeping a
+ * contiguous safe tail. Any pre-existing summary rows are replaced (never
+ * appended), so repeated compaction cannot degrade into "summary of summaries".
+ * A summarizer failure falls back to a plain snip that still shrinks history.
+ */
+export async function summarizeHistory(
+  messages: FormattedMessage[],
+  summarizer: (text: string) => Promise<string>,
+  opts: { keepLast?: number; totalCap?: number } = {},
+): Promise<SummarizeResult> {
+  const keepLast = opts.keepLast ?? 12;
+  const totalCap = opts.totalCap ?? 60_000;
+
+  const baseSystem = messages[0]?.role === "system" && !isSummaryRow(messages[0]) ? messages[0] : null;
+  const body = messages.filter((m) => !isSummaryRow(m));
+  if (baseSystem && body[0] === baseSystem) body.shift();
+
+  if (body.length <= keepLast) {
+    return { messages, summarizedCount: 0, fallback: false, summary: "" };
+  }
+
+  const boundary = findSafeBoundary(body, keepLast);
+  const old = body.slice(0, boundary);
+  const tail = body.slice(boundary);
+  if (old.length === 0) {
+    return { messages, summarizedCount: 0, fallback: false, summary: "" };
+  }
+
+  const snipFallback = (): SummarizeResult => {
+    const boundaryMarker: FormattedMessage = {
+      role: "system",
+      content: `[Context compressed: ${old.length} messages removed. Summary: ${buildDropSummary(old)}]`,
+    };
+    return {
+      messages: [...(baseSystem ? [baseSystem] : []), boundaryMarker, ...tail],
+      summarizedCount: old.length,
+      fallback: true,
+      summary: "",
+    };
+  };
+
+  let raw = "";
+  try {
+    raw = String((await summarizer(buildSummaryPayload(old, totalCap))) ?? "");
+  } catch {
+    return snipFallback();
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return snipFallback();
+
+  const summary = capSummary(trimmed);
+  const summaryRow: FormattedMessage = {
+    role: "system",
+    content: `[更早的 ${old.length} 条对话已压缩为以下摘要]\n${SUMMARY_TAG}\n${summary}`,
+  };
+  (summaryRow as FormattedMessage & { internal?: boolean }).internal = true;
+
+  return {
+    messages: [...(baseSystem ? [baseSystem] : []), summaryRow, ...tail],
+    summarizedCount: old.length,
+    fallback: false,
+    summary,
+  };
 }
 
 // ---- Check Pipeline --------------------------------------------------------
@@ -206,26 +341,41 @@ export function checkAndCompress(
   estimatedTokens: number,
   maxTokens: number,
   compressThreshold: number = 0.85,
+  opts: { offloadDir?: string } = {},
 ): CompressionResult {
   let compressed = false;
   const descriptions: string[] = [];
 
   // Layer 1: Truncate tool results
-  const layer1Messages = messages.map((msg) => {
+  const layer1Messages = messages.map((msg, index) => {
     if (msg.role === "tool" && msg.content.length > 5000) {
       const kind = detectResultKind(msg.toolName ?? "generic");
       const truncated = truncateToolResult(msg.content, kind);
       if (truncated.truncated) {
         compressed = true;
         descriptions.push(`Truncated tool result: ${truncated.summary}`);
-        return { ...msg, content: truncated.content };
+        let content = truncated.content;
+        if (opts.offloadDir) {
+          // Keep the FULL original on disk so the truncation is recoverable —
+          // and say where, instead of silently losing the tail.
+          const safe = (msg.toolCallId || `msg-${index}`).replace(/[^A-Za-z0-9_.-]/g, "_");
+          const blobPath = join(opts.offloadDir, `blob-${safe}.txt`);
+          try {
+            mkdirSync(opts.offloadDir, { recursive: true });
+            writeFileSync(blobPath, msg.content, "utf-8");
+            content += `\n\n[完整输出已保存至 ${blobPath}]`;
+          } catch { /* offload is best-effort — never break compression */ }
+        }
+        return { ...msg, content };
       }
     }
     return msg;
   });
 
-  // Re-estimate after Layer 1
-  const afterL1Tokens = estimatedTokens; // Could re-estimate, but heuristic is cheap
+  // Re-estimate after Layer 1: truncation may have freed a lot of room, and
+  // deciding L2 on the pre-truncation number would snip turns although the
+  // history now fits the budget.
+  const afterL1Tokens = estimateTokenCount(layer1Messages as any);
   const threshold = maxTokens * compressThreshold;
 
   // Layer 2: Snip compact
@@ -265,6 +415,30 @@ export interface MicrocompactResult {
 }
 
 /**
+ * Tokenize a task description into relevance keywords for L3.
+ *
+ * Latin text splits on whitespace/punctuation. CJK text carries no spaces, so
+ * `split(/\s+/)` alone would turn a whole Chinese sentence into ONE token and
+ * make every tool result irrelevant — L3 then silently does nothing. CJK is
+ * therefore cut into overlapping bigrams (single chars as a fallback), mirroring
+ * memory/storage.ts's tokenizer.
+ */
+export function tokenizeForRelevance(text: string): string[] {
+  const lower = String(text || "").toLowerCase();
+  const tokens: string[] = [];
+  const words = lower.match(/[a-z0-9_]+/g) || [];
+  for (const w of words) if (w.length > 1) tokens.push(w);
+
+  const cjk = lower.match(/[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/g)?.join("") || "";
+  if (cjk.length > 1) {
+    for (let i = 0; i < cjk.length - 1; i++) tokens.push(cjk.slice(i, i + 2));
+  } else if (cjk.length === 1) {
+    tokens.push(cjk);
+  }
+  return [...new Set(tokens)];
+}
+
+/**
  * L3: Microcompact — scan tool_result blocks, remove those with low relevance
  * to the current task description. Keeps results referenced by subsequent calls.
  */
@@ -273,7 +447,7 @@ export function microcompact(
   taskDescription: string,
   relevanceThreshold: number = 0.3,
 ): MicrocompactResult {
-  const taskKeywords = taskDescription.toLowerCase().split(/\s+/).filter((k) => k.length > 2);
+  const taskKeywords = tokenizeForRelevance(taskDescription);
   if (taskKeywords.length === 0) return { messages, removedCount: 0, removedIds: [] };
 
   const removedIds: string[] = [];
@@ -431,6 +605,9 @@ function buildEpisodeSummary(messages: FormattedMessage[]): string {
 
 // =============================================================================
 // Layer 5: Auto-Compact — LLM-powered conversation summarization (Phase 4)
+//
+// Originals are archived to <dataHome>/context-archive/<day>.jsonl before the
+// summary replaces them — the same non-destructive guarantee L4 gives.
 // =============================================================================
 
 export interface AutoCompactResult {
@@ -438,6 +615,22 @@ export interface AutoCompactResult {
   summary: string;
   originalMessageCount: number;
   compactedMessageCount: number;
+}
+
+/** Best-effort archive of the pre-compaction messages. Never blocks L5. */
+function archiveOriginalMessages(messages: FormattedMessage[]): void {
+  try {
+    const dir = dataPath("context-archive");
+    mkdirSync(dir, { recursive: true });
+    const day = new Date().toISOString().slice(0, 10);
+    appendFileSync(
+      join(dir, `compact-${day}.jsonl`),
+      JSON.stringify({ archivedAt: Date.now(), messageCount: messages.length, messages }) + "\n",
+      "utf-8",
+    );
+  } catch {
+    /* archival is best-effort — compaction must still proceed */
+  }
 }
 
 /**
@@ -450,6 +643,7 @@ export async function autoCompact(
   provider: { call: (params: any) => AsyncGenerator<{ type: string; delta?: string }> },
 ): Promise<AutoCompactResult> {
   const originalCount = messages.length;
+  archiveOriginalMessages(messages);
   const conversationText = messages
     .map((m) => `[${m.role}] ${m.content.slice(0, 500)}`)
     .join("\n");

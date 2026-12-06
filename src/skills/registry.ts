@@ -17,6 +17,42 @@ import { OpenClawAdapter } from "./adapters/openclaw.js";
 import { McpAdapter } from "./adapters/mcp.js";
 import { validateContract } from "../agents/contract.js";
 
+/**
+ * Compare two version strings segment by segment, numerically where possible.
+ * "v1.2.3" vs "v1.10.0" → -1 (2 < 10); a plain string compare would call v2
+ * newer than v10. Missing segments count as 0; non-numeric segments compare as
+ * strings. Returns >0 when a is newer, <0 when older, 0 when equal.
+ */
+export function compareVersions(a: string, b: string): number {
+  const norm = (v: string) =>
+    String(v ?? "")
+      .trim()
+      .replace(/^v/i, "")
+      .split(/[.\-+_]/)
+      .filter((s) => s !== "");
+  const as = norm(a);
+  const bs = norm(b);
+  const n = Math.max(as.length, bs.length);
+  for (let i = 0; i < n; i++) {
+    const x = as[i] ?? "0";
+    const y = bs[i] ?? "0";
+    const nx = Number(x);
+    const ny = Number(y);
+    if (!Number.isNaN(nx) && !Number.isNaN(ny)) {
+      if (nx !== ny) return nx > ny ? 1 : -1;
+      continue;
+    }
+    if (!Number.isNaN(nx) || !Number.isNaN(ny)) {
+      // One side is a pre-release tag ("beta"/"rc1"), the other numeric:
+      // a pre-release sorts BELOW the release it belongs to.
+      return Number.isNaN(nx) ? -1 : 1;
+    }
+    const c = x.localeCompare(y);
+    if (c !== 0) return c > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
 export class SkillRegistry {
   private adapters: SkillAdapter[] = [];
   private manifests = new Map<string, SkillManifest>(); // key = agentId string
@@ -249,11 +285,10 @@ export class SkillRegistry {
     if (incomingPrio < existingPrio) return "replace";
     if (incomingPrio > existingPrio) return "keep-existing";
 
-    // Same priority: compare versions
-    const existingVer = existing.contract.identity.version;
-    const incomingVer = incoming.contract.identity.version;
-    if (incomingVer > existingVer) return "replace";
-    if (incomingVer < existingVer) return "keep-existing";
+    // Same priority: compare versions segment-wise (v10 beats v2)
+    const cmp = compareVersions(incoming.contract.identity.version, existing.contract.identity.version);
+    if (cmp > 0) return "replace";
+    if (cmp < 0) return "keep-existing";
 
     // Same version, same priority: alias
     return "alias";

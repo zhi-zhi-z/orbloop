@@ -18,7 +18,12 @@
   "scripts": {
     "dev": "tsx src/repl.ts",
     "build": "tsc",
-    "start": "node dist/repl.js"
+    "start": "node dist/repl.js",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run test:legacy && npm run test:tests2",
+    "test:legacy": "tsx tests/run.ts",
+    "test:tests2": "tsx tests2/run-all.ts",
+    "test:smoke": "tsx tests2/smoke-multi.ts && tsx tests2/smoke-groups.ts"
   },
   "repository": {
     "type": "git",
