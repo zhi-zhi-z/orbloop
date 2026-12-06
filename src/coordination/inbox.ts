@@ -114,6 +114,9 @@ export class Inbox {
       try {
         const msg = JSON.parse(readFileSync(join(this.inboxDir, f), "utf-8")) as InboxMessage;
         if (!msg || msg.readAt) continue;
+        // The filename is authoritative — an externally rewritten file must not
+        // make messagePath(id) point at a nonexistent path.
+        msg.id = f.replace(/\.json$/, "");
         if (markRead) {
           msg.readAt = Date.now();
           writeFileSync(join(this.inboxDir, f), JSON.stringify(msg, null, 2), "utf-8");
@@ -132,10 +135,15 @@ export class Inbox {
     return this.readOwnInbox(false).find((m) => m.type === "ask") ?? null;
   }
 
+  /** Absolute path of a message file (id is the filename stem). */
+  messagePath(id: string): string {
+    return join(this.inboxDir, `${id}.json`);
+  }
+
   /** Stamp readAt on one specific message (used to claim an ask at-most-once). */
   markMessageRead(id: string): void {
     try {
-      const p = join(this.inboxDir, `${id}.json`);
+      const p = this.messagePath(id);
       const msg = JSON.parse(readFileSync(p, "utf-8")) as InboxMessage;
       msg.readAt = Date.now();
       writeFileSync(p, JSON.stringify(msg, null, 2), "utf-8");
