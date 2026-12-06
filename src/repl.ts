@@ -65,6 +65,7 @@ import { checkAndCompress } from "./context/compressor.js";
 import { classifyError } from "./llm/retry.js";
 import { estimateTokenCount, shouldCompress } from "./llm/token-counter.js";
 import { slicePairSafe } from "./llm/sanitize.js";
+import { textOf } from "./llm/content-text.js";
 import { convertTools, desanitizeToolName } from "./llm/tool-converter.js";
 import { autoVerify } from "./verify/auto-verify.js";
 import { resumeSession } from "./session/resume.js";
@@ -87,6 +88,7 @@ import { Blackboard, type InstanceInfo } from "./coordination/blackboard.js";
 import { Inbox } from "./coordination/inbox.js";
 import { Responder } from "./coordination/responder.js";
 import * as groups from "./coordination/groups.js";
+import { withConcurrency } from "./util/concurrency.js";
 
 const A={R:"\x1b[0m",B:"\x1b[1m",D:"\x1b[2m",r:"\x1b[31m",g:"\x1b[32m",y:"\x1b[33m",bl:"\x1b[34m",m:"\x1b[35m",c:"\x1b[36m",w:"\x1b[37m",dim:"\x1b[90m"};
 
@@ -676,25 +678,6 @@ function resolveToolFqn(name: string): string {
   return fuzzy ? fuzzy.fqn : name;
 }
 
-function withConcurrency<T>(items: T[], limit: number, fn: (item: T, index: number) => Promise<void>): Promise<void> {
-  const n = items.length;
-  if (n === 0) return Promise.resolve();
-  return new Promise((resolve) => {
-    let next = 0;
-    let done = 0;
-    const worker = async () => {
-      while (next < n) {
-        const i = next++; // claimed synchronously — no await gap, no double-claim
-        try { await fn(items[i], i); } catch { /* per-item errors handled inside fn */ }
-        done++;
-        if (done === n) resolve();
-      }
-    };
-    const workers = Math.min(limit, n);
-    for (let w = 0; w < workers; w++) worker();
-  });
-}
-
 // ---- Background worker tool shapes (P1-B) ----
 // Workers get the read-only toolset by default; coordination/session tools are excluded.
 const WORKER_EXCLUDED_TOOLS = new Set([
@@ -738,6 +721,7 @@ async function realOnDelegate(
   if (!subtaskRegistry) return { summary: "Delegation unavailable (subtasks not initialized).", confidence: "low", success: false };
   const wrapped = `[Recipe step agent: ${agentId}]\n\n${task}`;
   const ticket = subtaskRegistry.spawn(wrapped, tools);
+  if (!ticket) return { summary: "Delegation rejected (worker concurrency cap reached).", confidence: "low", success: false };
   let state = subtaskRegistry.poll(ticket);
   while (state && state.status === "running") {
     await new Promise((r) => setTimeout(r, 400));
@@ -1013,7 +997,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   } catch { /* coordination must never break the loop */ }
   // Ephemeral context summary from conversation history
   const recentMsgs = conversationHistory.filter((m:any)=>m.role==="user"||m.role==="assistant").slice(-6);
-  const contextNote = recentMsgs.length > 0 ? "\n## Recent Conversation (this session)\n"+recentMsgs.map((m:any)=>`- ${m.role==="user"?"◇ You":"◆ Agent"}: ${slicePairSafe(m.content||"",0,120)}`).join("\n") : "";
+  const contextNote = recentMsgs.length > 0 ? "\n## Recent Conversation (this session)\n"+recentMsgs.map((m:any)=>`- ${m.role==="user"?"◇ You":"◆ Agent"}: ${slicePairSafe(textOf(m.content),0,120)}`).join("\n") : "";
 
   // Resume detection: if there's a large conversation history, ask if user wants to continue
   const wasResumed = conversationHistory.length > 4;

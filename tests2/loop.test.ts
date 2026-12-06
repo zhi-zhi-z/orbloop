@@ -1,0 +1,238 @@
+// =============================================================================
+// queryLoop integration tests — drive the REAL ReAct loop via the test seam.
+// Run: npx tsx tests/loop.test.ts
+//
+// The seam is activated by OUROBOROS_TEST=1 (set below BEFORE the dynamic
+// import of repl.ts). It skips boot and exposes queryLoop + dep injection.
+// =============================================================================
+
+process.env.OUROBOROS_TEST = "1";
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+const repl = await import("../src/repl.js");
+const seam = (globalThis as any).__ouroborosTest;
+assert.ok(seam, "test seam must be exposed when OUROBOROS_TEST=1");
+
+// ---- helpers ----------------------------------------------------------------
+
+const fakeMem = { query: () => [], write: () => {}, flushToDisk: () => {} };
+
+const echoRegistry = {
+  listAll: () => [
+    { fqn: "ouroboros:echo", source: "builtin", defaultVisibility: "Coordinator", parameters: [], description: "echo", dangerous: false },
+  ],
+  resolve: (fqn: string) => (fqn === "ouroboros:echo" ? { fqn, dangerous: false } : undefined),
+};
+
+const emptyRegistry = {
+  listAll: () => [],
+  resolve: () => undefined,
+};
+
+/** Provider factory: each `call` invocation yields from scripts[i] (last one repeats). */
+function scriptedProvider(scripts: Array<(messages: any[]) => AsyncGenerator<any>>) {
+  let calls = 0;
+  return {
+    call: (params: any) => {
+      const i = Math.min(calls++, scripts.length - 1);
+      return scripts[i](params.messages);
+    },
+  };
+}
+
+// ---- tests ------------------------------------------------------------------
+
+test("queryLoop: returns final text when no tools are called", async () => {
+  seam.resetHistory();
+  seam.setDeps({
+    provider: scriptedProvider([
+      async function* () {
+        yield { type: "text_delta", delta: "hello from the model" };
+      },
+    ]),
+    toolRegistry: emptyRegistry,
+    toolExecutor: { execute: async () => ({ success: true, output: "" }) },
+    memoryStorage: fakeMem,
+  });
+
+  const out = await seam.queryLoop("say hi");
+  assert.ok(out.includes("hello from the model"), `got: ${out}`);
+  // conversation history was persisted
+  const hist = seam.history();
+  assert.ok(hist.some((m: any) => m.role === "assistant" && (m.content || "").includes("hello")), "assistant turn saved");
+});
+
+test("queryLoop: executes tool calls and feeds results back", async () => {
+  seam.resetHistory();
+  const executed: any[] = [];
+  seam.setDeps({
+    provider: scriptedProvider([
+      async function* () {
+        yield { type: "text_delta", delta: "running the tool" };
+        yield { type: "tool_use_start", name: "ouroboros_echo", id: "tc1" };
+        yield { type: "tool_use_stop", id: "tc1", name: "ouroboros_echo", parsedArgs: { x: 42 } };
+      },
+      async function* () {
+        yield { type: "text_delta", delta: "all done" };
+      },
+    ]),
+    toolRegistry: echoRegistry,
+    toolExecutor: {
+      execute: async (fqn: string, args: any) => {
+        executed.push({ fqn, args });
+        return { success: true, output: `echoed:${args.x}` };
+      },
+    },
+    memoryStorage: fakeMem,
+  });
+
+  const out = await seam.queryLoop("run it");
+  assert.strictEqual(executed.length, 1, "one tool executed");
+  assert.deepStrictEqual(executed[0], { fqn: "ouroboros:echo", args: { x: 42 } });
+  assert.ok(out.includes("running the tool") && out.includes("all done"), `got: ${out}`);
+});
+
+test("queryLoop: compacts old tool output when ctxUsage crosses 0.8", async () => {
+  seam.resetHistory();
+  const hist = seam.history();
+  // 4 user/assistant/tool triplets = 12 messages; make triplet #1's tool result huge.
+  // After adding the user input (13 messages), the loop's compactable range is
+  // i in [1, length-4), and i=4 is "old" (i < length-8) → truncated to ~200 chars.
+  for (let g = 0; g < 4; g++) {
+    hist.push({ role: "user", content: `q${g}` });
+    hist.push({ role: "assistant", content: `a${g}`, toolCalls: [{ id: `t${g}`, type: "function", function: { name: "ouroboros_echo", arguments: "{}" } }] });
+    hist.push({ role: "tool", content: g === 1 ? "x".repeat(2000) : `r${g}`, toolCallId: `t${g}` });
+  }
+
+  seam.setDeps({
+    provider: scriptedProvider([
+      async function* () {
+        // ctxWin = max(8192*2, 32000) = 32000 → 30000/32000 = 0.94 > 0.8
+        yield { type: "usage", totalTokens: 30000 };
+        yield { type: "tool_use_start", name: "ouroboros_echo", id: "tc1" };
+        yield { type: "tool_use_stop", id: "tc1", name: "ouroboros_echo", parsedArgs: {} };
+      },
+      async function* () {
+        yield { type: "text_delta", delta: "compacted and done" };
+      },
+    ]),
+    toolRegistry: echoRegistry,
+    toolExecutor: { execute: async () => ({ success: true, output: "ok" }) },
+    memoryStorage: fakeMem,
+  });
+
+  await seam.queryLoop("go");
+  const toolMsgs = seam.history().filter((m: any) => m.role === "tool");
+  assert.ok(toolMsgs.length >= 1, "tool messages retained");
+  assert.ok(
+    toolMsgs.some((m: any) => (m.content as string).length < 1000),
+    "huge tool output truncated below 1000 chars",
+  );
+});
+
+test("queryLoop: classifies a 400 error, rolls back, and retries", async () => {
+  seam.resetHistory();
+  let calls = 0;
+  seam.setDeps({
+    provider: {
+      call: async function* () {
+        calls++;
+        if (calls === 1) throw new Error("400 Bad Request: message format");
+        yield { type: "text_delta", delta: "recovered after rollback" };
+      },
+    },
+    toolRegistry: emptyRegistry,
+    toolExecutor: { execute: async () => ({ success: true, output: "" }) },
+    memoryStorage: fakeMem,
+  });
+
+  const out = await seam.queryLoop("do it");
+  assert.strictEqual(calls, 2, "retried once after the 400");
+  assert.ok(out.includes("recovered"), `got: ${out}`);
+});
+
+test("queryLoop: exits after repeated recoveries, writing failure memory", async () => {
+  seam.resetHistory();
+  let calls = 0;
+  const written: any[] = [];
+  seam.setDeps({
+    provider: {
+      call: async function* () {
+        calls++;
+        throw new Error("400 Bad Request: content filter violation");
+      },
+    },
+    toolRegistry: emptyRegistry,
+    toolExecutor: { execute: async () => ({ success: true, output: "" }) },
+    memoryStorage: { query: () => [], write: (m: any) => { written.push(m); }, flushToDisk: () => {} },
+  });
+
+  const out = await seam.queryLoop("do it");
+  assert.ok(calls >= 3, `recovery attempts should exhaust (calls=${calls})`);
+  assert.ok(written.some((m) => m.fact?.startsWith("Avoid:")), "failure memory persisted");
+  assert.strictEqual(out, "");
+});
+
+test("queryLoop: retries transient errors with backoff, then succeeds", async () => {
+  seam.resetHistory();
+  let calls = 0;
+  seam.setDeps({
+    provider: {
+      call: async function* () {
+        calls++;
+        if (calls === 1) throw new Error("429 Too Many Requests");
+        yield { type: "text_delta", delta: "recovered after backoff" };
+      },
+    },
+    toolRegistry: emptyRegistry,
+    toolExecutor: { execute: async () => ({ success: true, output: "" }) },
+    memoryStorage: fakeMem,
+  });
+
+  const out = await seam.queryLoop("do it");
+  assert.strictEqual(calls, 2, "transient error retried once, then succeeded");
+  assert.ok(out.includes("recovered"), `got: ${out}`);
+});
+
+test("queryLoop: 历史里有带图内容块数组时仍能回复（contextNote 回归）", async () => {
+  seam.resetHistory();
+  // 上一轮是带图消息：content 保存为多模态内容块数组（模型请求必须保持原形状）。
+  // 旧代码在拼 system prompt 的「最近对话」时把它当字符串，`charCodeAt` 直接抛错 —
+  // 用户看到的就是"发消息没反应"（2026-10-20 小O）。
+  seam.history().push({
+    role: "user",
+    content: [
+      { type: "text", text: "看看这张图" },
+      { type: "image", mediaType: "image/jpeg", data: "AAAA" },
+    ],
+  });
+  let systemPromptSeen = "";
+  seam.setDeps({
+    provider: {
+      call: (params: any) => {
+        systemPromptSeen = String(params.systemPrompt ?? "");
+        return (async function* () {
+          yield { type: "text_delta", delta: "ok after image history" };
+        })();
+      },
+    },
+    toolRegistry: emptyRegistry,
+    toolExecutor: { execute: async () => ({ success: true, output: "" }) },
+    memoryStorage: fakeMem,
+  });
+
+  const out = await seam.queryLoop("继续");
+  assert.ok(out.includes("ok after image history"), `got: ${out}`);
+  // 走的是**正常组装**（不是兜底提示词），且图片在「最近对话」里以 [图片] 出现。
+  assert.ok(systemPromptSeen.includes("[图片]"), "context note must render image content as text");
+  assert.ok(!systemPromptSeen.includes("本次系统上下文组装失败"), "must not fall back for this case");
+  // 图片块必须还在（不能被文本化覆盖，否则模型的视觉上下文就丢了）
+  assert.ok(
+    seam.history().some((m: any) => Array.isArray(m.content) && m.content.some((b: any) => b.type === "image")),
+    "image block preserved in history",
+  );
+});
+
+console.log("\n✅ loop tests passed.");

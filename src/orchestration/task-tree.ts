@@ -50,10 +50,29 @@ interface RawToolEvent {
   payload?: any;
 }
 
-/** Robust JSON.parse that never throws (plan_tasks stores `tasks` as a string). */
-function tryParse(v: unknown): unknown {
-  if (typeof v !== "string") return v;
-  try { return JSON.parse(v); } catch { return v; }
+/**
+ * Decode the `tasks` argument of plan_tasks into plain step contents.
+ * Accepts the documented JSON string, a REAL array (the shape that used to
+ * crash `JSON.parse(array)` → "[object Object] is not valid JSON"), and a
+ * double-encoded JSON string. Anything that is not a plan → null.
+ */
+export function decodePlanTaskItems(input: unknown): string[] | null {
+  let raw: unknown = input;
+  // Tolerate one or more levels of JSON-string encoding.
+  for (let depth = 0; depth < 4 && typeof raw === "string"; depth++) {
+    const s = raw.trim();
+    if (!s) return null;
+    try { raw = JSON.parse(s); } catch { return null; }
+  }
+  if (!Array.isArray(raw)) return null;
+  const out: string[] = [];
+  for (const item of raw) {
+    const content = typeof item === "string"
+      ? item
+      : (item && typeof item === "object" ? (item as { content?: unknown }).content : null);
+    if (typeof content === "string" && content.trim()) out.push(content.trim());
+  }
+  return out;
 }
 
 /** Extract the delegated ticket id from a `Delegated → ticket t-xxxx` result. */
@@ -128,15 +147,8 @@ export function rebuildTaskTreeFromTranscript(
   for (const toolCallId of order) {
     const call = calls.get(toolCallId)!;
     if (call.name !== "ouroboros:plan_tasks" && call.name !== "claude-code:plan_tasks") continue;
-    const raw = tryParse(call.args?.tasks);
-    const items = Array.isArray(raw) ? raw : [];
-    const parsed: Array<{ id: number; content: string }> = [];
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      const content = typeof it === "string" ? it : (it && typeof it === "object" ? (it as any).content : null);
-      if (typeof content !== "string" || !content.trim()) continue;
-      parsed.push({ id: i + 1, content: content.trim() });
-    }
+    const items = decodePlanTaskItems(call.args?.tasks) ?? [];
+    const parsed: Array<{ id: number; content: string }> = items.map((content, i) => ({ id: i + 1, content }));
     if (parsed.length > 0) {
       lastPlan = parsed;
       lastPlanAt = orderIdx.get(toolCallId) ?? -1;
