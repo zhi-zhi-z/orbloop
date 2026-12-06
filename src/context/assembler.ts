@@ -31,13 +31,14 @@ function createSystemMessage(obj: any): any {
  * Apply an agent's context policy to the injected conversation history.
  *   none     — inject no history (the agent works from its prompt + project context)
  *   snapshot — inject only the last `maxSnapshotMessages` (default 10)
- *   clean    — inject no history; assemble() swaps in `cleanSystemPrompt` at step 1
+ *   clean    — keep the most recent history (default 10); assemble() may still
+ *              swap in `cleanSystemPrompt` at step 1
  * Unknown levels fall back to "snapshot" so a typo never leaks the full history.
  */
 function applyContextPolicy(msgs: any[], policy: any, _agentId: string): any[] {
   if (!Array.isArray(msgs) || msgs.length === 0) return [];
   const level = policy?.level ?? "snapshot";
-  if (level === "none" || level === "clean") return [];
+  if (level === "none") return [];
   const max =
     typeof policy?.maxSnapshotMessages === "number" && policy.maxSnapshotMessages > 0
       ? policy.maxSnapshotMessages
