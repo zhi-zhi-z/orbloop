@@ -61,7 +61,7 @@ import { PromptHistory } from "./tui/history.js";
 import { BashSandbox } from "./virtualization/bash-sandbox.js";
 import { VirtualFileSystem } from "./virtualization/filesystem.js";
 import { CompactionCache } from "./context/compaction-cache.js";
-import { checkAndCompress } from "./context/compressor.js";
+import { compressContextPipeline, type CompressionEvent } from "./context/compressor.js";
 import { classifyError } from "./llm/retry.js";
 import { estimateTokenCount, shouldCompress } from "./llm/token-counter.js";
 import { slicePairSafe } from "./llm/sanitize.js";
@@ -530,6 +530,11 @@ function effectiveCoordCtxWin(): number {
 let abortCurrent: (()=>void)|null = null;
 let toolAbortGlobal: (()=>void)|null = null; // Tool abort (separate from LLM abort)
 let globalLoopAborted = false;
+/** Compression layers that fired on the most recent pre-call gate — surfaced
+ *  through the test seam so online wiring (L1-L5) can be asserted. */
+let lastCompressionEvents: CompressionEvent[] = [];
+/** Consecutive identical tool+args calls after which the loop hard-stops. */
+const REPEATED_TOOL_CALL_LIMIT = 5;
 let projectIndex: any = null; // Cached project index for system prompt
 let _mainRl: readline.Interface | null = null;
 let git: GitIntegration | null = null; // git integration (lazy init)
@@ -1234,19 +1239,17 @@ ${toolIndex}`;
       errToChat('模型连续多次没有输出，本轮已停止。请换一种问法或再发一条消息重试。');
       break;
     }
-    // Repetitive pattern detection → force strategy switch
+    // Repetitive pattern detection → hard stop. This used to be gated on
+    // recoveryAttempts, but a productive turn reset that counter to 0 (L1365),
+    // so the same tool+args could repeat forever. Consecutive identical calls
+    // are now counted independently and terminate the turn.
     const lastFp = recentToolFingerprints.filter(Boolean).slice(-1)[0] || "";
-    const sameFp = recentToolFingerprints.filter(f => f === lastFp).length;
-    if(lastFp && sameFp >= 5){
-      if(recoveryAttempts < 3){
-        ln(`  ${A.y}⟳ Repetitive pattern (x${sameFp}) — switching strategy...${A.R}`);
-        logEvent("AGENT_STUCK", { agentId: "coordinator", reason: "repetitive", turnCount: sameFp, detail: slicePairSafe(lastFp, 0, 80) });
-        failedStrategies.push(slicePairSafe(lastFp, 0, 50));
-        safePushUserMsg(messages,`[RECOVERY] You called the same tool+args ${sameFp} times. Failed strategies: ${failedStrategies.join(" | ")}. Use a DIFFERENT method.`);
-        recentToolFingerprints.length = 0; recoveryAttempts++; continue;
-      }
-      ln(`  ${A.r}✕ Repetitive loop. Stopping.${A.R}`);
-      errToChat('模型反复执行同一工具步骤陷入循环，本轮已停止。可修改任务描述后再试。');
+    let sameFp = 0;
+    for (let i = recentToolFingerprints.length - 1; i >= 0 && lastFp && recentToolFingerprints[i] === lastFp; i--) sameFp++;
+    if (lastFp && sameFp >= REPEATED_TOOL_CALL_LIMIT) {
+      ln(`  ${A.r}✕ Repetitive loop: same tool+args ${sameFp}x — stopping.${A.R}`);
+      logEvent("AGENT_STUCK", { agentId: "coordinator", reason: "repetitive_hard_stop", turnCount: sameFp, detail: slicePairSafe(lastFp, 0, 80) });
+      errToChat(`模型连续 ${sameFp} 次调用相同的工具与参数，已判定为死循环并停止本轮。请修改任务描述或换一种方式后再试。`);
       break;
     }
     // Smart compaction: truncate old tool outputs when context is tight
@@ -1294,15 +1297,26 @@ ${toolIndex}`;
           ctxUsage = Math.min(1, preCtx);
           emitEngine({ type: "context", ctxUsage, ctxWin });
         }
+        lastCompressionEvents = [];
         if (shouldCompress(estTokens, ctxWin, 0.85)) {
           if (compactionCache) {
             compactionCache.mark(0, "system_prompt");
             for (let i = Math.max(0, messages.length - 6); i < messages.length; i++) compactionCache.mark(i, "recent_messages");
           }
-          const res = checkAndCompress(messages as any, estTokens, ctxWin, 0.85);
+          // Escalating pipeline: L1 truncate → L2 snip → L3 microcompact →
+          // L4 episode collapse → L5 model summary. Each layer only runs when
+          // the previous ones leave the context above its own threshold.
+          const res = await compressContextPipeline(messages as any, {
+            ctxWin,
+            estimatedTokens: estTokens,
+            taskDescription: input,
+            provider,
+          });
+          lastCompressionEvents = res.events;
           if (res.compressed) {
             messages.splice(0, messages.length, ...res.messages as any[]);
-            ln(`  ${A.dim}⧗ pre-call compressed: ${res.description}${A.R}`);
+            for (const ev of res.events) ln(`  ${A.dim}⧗ pre-call compressed [${ev.layer}]: ${ev.detail}${A.R}`);
+            logEvent("CONTEXT_COMPRESSED", { events: res.events, description: res.description });
             // Desktop token ring = CURRENT context occupancy. Push the shrunken
             // occupancy now so the ring drops right after compression — even if the
             // call that follows errors before emitting its own usage chunk.
@@ -1470,7 +1484,7 @@ ${toolIndex}`;
         const tc = plan[i].tc;
         const r = results[i] || { success: false, output: "", error: "no result" };
         const cleanOutput = r.success ? sanitizeToolOutput(r.output) : `${r.error}\n\nFull output:\n${sanitizeToolOutput(r.output || "")}`;
-        messages.push({ role: "tool", content: cleanOutput, toolCallId: tc.id, name: plan[i].fqn });
+        messages.push({ role: "tool", content: cleanOutput, toolCallId: tc.id, toolName: plan[i].fqn, fqn: plan[i].fqn, name: plan[i].fqn });
         logEvent("TOOL_RESULT", { toolCallId: tc.id, success: !!r.success, output: slicePairSafe(String(r.output || r.error || ""), 0, 500), fqn: plan[i].fqn, name: tc.name });
         emitEngine({ type: "tool_result", toolCallId: tc.id, fqn: plan[i].fqn, name: tc.name, success: !!r.success, output: String(r.output || r.error || ""), error: r.error });
         // File-index: successful write/edit/read of a path → record it (authoritative
@@ -3187,8 +3201,10 @@ if (process.env.OUROBOROS_TEST === "1") {
       if (d.checkpointManager !== undefined) checkpointManager = d.checkpointManager;
       if (d.bus !== undefined) bus = d.bus;
     },
-    resetHistory() { conversationHistory.length = 0; userInputs.length = 0; ctxUsage = 0; tokenRate = 0; globalLoopAborted = false; },
+    resetHistory() { conversationHistory.length = 0; userInputs.length = 0; ctxUsage = 0; tokenRate = 0; globalLoopAborted = false; coordCtxWin = 0; lastCompressionEvents = []; },
     history() { return conversationHistory; },
+    lastCompressionEvents() { return lastCompressionEvents; },
+    setCtxWin(n: number) { coordCtxWin = n; },
     setCoord(temp: number, maxTok: number) { coordTemp = temp; coordMaxTok = maxTok; },
     setTodos(list: any[]) { todoList = list; },
   };
