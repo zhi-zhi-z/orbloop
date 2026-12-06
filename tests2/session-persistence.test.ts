@@ -4,8 +4,8 @@
 // 全部状态写在 mkdtemp 出来的临时目录里：不读也不写真实的 ~/.ouroboros。
 // 断言全部打到 src/session/*.ts 的真实现（不复制实现、不 mock 被测模块）。
 //
-// 已知缺陷用 `{ todo: true }` 标注：断言按**契约**写（不给缺陷让路），
-// 但在缺陷修复前不让整条流水线变红。文件末尾有对应证据说明。
+// 这些用例把曾经的真实缺陷钉成回归网（checkpoint 同毫秒撞 id、pinned 下 fork
+// 复用父会话）：断言就是契约本身。
 // =============================================================================
 
 import { test } from "node:test";
@@ -329,12 +329,10 @@ test("checkpoint: 损坏的快照 restore 返回 null，list 仍能列出（labe
   }
 });
 
-// 已知缺陷 #1：checkpoint id 只有 `ckpt-${Date.now().toString(36)}`，同一毫秒内
-// 连建两个会得到同一个目录，后一个直接覆盖前一个（list 只剩 1 个、restore 拿到
-// 后一个的 messages）。用假时钟把“同一毫秒”做成确定性复现。
+// 回归：checkpoint id 曾经只有 `ckpt-${Date.now()}`，同一毫秒内连建两个会得到
+// 同一个目录；用假时钟把“同一毫秒”做成确定性复现。
 test(
   "checkpoint: 同一毫秒创建的两个 checkpoint 必须有不同 id 且互不覆盖",
-  { todo: "真实缺陷：CheckpointManager.create 用毫秒时间戳当唯一 id，同毫秒会覆盖 (src/session/checkpoint.ts:40)" },
   () => {
     const dir = tempDir();
     const realNow = Date.now;
@@ -585,13 +583,11 @@ test("fork: 新会话目录独立、消息/共享状态深拷贝并带 fork 标�
   });
 });
 
-// 已知缺陷 #2：forkSession 走 initSession，而 initSession 会优先采用
-// process.env.OUROBOROS_SESSION_ID（desktop 重启既有 agent 的 pinned identity）。
-// 于是“在 pinned 引擎里 /fork”会拿父会话 id 建“新会话”，直接覆盖父目录里的
-// fork_messages.json —— 与 fork 的契约（Creates a new session）相反。
+// 回归：forkSession 曾经走 initSession 并继承 OUROBOROS_SESSION_ID（desktop 的
+// pinned identity），于是在 pinned 引擎里 /fork 会拿父会话 id 建“新会话”，
+// 直接覆盖父目录里的 fork_messages.json。fork 必须永远分配新 sessionId。
 test(
   "fork: pinned 引擎里 fork 仍必须分配新 sessionId（不能复用父会话）",
-  { todo: "真实缺陷：forkSession→initSession 复用 OUROBOROS_SESSION_ID，pinned 时 fork 落回父目录 (src/session/fork.ts:33 ↔ src/session/lifecycle.ts:59)" },
   async () => {
     const root = tempDir();
     try {

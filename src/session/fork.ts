@@ -30,7 +30,7 @@ export function forkSession(
   messages: FormattedMessage[],
   sharedState: Record<string, unknown>,
 ): ForkResult {
-  const newSession = initSession(config, caps, workDir);
+  const newSession = initSession(config, caps, workDir, { forceNewSession: true });
   const newSessionId = newSession.meta.sessionId;
 
   // Deep copy messages
