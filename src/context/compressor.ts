@@ -539,14 +539,20 @@ export async function compressContextPipeline(
     }
   }
 
-  // L5: model-generated summary of the (now old) history.
+  // L5: model-generated summary. Summarize only the older head so the current
+  // user turn (last user message onward) survives verbatim.
   if (used(current) > ctxWin * 0.95 && opts.provider) {
-    const compacted = await autoCompact(current, opts.provider);
-    current = compacted.messages;
-    events.push({
-      layer: "L5",
-      detail: `Summarized ${compacted.originalMessageCount} messages with the model`,
-    });
+    const lastUser = current.map((m) => m.role).lastIndexOf("user");
+    const head = lastUser > 0 ? current.slice(0, lastUser) : current;
+    const tail = lastUser > 0 ? current.slice(lastUser) : [];
+    if (head.length > 0) {
+      const compacted = await autoCompact(head, opts.provider);
+      current = [...compacted.messages, ...tail];
+      events.push({
+        layer: "L5",
+        detail: `Summarized ${compacted.originalMessageCount} messages with the model (current turn kept)`,
+      });
+    }
   }
 
   return {
