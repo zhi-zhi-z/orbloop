@@ -10,6 +10,12 @@ process.env.OUROBOROS_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// L5 archives originals under the data home — keep tests off the real profile.
+process.env.OUROBOROS_DATA_HOME = mkdtempSync(join(tmpdir(), "ouro-loop-"));
 
 const repl = await import("../src/repl.js");
 const seam = (globalThis as any).__ouroborosTest;
@@ -42,7 +48,111 @@ function scriptedProvider(scripts: Array<(messages: any[]) => AsyncGenerator<any
   };
 }
 
+/** Same as scriptedProvider, but recognises the L5 summarizer prompt (which is
+ *  issued without a systemPrompt) so compression never consumes a scripted
+ *  main-turn reply. */
+function summaryAwareProvider(scripts: Array<(messages: any[]) => AsyncGenerator<any>>) {
+  let calls = 0;
+  return {
+    call: (params: any) => {
+      const first = params?.messages?.[0]?.content;
+      if (
+        !params?.systemPrompt &&
+        typeof first === "string" &&
+        first.includes("Condense the following conversation")
+      ) {
+        return (async function* () {
+          yield { type: "text_delta", delta: "SUMMARY" };
+        })();
+      }
+      const i = Math.min(calls++, scripts.length - 1);
+      return scripts[i](params.messages);
+    },
+  };
+}
+
 // ---- tests ------------------------------------------------------------------
+
+test("queryLoop: hard-stops after 5 consecutive identical tool+args calls", async () => {
+  seam.resetHistory();
+  seam.setCtxWin(10_000_000); // keep compression out of this test
+  let calls = 0;
+  seam.setDeps({
+    provider: {
+      call: () => {
+        calls++;
+        return (async function* () {
+          yield { type: "text_delta", delta: "again " };
+          yield { type: "tool_use_start", name: "ouroboros_echo", id: "tc-same" };
+          yield { type: "tool_use_stop", id: "tc-same", name: "ouroboros_echo", parsedArgs: { same: true } };
+        })();
+      },
+    },
+    toolRegistry: echoRegistry,
+    toolExecutor: { execute: async () => ({ success: true, output: "ok" }) },
+    memoryStorage: fakeMem,
+  });
+
+  const out = await seam.queryLoop("loop forever");
+  assert.strictEqual(calls, 5, `must stop after 5 identical calls (got ${calls})`);
+  assert.ok(out.includes("again"));
+});
+
+test("queryLoop: L1 fires on a real 6KB tool result at the pre-call gate", async () => {
+  seam.resetHistory();
+  seam.setCtxWin(1000); // force the pre-call gate on every turn
+  seam.setDeps({
+    provider: summaryAwareProvider([
+      async function* () {
+        yield { type: "tool_use_start", name: "ouroboros_echo", id: "t1" };
+        yield { type: "tool_use_stop", id: "t1", name: "ouroboros_echo", parsedArgs: {} };
+      },
+      async function* () {
+        yield { type: "text_delta", delta: "done" };
+      },
+    ]),
+    toolRegistry: echoRegistry,
+    toolExecutor: { execute: async () => ({ success: true, output: "x".repeat(6000) }) },
+    memoryStorage: fakeMem,
+  });
+
+  const out = await seam.queryLoop("go");
+  const events = seam.lastCompressionEvents();
+  assert.ok(events.some((e: any) => e.layer === "L1"), `expected L1, got ${JSON.stringify(events)}`);
+  assert.ok(
+    events.some((e: any) => e.layer === "L1" && /truncated/.test(e.detail)),
+    "L1 detail must report the truncation",
+  );
+  assert.ok(out.includes("done"));
+});
+
+test("queryLoop: L3 and L5 fire online on low-relevance history", async () => {
+  seam.resetHistory();
+  seam.setCtxWin(1000); // force the pre-call gate, all layers eligible
+  seam.history().push(
+    { role: "user", content: "q0" },
+    { role: "assistant", content: "a0", toolCalls: [{ id: "t0", type: "function", function: { name: "ouroboros_echo", arguments: "{}" } }] },
+    { role: "tool", content: "今天天气不错，出门记得带伞。" + "y".repeat(300), toolCallId: "t0", toolName: "ouroboros:echo" },
+    { role: "user", content: "q1" },
+    { role: "assistant", content: "a1" },
+  );
+  seam.setDeps({
+    provider: summaryAwareProvider([
+      async function* () {
+        yield { type: "text_delta", delta: "完成" };
+      },
+    ]),
+    toolRegistry: echoRegistry,
+    toolExecutor: { execute: async () => ({ success: true, output: "" }) },
+    memoryStorage: fakeMem,
+  });
+
+  const out = await seam.queryLoop("检查数据库配置");
+  const events = seam.lastCompressionEvents();
+  assert.ok(events.some((e: any) => e.layer === "L3"), `expected L3, got ${JSON.stringify(events)}`);
+  assert.ok(events.some((e: any) => e.layer === "L5"), `expected L5, got ${JSON.stringify(events)}`);
+  assert.ok(out.includes("完成"));
+});
 
 test("queryLoop: returns final text when no tools are called", async () => {
   seam.resetHistory();

@@ -15,6 +15,14 @@ import { textOf } from "../llm/content-text.js";
 
 // ---- Layer 1: Tool Result Budget -------------------------------------------
 
+/**
+ * Tool results above this size are candidates for L1 truncation. Kept well
+ * below the live sanitizer's 8000-char cap so L1 can actually fire online —
+ * the old 100KB generic threshold was unreachable because sanitizeToolOutput()
+ * already clipped every result to 8000 chars.
+ */
+export const L1_TOOL_RESULT_MIN_CHARS = 5000;
+
 export interface TruncationResult {
   content: string;
   truncated: boolean;
@@ -79,11 +87,14 @@ export function truncateToolResult(
     }
 
     default:
-      // Generic: truncate at 100KB
-      if (output.length > 100_000) {
-        content = output.slice(0, 80_000) + `\n[... ${output.length - 100_000} bytes truncated ...]\n` + output.slice(-20_000);
+      // Generic: same line as the L1 gate (5000 chars), head+tail preserved.
+      if (output.length > L1_TOOL_RESULT_MIN_CHARS) {
+        const head = output.slice(0, 4000);
+        const tail = output.slice(-1000);
+        const dropped = output.length - 5000;
+        content = `${head}\n[... ${dropped} chars truncated ...]\n${tail}`;
         truncated = true;
-        summary = `${output.length - 100_000} bytes truncated`;
+        summary = `${dropped} chars truncated`;
       }
       break;
   }
@@ -101,9 +112,13 @@ export function truncateToolResult(
  * Auto-detect the kind of tool output based on tool FQN.
  */
 export function detectResultKind(toolFqn: string): "file" | "command" | "list" | "generic" {
-  if (toolFqn.includes(":read") || toolFqn.includes(":cat")) return "file";
-  if (toolFqn.includes(":bash") || toolFqn.includes(":shell") || toolFqn.includes(":exec")) return "command";
-  if (toolFqn.includes(":list") || toolFqn.includes(":ls") || toolFqn.includes(":find") || toolFqn.includes(":search")) return "list";
+  // Live tool messages carry the FQN ("ouroboros:read") while provider-facing
+  // names use underscores ("ouroboros_read"). Normalize both so kind detection
+  // does not silently fall through to "generic" for every real tool call.
+  const fqn = String(toolFqn ?? "").replace(/_/g, ":");
+  if (fqn.includes(":read") || fqn.includes(":cat")) return "file";
+  if (fqn.includes(":bash") || fqn.includes(":shell") || fqn.includes(":exec")) return "command";
+  if (fqn.includes(":list") || fqn.includes(":ls") || fqn.includes(":find") || fqn.includes(":search")) return "list";
   return "generic";
 }
 
@@ -326,8 +341,66 @@ export interface CompressionResult {
   description: string;
 }
 
+/** Read the tool name from any shape a live/resumed tool message carries. */
+function toolNameOf(msg: FormattedMessage): string {
+  return msg.toolName ?? msg.fqn ?? (msg as FormattedMessage & { name?: string }).name ?? "";
+}
+
+interface Layer1Outcome {
+  messages: FormattedMessage[];
+  truncated: boolean;
+  detail: string;
+}
+
+/** L1: hard-truncate oversized tool results (head+tail, kind-aware). */
+function applyLayer1(messages: FormattedMessage[], offloadDir?: string): Layer1Outcome {
+  const descriptions: string[] = [];
+  let truncated = false;
+
+  const out = messages.map((msg, index) => {
+    if (msg.role !== "tool" || typeof msg.content !== "string" || msg.content.length <= L1_TOOL_RESULT_MIN_CHARS) {
+      return msg;
+    }
+    const kind = detectResultKind(toolNameOf(msg));
+    const result = truncateToolResult(msg.content, kind);
+    if (!result.truncated) return msg;
+
+    truncated = true;
+    descriptions.push(`Truncated tool result: ${result.summary}`);
+    let content = result.content;
+    if (offloadDir) {
+      // Keep the FULL original on disk so the truncation is recoverable —
+      // and say where, instead of silently losing the tail.
+      const safe = (msg.toolCallId || `msg-${index}`).replace(/[^A-Za-z0-9_.-]/g, "_");
+      const blobPath = join(offloadDir, `blob-${safe}.txt`);
+      try {
+        mkdirSync(offloadDir, { recursive: true });
+        writeFileSync(blobPath, msg.content, "utf-8");
+        content += `\n\n[完整输出已保存至 ${blobPath}]`;
+      } catch { /* offload is best-effort — never break compression */ }
+    }
+    return { ...msg, content };
+  });
+
+  return { messages: out, truncated, detail: descriptions.join("; ") };
+}
+
+/** L2: snip the oldest non-system turns when still over the token budget. */
+function snipOverBudget(
+  messages: FormattedMessage[],
+  currentTokens: number,
+  maxTokens: number,
+  compressThreshold: number,
+): SnipResult | null {
+  if (currentTokens <= maxTokens * compressThreshold) return null;
+  const avgTokensPerMsg = currentTokens / Math.max(1, messages.length);
+  const targetMsgCount = Math.floor((maxTokens * 0.7) / Math.max(1, avgTokensPerMsg));
+  const snipped = compactHistory(messages, Math.max(10, targetMsgCount));
+  return snipped.snippedCount > 0 ? snipped : null;
+}
+
 /**
- * Run the full compression pipeline on messages before an LLM call.
+ * Run the L1+L2 compression pipeline on messages before an LLM call.
  * 1. Layer 1: Truncate oversized tool results
  * 2. Layer 2: Snip compact if still over token budget
  *
@@ -343,64 +416,150 @@ export function checkAndCompress(
   compressThreshold: number = 0.85,
   opts: { offloadDir?: string } = {},
 ): CompressionResult {
-  let compressed = false;
   const descriptions: string[] = [];
 
   // Layer 1: Truncate tool results
-  const layer1Messages = messages.map((msg, index) => {
-    if (msg.role === "tool" && msg.content.length > 5000) {
-      const kind = detectResultKind(msg.toolName ?? "generic");
-      const truncated = truncateToolResult(msg.content, kind);
-      if (truncated.truncated) {
-        compressed = true;
-        descriptions.push(`Truncated tool result: ${truncated.summary}`);
-        let content = truncated.content;
-        if (opts.offloadDir) {
-          // Keep the FULL original on disk so the truncation is recoverable —
-          // and say where, instead of silently losing the tail.
-          const safe = (msg.toolCallId || `msg-${index}`).replace(/[^A-Za-z0-9_.-]/g, "_");
-          const blobPath = join(opts.offloadDir, `blob-${safe}.txt`);
-          try {
-            mkdirSync(opts.offloadDir, { recursive: true });
-            writeFileSync(blobPath, msg.content, "utf-8");
-            content += `\n\n[完整输出已保存至 ${blobPath}]`;
-          } catch { /* offload is best-effort — never break compression */ }
-        }
-        return { ...msg, content };
-      }
-    }
-    return msg;
-  });
+  const l1 = applyLayer1(messages, opts.offloadDir);
+  if (l1.truncated) descriptions.push(l1.detail);
 
   // Re-estimate after Layer 1: truncation may have freed a lot of room, and
   // deciding L2 on the pre-truncation number would snip turns although the
   // history now fits the budget.
-  const afterL1Tokens = estimateTokenCount(layer1Messages as any);
-  const threshold = maxTokens * compressThreshold;
+  const afterL1Tokens = estimateTokenCount(l1.messages as any);
 
   // Layer 2: Snip compact
-  if (afterL1Tokens > threshold) {
-    // Calculate how many messages to keep
-    const avgTokensPerMsg = afterL1Tokens / Math.max(1, layer1Messages.length);
-    const targetTokens = maxTokens * 0.7; // aim for 70% after compression
-    const targetMsgCount = Math.floor(targetTokens / avgTokensPerMsg);
+  const snipped = snipOverBudget(l1.messages, afterL1Tokens, maxTokens, compressThreshold);
+  if (snipped) {
+    descriptions.push(`Compacted ${snipped.snippedCount} old messages`);
+    return { messages: snipped.messages, compressed: true, description: descriptions.join("; ") };
+  }
 
-    const snipped = compactHistory(layer1Messages, Math.max(10, targetMsgCount));
-    if (snipped.snippedCount > 0) {
-      compressed = true;
-      descriptions.push(`Compacted ${snipped.snippedCount} old messages`);
-      return {
-        messages: snipped.messages,
-        compressed: true,
-        description: descriptions.join("; "),
-      };
+  return { messages: l1.messages, compressed: l1.truncated, description: descriptions.join("; ") };
+}
+
+// ---- Live pipeline: L1 → L2 → L3 → L4 → L5 --------------------------------
+
+export type CompressionLayer = "L1" | "L2" | "L3" | "L4" | "L5";
+
+export interface CompressionEvent {
+  layer: CompressionLayer;
+  detail: string;
+}
+
+export interface PipelineOptions {
+  /** The coordinator model's real context window (tokens). */
+  ctxWin: number;
+  /** Pre-call estimate that INCLUDES system prompt + tool schemas. If omitted,
+   *  only the messages are counted (unit tests). */
+  estimatedTokens?: number;
+  /** Current user task — drives L3 relevance scoring. */
+  taskDescription?: string;
+  /** Provider used by L5 to summarize. Omit → L5 is skipped. */
+  provider?: { call: (params: any) => AsyncGenerator<{ type: string; delta?: string }> };
+  /** Where L1 offloads full tool outputs (optional). */
+  offloadDir?: string;
+}
+
+export interface PipelineResult extends CompressionResult {
+  events: CompressionEvent[];
+}
+
+/**
+ * Escalating compression pipeline used by the REAL queryLoop before each LLM
+ * call. Layers fire only when the previous ones leave the context above their
+ * threshold, so cheap/non-destructive work always comes first:
+ *
+ *   L1 0.85  hard-truncate oversized tool results
+ *   L2 0.85  snip oldest non-system turns
+ *   L3 0.85  microcompact low-relevance tool results (placeholder keeps toolCallId)
+ *   L4 0.90  collapse old user→agent→tools episodes into summary nodes
+ *   L5 0.95  model-generated summary (oldest segment, archives originals)
+ *
+ * `estimatedTokens` is the caller's system-prompt-inclusive estimate; the
+ * difference is carried as fixed `overhead` so re-estimates after each layer
+ * stay on the same denominator as the pre-call gate.
+ */
+export async function compressContextPipeline(
+  messages: FormattedMessage[],
+  opts: PipelineOptions,
+): Promise<PipelineResult> {
+  const ctxWin = Math.max(1, opts.ctxWin);
+  const baseTokens = estimateTokenCount(messages as any);
+  const overhead = Math.max(0, (opts.estimatedTokens ?? baseTokens) - baseTokens);
+  const used = (msgs: FormattedMessage[]): number => estimateTokenCount(msgs as any) + overhead;
+
+  const events: CompressionEvent[] = [];
+  let current = messages;
+
+  // L1: truncate oversized tool results.
+  if (used(current) > ctxWin * 0.85) {
+    const l1 = applyLayer1(current, opts.offloadDir);
+    if (l1.truncated) {
+      current = l1.messages;
+      events.push({ layer: "L1", detail: l1.detail });
+    }
+  }
+
+  // L2: snip oldest non-system turns.
+  if (used(current) > ctxWin * 0.85) {
+    const snipped = snipOverBudget(current, used(current), ctxWin, 0.85);
+    if (snipped) {
+      current = snipped.messages;
+      events.push({ layer: "L2", detail: `Compacted ${snipped.snippedCount} old messages` });
+    }
+  }
+
+  // L3: microcompact low-relevance tool results (placeholder preserves toolCallId).
+  if (used(current) > ctxWin * 0.85 && opts.taskDescription) {
+    const mc = microcompact(current, opts.taskDescription);
+    if (mc.removedCount > 0) {
+      current = mc.messages;
+      events.push({ layer: "L3", detail: `Microcompacted ${mc.removedCount} low-relevance tool results` });
+    }
+  }
+
+  // L4: collapse old complete episodes, never the current (last) user turn.
+  if (used(current) > ctxWin * 0.90) {
+    const lastUser = current.map((m) => m.role).lastIndexOf("user");
+    if (lastUser > 0) {
+      const head = current.slice(0, lastUser);
+      const tail = current.slice(lastUser);
+      const tokens = used(current);
+      const avg = tokens / Math.max(1, current.length);
+      const targetTokens = Math.max(0, ctxWin * 0.7 - overhead);
+      const maxMessages = Math.max(4, Math.floor(targetTokens / Math.max(1, avg)) - tail.length);
+      const collapsed = contextCollapse(head, maxMessages);
+      if (collapsed.collapsedCount > 0) {
+        current = [...collapsed.messages, ...tail];
+        events.push({
+          layer: "L4",
+          detail: `Collapsed ${collapsed.collapsedCount} messages into ${collapsed.episodes.length} episode summaries`,
+        });
+      }
+    }
+  }
+
+  // L5: model-generated summary. Summarize only the older head so the current
+  // user turn (last user message onward) survives verbatim.
+  if (used(current) > ctxWin * 0.95 && opts.provider) {
+    const lastUser = current.map((m) => m.role).lastIndexOf("user");
+    const head = lastUser > 0 ? current.slice(0, lastUser) : current;
+    const tail = lastUser > 0 ? current.slice(lastUser) : [];
+    if (head.length > 0) {
+      const compacted = await autoCompact(head, opts.provider);
+      current = [...compacted.messages, ...tail];
+      events.push({
+        layer: "L5",
+        detail: `Summarized ${compacted.originalMessageCount} messages with the model (current turn kept)`,
+      });
     }
   }
 
   return {
-    messages: layer1Messages,
-    compressed,
-    description: descriptions.join("; "),
+    messages: current,
+    compressed: events.length > 0,
+    events,
+    description: events.map((e) => `[${e.layer}] ${e.detail}`).join("; "),
   };
 }
 
