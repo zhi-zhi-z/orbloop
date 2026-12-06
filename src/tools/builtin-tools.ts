@@ -247,12 +247,12 @@ Use for: npm/pip/cargo installs, git operations, file manipulation, code generat
 Python/Node.js scripts, database queries, docker, ffmpeg, pandoc, unzip, etc.
 
 OUTPUT: stdout + stderr + elapsed time + idle time. Keeps running while producing output.
-Killed after 60s of no output (stuck detection) or when timeout expires.
-No hard time limit — long builds/downloads are fine as long as they show progress.`,
+Killed after 60s of no output (stuck detection) or when the timeout expires.
+The timeout is a hard deadline; idle/stall detection are additional safety nets.`,
     parameters: [
       { name: "command", type: T, required: true, description: "Shell command or pipeline to execute" },
       { name: "cwd", type: T, required: false, description: "Working directory (default: project root)" },
-      { name: "timeout", type: N, required: false, description: "Max runtime in ms (default 120s, no hard limit). Command keeps running as long as it produces output. Auto-killed only if idle for 120s." },
+      { name: "timeout", type: N, required: false, description: "Max runtime in ms (default 120s). The command is killed when this expires; 60s of silence also kills it." },
       { name: "description", type: T, required: false, description: "Brief description of what this command does (shown in UI)" },
     ], defaultVisibility: "Worker", dangerous: true, source: "builtin",
     execute: async (a: any, ctx?: any) => {
@@ -310,12 +310,14 @@ No hard time limit — long builds/downloads are fine as long as they show progr
         // Smart timeout: resets on output, kills only if idle or stalled too long
         let idleTimer: ReturnType<typeof setTimeout> | null = null;
         let stallTimer: ReturnType<typeof setTimeout> | null = null;
+        let hardTimer: ReturnType<typeof setTimeout> | null = null;
         const resetIdleTimer = () => {
           lastOutputTime = performance.now();
           recentBytes = 0;
           if (idleTimer) clearTimeout(idleTimer);
           idleTimer = setTimeout(() => {
             timedOut = true;
+            if (hardTimer) clearTimeout(hardTimer);
             process.stdout.write(`\n  [No output for ${IDLE_TIMEOUT / 1000}s — killing]\n`);
             forceKill();
           }, IDLE_TIMEOUT);
@@ -324,6 +326,7 @@ No hard time limit — long builds/downloads are fine as long as they show progr
           if (recentBytes > 100) { recentBytes = 0; } // still alive, reset
           else {
             timedOut = true;
+            if (hardTimer) clearTimeout(hardTimer);
             process.stdout.write(`\n  [Stalled — <100B in ${STALL_TIMEOUT / 1000}s — killing]\n`);
             forceKill();
           }
@@ -332,6 +335,17 @@ No hard time limit — long builds/downloads are fine as long as they show progr
         };
         resetIdleTimer(); // Start idle detection
         stallTimer = setTimeout(checkStall, STALL_TIMEOUT); // Start stall detection
+
+        // Hard deadline from the `timeout` parameter. Idle/stall are safety nets
+        // for a silent/hung process; they are NOT a substitute for the caller's
+        // explicit budget (a command can stream output forever).
+        hardTimer = setTimeout(() => {
+          timedOut = true;
+          if (idleTimer) clearTimeout(idleTimer);
+          if (stallTimer) clearTimeout(stallTimer);
+          process.stdout.write(`\n  [Timeout after ${(requestedTimeout / 1000).toFixed(1)}s — killing]\n`);
+          forceKill();
+        }, requestedTimeout);
 
         // Real-time streaming + elapsed time
         process.stdout.write(`\n  [${desc.slice(0, 50)}]\n`);
@@ -345,12 +359,13 @@ No hard time limit — long builds/downloads are fine as long as they show progr
 
         // Ctrl+C interrupt
         if (ctx?.onAbort) {
-          ctx.onAbort(() => { killedByUser = true; clearInterval(elapsedTimer); if (idleTimer) clearTimeout(idleTimer); forceKill(); });
+          ctx.onAbort(() => { killedByUser = true; clearInterval(elapsedTimer); if (idleTimer) clearTimeout(idleTimer); if (hardTimer) clearTimeout(hardTimer); forceKill(); });
         }
 
         child.on("close", (code: number | null, signal: string | null) => {
           if (idleTimer) clearTimeout(idleTimer);
           if (stallTimer) clearTimeout(stallTimer);
+          if (hardTimer) clearTimeout(hardTimer);
           clearInterval(elapsedTimer);
           const duration = Math.round(performance.now() - startTime);
           const stdout = safeDecode(Buffer.concat(chunks));
@@ -395,7 +410,7 @@ No hard time limit — long builds/downloads are fine as long as they show progr
         });
 
         child.on("error", (err: Error) => {
-          if (idleTimer) clearTimeout(idleTimer); if (stallTimer) clearTimeout(stallTimer); clearInterval(elapsedTimer);
+          if (idleTimer) clearTimeout(idleTimer); if (stallTimer) clearTimeout(stallTimer); if (hardTimer) clearTimeout(hardTimer); clearInterval(elapsedTimer);
           resolve({ success: false, output: "", error: `Failed to start: ${err.message}` });
         });
       });
