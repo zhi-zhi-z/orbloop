@@ -105,9 +105,10 @@ test("L5: model summary fires at 95% when L1-L4 cannot help", async () => {
   const prev = process.env.OUROBOROS_DATA_HOME;
   process.env.OUROBOROS_DATA_HOME = home;
   try {
-    const messages = Array.from({ length: 5 }, (_, i) =>
-      msg("assistant", `history-${i} ${"z".repeat(500)}`),
-    );
+    const messages = [
+      ...Array.from({ length: 5 }, (_, i) => msg("assistant", `history-${i} ${"z".repeat(500)}`)),
+      msg("user", "当前问题：订单为什么重复下单？"),
+    ];
     const used = estimateTokenCount(messages as any);
     let summarizerCalled = 0;
     const provider = {
@@ -125,6 +126,10 @@ test("L5: model summary fires at 95% when L1-L4 cannot help", async () => {
     assert.equal(summarizerCalled, 1, "L5 must call the provider summarizer");
     assert.ok(r.events.some((e) => e.layer === "L5"), `expected L5, got ${JSON.stringify(r.events)}`);
     assert.match(r.messages[0].content, /Auto-Compacted/);
+    assert.ok(
+      r.messages.some((m) => m.role === "user" && m.content.includes("当前问题")),
+      "L5 must keep the current user turn verbatim",
+    );
   } finally {
     if (prev === undefined) delete process.env.OUROBOROS_DATA_HOME;
     else process.env.OUROBOROS_DATA_HOME = prev;
