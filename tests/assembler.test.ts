@@ -30,13 +30,15 @@ test("snapshot policy injects only the last maxSnapshotMessages turns", () => {
   assert.equal(out[1].content, "m18");
 });
 
-test("none/clean policies inject no history; clean swaps in cleanSystemPrompt", () => {
+test("none injects no history; clean keeps recent history and swaps in cleanSystemPrompt", () => {
   const a = new ContextAssembler().assemble(contract({ level: "none" }), sources("sys"));
   assert.equal(a.length, 1);
 
   const b = new ContextAssembler().assemble(contract({ level: "clean", cleanSystemPrompt: "clean prompt" }), sources("sys"));
-  assert.equal(b.length, 1);
+  assert.equal(b.length, 11, "system + last 10 history messages");
   assert.equal(b[0].content, "clean prompt");
+  assert.equal(b[1].content, "m11");
+  assert.equal(b.at(-1)!.content, "m20");
 });
 
 test("system messages keep the agentId field (it used to be dropped)", () => {

@@ -91,6 +91,34 @@ export function estimateTokenCount(
   return estimatedTokens;
 }
 
+/** Fraction of the model's real window at which auto-compaction fires. */
+export const COMPRESSION_TRIGGER_RATIO = 0.85;
+
+/** Environment overrides may never push the trigger above this share of a window. */
+export const COMPRESSION_TRIGGER_CEILING_RATIO = 0.95;
+
+/**
+ * Trigger line for one model window. L1 (lossless truncation) and L2 (summary)
+ * share the same line; an env override is honoured but clamped to the 95%
+ * ceiling so a stale value cannot effectively disable compaction.
+ */
+export function compressionTriggerTokens(
+  modelMaxTokens: number,
+  stage: "l1" | "l2",
+  env: Record<string, string | undefined> = process.env as Record<string, string | undefined>,
+): number {
+  const base = Math.round(modelMaxTokens * COMPRESSION_TRIGGER_RATIO);
+  const key = stage === "l2" ? "OUROBOROS_L2_TRIGGER_TOKENS" : "OUROBOROS_L1_TRIGGER_TOKENS";
+  const raw = env?.[key];
+  let value = base;
+  if (raw !== undefined && /^\d+$/.test(String(raw).trim())) {
+    const n = Number(String(raw).trim());
+    if (n > 0) value = n;
+  }
+  const ceiling = Math.round(modelMaxTokens * COMPRESSION_TRIGGER_CEILING_RATIO);
+  return Math.min(value, ceiling);
+}
+
 /**
  * Check if context is approaching the model limit.
  * Returns true if compression should be triggered.
