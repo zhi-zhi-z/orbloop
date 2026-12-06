@@ -88,13 +88,14 @@ type EngineCommand =
   | { cmd: "memory_query"; query?: string; limit?: number }
   | { cmd: "completions"; prefix?: string }
   | { cmd: "groups_list" }
-  | { cmd: "group_create"; name: string; description?: string; descriptionFile?: { filename: string; content: string }; allowViewOthers?: boolean; allowMessageOthers?: boolean }
-  | { cmd: "group_add_member"; groupId: string; sessionId: string; role: "lead" | "member"; name: string }
+  | { cmd: "group_create"; name: string; description?: string; descriptionFile?: { filename: string; content: string }; allowViewOthers?: boolean; allowMessageOthers?: boolean; allowAutonomousDangerous?: boolean; allowAutonomousCreate?: boolean }
+  | { cmd: "group_add_member"; groupId: string; sessionId: string; role: "lead" | "member"; name: string; agentId?: string }
   | { cmd: "group_remove_member"; groupId: string; sessionId: string }
   | { cmd: "group_set_lead"; groupId: string; sessionId: string }
   | { cmd: "group_rename_member"; groupId: string; sessionId: string; name: string }
-  | { cmd: "group_set_member_session"; groupId: string; oldSessionId: string; newSessionId: string; role?: "lead" | "member"; name?: string }
-  | { cmd: "group_set_policy"; groupId: string; allowViewOthers?: boolean; allowMessageOthers?: boolean }
+  | { cmd: "group_set_member_session"; groupId: string; oldSessionId: string; newSessionId: string; role?: "lead" | "member"; name?: string; agentId?: string }
+  | { cmd: "group_set_workspace"; groupId: string; dir: string }
+  | { cmd: "group_set_policy"; groupId: string; allowViewOthers?: boolean; allowMessageOthers?: boolean; allowAutonomousDangerous?: boolean; allowAutonomousCreate?: boolean }
   | { cmd: "group_set_autonomy"; groupId: string; mode?: "off" | "on-message" | "patrol" | "always"; patrolIntervalMin?: number; alwaysCooldownMin?: number }
   | { cmd: "group_sync" }
   | { cmd: "set_instance_name"; name: string }
@@ -316,10 +317,13 @@ function groupSummary(g: groups.AgentGroup) {
     description: g.description,
     descriptionPath: g.descriptionPath,
     memberCount: g.members.length,
+    workspaceRoot: g.workspaceRoot,
     allowViewOthers: policy.allowViewOthers,
     allowMessageOthers: policy.allowMessageOthers,
+    allowAutonomousDangerous: policy.allowAutonomousDangerous,
+    allowAutonomousCreate: policy.allowAutonomousCreate,
     autonomy: groups.groupAutonomy(g),
-    members: g.members.map((m) => ({ sessionId: m.sessionId, role: m.role, name: m.name })),
+    members: g.members.map((m) => ({ sessionId: m.sessionId, role: m.role, name: m.name, agentId: m.agentId })),
   };
 }
 
@@ -510,6 +514,8 @@ async function serve(handle: EngineHandle): Promise<void> {
             descriptionFile: cmd.descriptionFile,
             allowViewOthers: cmd.allowViewOthers,
             allowMessageOthers: cmd.allowMessageOthers,
+            allowAutonomousDangerous: cmd.allowAutonomousDangerous,
+            allowAutonomousCreate: cmd.allowAutonomousCreate,
           });
           emit({ type: "group_created", group: groupSummary(g) });
           emit({ type: "groups_list", groups: groups.listGroups().map(groupSummary) });
@@ -520,7 +526,7 @@ async function serve(handle: EngineHandle): Promise<void> {
         break;
       }
       case "group_add_member": {
-        const g = groups.addMember(cmd.groupId, { sessionId: cmd.sessionId, role: cmd.role, name: cmd.name });
+        const g = groups.addMember(cmd.groupId, { sessionId: cmd.sessionId, role: cmd.role, name: cmd.name, agentId: cmd.agentId });
         if (!g) { emit({ type: "error", message: "group_add_member: failed (bad group id, or member already belongs to another group)" }); break; }
         emit({ type: "groups_list", groups: groups.listGroups().map(groupSummary) });
         buildArchive();
@@ -551,11 +557,18 @@ async function serve(handle: EngineHandle): Promise<void> {
         // Heal a drifted roster: an engine whose sessionId changed still belongs
         // to the group. Rotate old→new atomically; if the old key is gone (the
         // member was never registered), fall back to add — an idempotent upsert.
-        let g = groups.rotateMemberSession(cmd.groupId, cmd.oldSessionId, cmd.newSessionId);
+        let g = groups.rotateMemberSession(cmd.groupId, cmd.oldSessionId, cmd.newSessionId, cmd.agentId);
         if (!g && cmd.role && cmd.name) {
-          g = groups.addMember(cmd.groupId, { sessionId: cmd.newSessionId, role: cmd.role, name: cmd.name });
+          g = groups.addMember(cmd.groupId, { sessionId: cmd.newSessionId, role: cmd.role, name: cmd.name, agentId: cmd.agentId });
         }
         if (!g) { emit({ type: "error", message: "group_set_member_session: member not found (old key missing and no add fallback), or new id already in another group" }); break; }
+        emit({ type: "groups_list", groups: groups.listGroups().map(groupSummary) });
+        buildArchive();
+        break;
+      }
+      case "group_set_workspace": {
+        const g = groups.setGroupWorkspace(cmd.groupId, String(cmd.dir ?? ""));
+        if (!g) { emit({ type: "error", message: "group_set_workspace: group not found" }); break; }
         emit({ type: "groups_list", groups: groups.listGroups().map(groupSummary) });
         buildArchive();
         break;
@@ -564,6 +577,8 @@ async function serve(handle: EngineHandle): Promise<void> {
         const g = groups.setGroupPolicy(cmd.groupId, {
           allowViewOthers: cmd.allowViewOthers,
           allowMessageOthers: cmd.allowMessageOthers,
+          allowAutonomousDangerous: cmd.allowAutonomousDangerous,
+          allowAutonomousCreate: cmd.allowAutonomousCreate,
         });
         if (!g) { emit({ type: "error", message: "group_set_policy: group not found" }); break; }
         emit({ type: "groups_list", groups: groups.listGroups().map(groupSummary) });

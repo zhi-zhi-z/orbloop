@@ -37,6 +37,8 @@ export interface GroupMember {
   sessionId: string;
   role: GroupRole;
   name: string;
+  /** Stable identity across session-id drift (engine restart / cloud re-key). */
+  agentId?: string;
 }
 
 export interface AgentGroup {
@@ -47,6 +49,8 @@ export interface AgentGroup {
   /** When set, the description lives in a file (e.g. an uploaded .md). */
   descriptionPath?: string;
   members: GroupMember[];
+  /** Unified workspace for every member of the group (absolute path). */
+  workspaceRoot?: string;
   createdAt: string;
   updatedAt: string;
   /**
@@ -61,6 +65,10 @@ export interface AgentGroup {
    */
   allowViewOthers?: boolean;
   allowMessageOthers?: boolean;
+  /** May the group LEAD run dangerous (write/bash) tools autonomously? */
+  allowAutonomousDangerous?: boolean;
+  /** May the group LEAD autonomously create new agents / subgroups? */
+  allowAutonomousCreate?: boolean;
   /**
    * Per-group autonomous-running policy (off by default = current behavior).
    *  - off:        the group's agents only act when the user sends a message.
@@ -166,6 +174,8 @@ export function createGroup(input: {
   /** Cross-group policy toggles (base config) — default false = isolated. */
   allowViewOthers?: boolean;
   allowMessageOthers?: boolean;
+  allowAutonomousDangerous?: boolean;
+  allowAutonomousCreate?: boolean;
 }): AgentGroup {
   const name = (input.name || "").trim();
   const description = (input.description || "").trim();
@@ -198,6 +208,8 @@ export function createGroup(input: {
     updatedAt: now,
     allowViewOthers: input.allowViewOthers ?? false,
     allowMessageOthers: input.allowMessageOthers ?? false,
+    allowAutonomousDangerous: input.allowAutonomousDangerous ?? false,
+    allowAutonomousCreate: input.allowAutonomousCreate ?? false,
   };
 
   writeGroup(g);
@@ -234,18 +246,38 @@ function touch(g: AgentGroup): AgentGroup {
  */
 export function addMember(
   id: string,
-  m: { sessionId: string; role: GroupRole; name: string },
+  m: { sessionId: string; role: GroupRole; name: string; agentId?: string },
 ): AgentGroup | null {
   const g = readGroup(id);
   if (!g) return null;
   const sessionId = (m.sessionId || "").trim();
   if (!SESSION_ID_RE.test(sessionId)) return null;
+  const agentId = (m.agentId || "").trim() || undefined;
+
+  // Same PERSON already in this group → update the drifting sessionId in place,
+  // preserving role/name (no duplicate row). agentId is stable across re-keys.
+  if (agentId) {
+    const same = g.members.find((x) => x.agentId === agentId);
+    if (same) {
+      if (same.sessionId !== sessionId) {
+        for (const other of listGroups()) {
+          if (other.id === id) continue;
+          if (other.members.some((x) => x.sessionId === sessionId)) return null;
+        }
+        same.sessionId = sessionId;
+        return touch(g);
+      }
+      return g;
+    }
+  }
+
   if (g.members.some((x) => x.sessionId === sessionId)) return g; // already a member — no-op
 
-  // One instance, one group.
+  // One instance / one identity, one group.
   for (const other of listGroups()) {
     if (other.id === id) continue;
     if (other.members.some((x) => x.sessionId === sessionId)) return null;
+    if (agentId && other.members.some((x) => x.agentId === agentId)) return null;
   }
 
   const role: GroupRole = g.members.length === 0 ? "lead" : (m.role === "lead" ? "lead" : "member");
@@ -253,7 +285,7 @@ export function addMember(
     // Single-lead invariant: demote any existing lead.
     for (const mem of g.members) if (mem.role === "lead") mem.role = "member";
   }
-  g.members.push({ sessionId, role, name: (m.name || sessionId.slice(0, 8)).trim() });
+  g.members.push({ sessionId, role, name: (m.name || sessionId.slice(0, 8)).trim(), ...(agentId ? { agentId } : {}) });
   return touch(g);
 }
 
@@ -277,18 +309,42 @@ export function removeMember(id: string, sessionId: string): AgentGroup | null {
  * write (no racy remove+add). Returns null if the old key isn't found, the ids
  * are invalid, or the new id already belongs to another group.
  */
-export function rotateMemberSession(id: string, oldSid: string, newSid: string): AgentGroup | null {
+export function rotateMemberSession(
+  id: string,
+  oldSid: string,
+  newSid: string,
+  agentId?: string,
+): AgentGroup | null {
   if (!SESSION_ID_RE.test(oldSid) || !SESSION_ID_RE.test(newSid)) return null;
   const g = readGroup(id);
   if (!g) return null;
   const idx = g.members.findIndex((x) => x.sessionId === oldSid);
   if (idx < 0) return null;
-  if (g.members.some((x) => x.sessionId === newSid)) return g; // already up to date — no-op
+  const newAgentId = (agentId || "").trim() || undefined;
+
+  // An identity may only live in one group.
+  if (newAgentId) {
+    for (const other of listGroups()) {
+      if (other.id === id) continue;
+      if (other.members.some((x) => x.agentId === newAgentId)) return null;
+    }
+  }
+
+  // Idempotent backfill: old === new is a legitimate "stamp the identity" call.
+  if (oldSid === newSid) {
+    if (newAgentId) g.members[idx].agentId = newAgentId;
+    return touch(g);
+  }
+  if (g.members.some((x) => x.sessionId === newSid)) {
+    if (newAgentId) g.members.find((x) => x.sessionId === newSid)!.agentId = newAgentId;
+    return touch(g);
+  }
   for (const other of listGroups()) {
     if (other.id === id) continue;
     if (other.members.some((x) => x.sessionId === newSid)) return null;
   }
   g.members[idx].sessionId = newSid;
+  if (newAgentId) g.members[idx].agentId = newAgentId;
   return touch(g);
 }
 
@@ -317,24 +373,77 @@ export function setLead(id: string, sessionId: string): AgentGroup | null {
   return touch(g);
 }
 
+/**
+ * Set (or clear, with "" ) the group's unified workspace. Writes group.yaml AND
+ * every member session's meta.json.workspaceRoot — including members that have
+ * no running engine, because the desktop routes this command to the system
+ * engine and stopped members must still open on the shared folder.
+ */
+export function setGroupWorkspace(id: string, dir: string): AgentGroup | null {
+  const g = readGroup(id);
+  if (!g) return null;
+  const root = String(dir ?? "").trim();
+  if (root) g.workspaceRoot = root;
+  else delete g.workspaceRoot;
+  const updated = touch(g);
+
+  for (const m of g.members) {
+    try {
+      const metaPath = dataPath("sessions", m.sessionId, "meta.json");
+      if (!existsSync(metaPath)) continue;
+      const meta = JSON.parse(readFileSync(metaPath, "utf-8")) as Record<string, unknown>;
+      if (root) meta.workspaceRoot = root;
+      else delete meta.workspaceRoot;
+      writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf-8");
+    } catch { /* one unreadable meta must not block the rest */ }
+  }
+  return updated;
+}
+
 /** Cross-group policy for a group — undefined fields are left unchanged. */
 export function setGroupPolicy(
   id: string,
-  patch: { allowViewOthers?: boolean; allowMessageOthers?: boolean },
+  patch: {
+    allowViewOthers?: boolean;
+    allowMessageOthers?: boolean;
+    allowAutonomousDangerous?: boolean;
+    allowAutonomousCreate?: boolean;
+  },
 ): AgentGroup | null {
   const g = readGroup(id);
   if (!g) return null;
   if (typeof patch.allowViewOthers === "boolean") g.allowViewOthers = patch.allowViewOthers;
   if (typeof patch.allowMessageOthers === "boolean") g.allowMessageOthers = patch.allowMessageOthers;
+  if (typeof patch.allowAutonomousDangerous === "boolean") g.allowAutonomousDangerous = patch.allowAutonomousDangerous;
+  if (typeof patch.allowAutonomousCreate === "boolean") g.allowAutonomousCreate = patch.allowAutonomousCreate;
   return touch(g);
 }
 
-/** Cross-group policy with legacy groups defaulting to isolated (false). */
-export function groupPolicy(g: AgentGroup): { allowViewOthers: boolean; allowMessageOthers: boolean } {
+/** Group policy with legacy groups defaulting to isolated (false). */
+export function groupPolicy(g: AgentGroup): {
+  allowViewOthers: boolean;
+  allowMessageOthers: boolean;
+  allowAutonomousDangerous: boolean;
+  allowAutonomousCreate: boolean;
+} {
   return {
     allowViewOthers: g.allowViewOthers ?? false,
     allowMessageOthers: g.allowMessageOthers ?? false,
+    allowAutonomousDangerous: g.allowAutonomousDangerous ?? false,
+    allowAutonomousCreate: g.allowAutonomousCreate ?? false,
   };
+}
+
+/**
+ * May this member run dangerous tools during an autonomous (no-user) turn?
+ * Only the group LEAD, and only when the group explicitly opted in.
+ */
+export function groupAllowsAutoDangerous(
+  member: { groupId?: string; role?: string } | null | undefined,
+): boolean {
+  if (!member?.groupId || member.role !== "lead") return false;
+  const g = readGroup(member.groupId);
+  return g?.allowAutonomousDangerous === true;
 }
 
 /** Per-group autonomy policy — undefined fields are left unchanged. */
