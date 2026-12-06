@@ -44,7 +44,7 @@ import { startConfigWatching, stopConfigWatching } from "./config/watcher.js";
 import { HookRegistry } from "./hooks/registry.js";
 import { PluginLoader } from "./hooks/plugin-loader.js";
 import { JitPermissionManager } from "./security/jit-permissions.js";
-import { setSecurityPathsConfig, getWorkspaceRoot, isInsideWorkspace, isAllowedOutsideWrite, isSystemWriteBlocked } from "./security/paths.js";
+import { setSecurityPathsConfig, setSelectedWorkspace, getWorkspaceRoot, isInsideWorkspace, isAllowedOutsideWrite, isSystemWriteBlocked } from "./security/paths.js";
 import { setInjectionMode } from "./security/injection-guard.js";
 import { forkSession } from "./session/fork.js";
 import { rewindTo } from "./session/rewind.js";
@@ -2289,6 +2289,7 @@ export function engineSetWorkspace(dir: string): { ok: boolean; root: string; er
     if (!abs) return { ok: false, root: getWorkspaceRoot(), error: "empty path" };
     if (!fexists(abs) || !statSync(abs).isDirectory()) return { ok: false, root: getWorkspaceRoot(), error: "directory does not exist" };
     setSecurityPathsConfig({ ...(config.security ?? {}), workspaceRoot: abs });
+    setSelectedWorkspace(abs);
     return { ok: true, root: abs };
   } catch (e: any) {
     return { ok: false, root: getWorkspaceRoot(), error: e?.message ?? String(e) };
@@ -2481,6 +2482,10 @@ export async function bootstrap(): Promise<EngineHandle> {
   config=loadConfig();
   // P1-D: wire security config into the tool-level guards (workspace root, injection mode)
   setSecurityPathsConfig(config.security ?? {});
+  // The CLI's default workspace IS its project root — select it explicitly so
+  // the new "no selection → writes denied" default never silently breaks the
+  // normal flow. Desktop can override later via workspace_set.
+  setSelectedWorkspace(config.security?.workspaceRoot ?? getWorkspaceRoot());
   setInjectionMode(config.security?.promptInjection ?? "tag");
   // P2: auto-learn recipes after complex tasks (default on)
   autoLearnEnabled = config.recipes?.autoLearn ?? true;
