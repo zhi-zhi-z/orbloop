@@ -7,8 +7,8 @@
 老 CLI 的测试并没有随重写被删掉：它们就是今天 `tests/` 里的那些文件，一直跟着模块演进。
 `backup-pre-rewrite` 分支里的同名文件是它们的早期版本（`blackboard/inbox/file-lock/responder/loop/p1/smoke-multi`）。
 
-> ⚠️ 版本差：本目录的用例来自较新的代码快照，当前 `src/` 仍有模块/导出没跟上，
-> 因此 `npm test` 里 `tests2` 并非全绿，详见下方「已知失败」。
+> 12 条 `test.skip` 是其余快照特性（subtask-notice / scout / workflow.pitfalls）的参考规格；
+> 本仓库没有这些特性，所以是显式的 N/A 跳过，不是被掩盖的失败。详见下方「已知情况」。
 
 ## 目录与模块对照
 
@@ -67,25 +67,18 @@ npx tsx --test tests2/bench-fixed-task-completion.test.ts
 `tests2/run-all.ts` 用绝对路径发现用例，不依赖 shell 的通配符展开（Windows 的 cmd/PowerShell
 不会展开 `tests2/*.test.ts`）；每个文件仍由 Node 测试运行器放进独立子进程。
 
-## 已知失败（2026-12-06 本快照）
+## 已知情况（2026-12-06 实测）
 
-`npm test` 实测：`tests/` **18/18 通过**；`tests2` **99 条中 55 通过、44 失败**。
-失败集中在 11 个文件，根因是 tests2 与当前 `src/` 的版本差，**不是隔离改动引入的**：
+`npm run typecheck` 通过。`npm test` 连续 3 次结果一致：`tests/` **18/18 通过**；
+`tests2` **265 条中 253 通过、12 跳过、0 失败**。
 
-- 模块不存在：`src/llm/content-text.ts`、`src/session/history-budget.ts`、
-  `src/session/display-history.ts`、`src/session/prompt-budget.ts`、
-  `src/orchestration/subtask-notice.ts`
-- 导出不存在：`compressor.findSafeBoundary`、`token-counter.COMPRESSION_TRIGGER_RATIO`、
-  `groups.groupAllowsAutoDangerous`、`paths.setSelectedWorkspace`、
-  `task-tree.decodePlanTaskItems`
-- 语义/断言差异：`assembler`(2)、`blackboard`(1)、`loop`(1)、`subtasks`(6)、
-  `workflow-engine`(18)、`group-workspace`(1，引擎没有 `group_set_workspace` 命令)
+12 条跳过全部是 `test.skip` 的参考规格，对应本仓库**没有实现**的快照特性（N/A，不是隐藏失败）：
 
-对应文件：`bench-compression-token-ratio`、`compaction-summary`、`compression-trigger`、
-`context-summarize`、`context-summary-replay`、`groups`、`history-budget`、`p1`、
-`prompt-budget`、`subtask-notice`、`task-tree`。
+- `subtask-notice.test.ts`（7）：无 `src/orchestration/subtask-notice.ts`，本仓库在 `repl.ts` 内联拼装
+- `subtasks.test.ts`（3）、`task-tree.test.ts`（1）：无 scout 人格 / `ouroboros:scout` 工具
+- `workflow-engine.test.ts`（1）：`WorkflowDefinition.pitfalls` 未实现
 
-本次改动/新增的 `file-lock.test.ts`（3/3）与 `concurrency-sandbox.test.ts`（5/5）全绿。
+已没有「已知未修」的失败项。跑基准/实测前若发现新的红，按真实失败处理，不要用 `test.skip` 掩盖。
 
 ## 隔离与安全
 

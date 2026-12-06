@@ -362,6 +362,15 @@ test("bash 取消：ctx.onAbort 触发后子进程被真正杀掉，结果标记
 
 // 回归：`timeout` 参数曾经只赋值给 requestedTimeout、从未挂到 timer 上。
 // 现在它是硬截止时间（60s idle / 30s stall 仍作为兜底保留）。
+//
+// 断言口径：这里证明的是「300ms 硬截止先于命令自然完成把进程杀掉了」，而不是
+// 「从 execute 到 close 的墙钟耗时 < N ms」。Windows 上杀进程树必须走
+// `taskkill /F /T`，实测稳定要 ~1s（与 timeout 是否接线无关），把它算进
+// 延迟断言会随机器负载抖动。所以：
+//   • 命令选自然耗时 ~9s 的（ping -n 10 / sleep 9），远大于 taskkill 收尾；
+//   • success=false + [TIMEOUT ⇒ 不是自然跑完；而 idle=60s / stall=30s 都长于
+//     9s，能在 9s 内结束它的只可能是 300ms 硬截止；
+//   • 总耗时再兜一道 < 7s，防止硬截止被误配成 60s 之类的回归。
 test(
   "bash 超时：文档承诺的 timeout 参数到期应终止命令并标记 TIMEOUT",
   { timeout: 20_000 },
@@ -371,14 +380,14 @@ test(
     const started = Date.now();
     try {
       const r = await bashTool.execute(
-        // Windows: ping -n 3 ≈ 2s；POSIX: sleep 2
-        { command: process.platform === "win32" ? "ping -n 3 127.0.0.1" : "sleep 2", cwd: dir, timeout: 300 },
+        // Windows: ping -n 10 ≈ 9s；POSIX: sleep 9
+        { command: process.platform === "win32" ? "ping -n 10 127.0.0.1" : "sleep 9", cwd: dir, timeout: 300 },
         {},
       );
       const elapsed = Date.now() - started;
       assert.strictEqual(r.success, false, "超过 timeout 的命令不能算成功");
       assert.match(String(r.output), /\[TIMEOUT/);
-      assert.ok(elapsed < 1200, `timeout=300ms 却跑了 ${elapsed}ms`);
+      assert.ok(elapsed < 7000, `timeout=300ms 的命令应在自然完成（~9s）前被终止，实际 ${elapsed}ms`);
     } finally {
       cleanup(dir);
     }
