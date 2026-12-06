@@ -360,11 +360,11 @@ test("bash 取消：ctx.onAbort 触发后子进程被真正杀掉，结果标记
   }
 });
 
-// 已知缺陷 #3：参数表/描述承诺 timeout 到期会杀命令，但实现里
-// `requestedTimeout` 只赋值、从未挂到任何 timer 上（只有 60s idle / 30s stall）。
+// 回归：`timeout` 参数曾经只赋值给 requestedTimeout、从未挂到 timer 上。
+// 现在它是硬截止时间（60s idle / 30s stall 仍作为兜底保留）。
 test(
   "bash 超时：文档承诺的 timeout 参数到期应终止命令并标记 TIMEOUT",
-  { todo: "真实缺陷：bash 的 timeout 参数被读取但从未生效（src/tools/builtin-tools.ts:273 requestedTimeout 无消费者）", timeout: 20_000 },
+  { timeout: 20_000 },
   async () => {
     const dir = tempDir();
     setBashClassifier(null);

@@ -37,7 +37,10 @@ export class CheckpointManager {
     label?: string;
     modifiedFiles?: string[];
   }): CheckpointData {
-    const checkpointId = `ckpt-${Date.now().toString(36)}`;
+    // Date.now() alone collides when two checkpoints are created in the same
+    // millisecond (the second would overwrite the first directory). UUID is
+    // collision-free; keep the timestamp prefix for human-readable sorting.
+    const checkpointId = `ckpt-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
     const ckptDir = join(this.checkpointsDir, checkpointId);
     mkdirSync(ckptDir, { recursive: true });
 
