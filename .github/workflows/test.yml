@@ -12,9 +12,6 @@ jobs:
     timeout-minutes: 30
     env:
       CI: "1"
-      # Safety net: even if a case forgets its own isolation, never touch the
-      # runner's real %USERPROFILE%\.ouroboros.
-      OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,4 +20,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      # Safety net: even if a case forgets its own isolation, never touch the
+      # runner's real %USERPROFILE%\.ouroboros. `runner` is only available in
+      # step-level env, not job-level env.
       - run: npm test
+        env:
+          OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci
