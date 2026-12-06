@@ -47,6 +47,7 @@ export function initSession(
   config: OuroborosConfig,
   caps: TerminalCapabilities,
   workDir: string,
+  options: { forceNewSession?: boolean } = {},
 ): SessionState {
   const sessionsDir = config.storage.sessionsDir.replace(/^~/, () => homedir());
 
@@ -56,7 +57,10 @@ export function initSession(
   // every restart rotates the key and the member silently drifts out of its
   // group. A plain `resume <id>` (session-list) does NOT set this env, so it
   // keeps its documented semantic: load the history into a fresh session.
-  const pinned = process.env.OUROBOROS_SESSION_ID?.trim() || "";
+  // fork must ALWAYS allocate a fresh session even inside a pinned engine
+  // (desktop relaunch sets OUROBOROS_SESSION_ID); otherwise it would write
+  // fork_messages.json back into the parent's directory.
+  const pinned = options.forceNewSession ? "" : process.env.OUROBOROS_SESSION_ID?.trim() || "";
   let sessionId: string;
   if (pinned) {
     sessionId = pinned;
