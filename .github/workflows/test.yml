@@ -1,0 +1,28 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    # Windows-only for now: p1.test.ts asserts Windows system paths, and
+    # src/security/paths.ts resolves "C:/..." relative to cwd on POSIX.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CI: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      # Safety net: even if a case forgets its own isolation, never touch the
+      # runner's real %USERPROFILE%\.ouroboros. `runner` is only available in
+      # step-level env, not job-level env.
+      - run: npm test
+        env:
+          OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci

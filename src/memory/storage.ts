@@ -13,6 +13,12 @@ import { withFileLock } from "../coordination/file-lock.js";
 import type { MemoryEntity, MemoryCategory, MemoryScope, ConfidenceLevel, MemoryQueryResult } from "../types/memory.js";
 
 export class MemoryStorage {
+  /** Retention caps for session digests (archive lines / memory entities). */
+  static readonly DIGEST_ARCHIVE_MAX = 200;
+  static readonly DIGEST_ENTITY_MAX = 50;
+
+  /** The raw project directory this instance was created for (digests archive lives here). */
+  readonly projectDir: string;
   private workingPath: string;
   private longtermPath: string;
   private workingCache: MemoryEntity[] = [];
@@ -29,6 +35,7 @@ export class MemoryStorage {
   private diskMtimes: { working: number; longterm: number } = { working: -1, longterm: -1 };
 
   constructor(projectDir: string) {
+    this.projectDir = projectDir;
     const projectHash = createHash("md5").update(projectDir).digest("hex").slice(0, 16);
     const projectMemDir = dataPath("memory", "projects", projectHash);
     this.globalMemDir = dataPath("memory", "global");
@@ -118,6 +125,77 @@ export class MemoryStorage {
     this.dirty = true;
 
     return entity;
+  }
+
+  /**
+   * Persist a session digest:
+   *  1. append-only `digests.jsonl` in the project dir — one line per session,
+   *     newest digest replaces the old one for that session, capped oldest-out;
+   *  2. one queryable `session_digest` memory entity per session (replaces the
+   *     previous one), so the ordinary keyword query surfaces it.
+   */
+  writeSessionDigest(input: { sessionId: string; summary: string; openTasks: string[] }): void {
+    const sessionId = String(input.sessionId ?? "");
+    const summary = String(input.summary ?? "");
+    const openTasks = Array.isArray(input.openTasks) ? input.openTasks.map((t) => String(t)) : [];
+
+    // 1) archive
+    const digestPath = join(this.projectDir, "digests.jsonl");
+    let records: Array<Record<string, unknown>> = [];
+    try {
+      if (existsSync(digestPath)) {
+        records = readFileSync(digestPath, "utf-8")
+          .split("\n")
+          .filter((line) => line.trim())
+          .map((line) => {
+            try { return JSON.parse(line) as Record<string, unknown>; } catch { return null; }
+          })
+          .filter((r): r is Record<string, unknown> => r !== null);
+      }
+    } catch { records = []; }
+    records = records.filter((r) => r.sessionId !== sessionId);
+    records.push({ sessionId, summary, openTasks, writtenAt: Date.now() });
+    if (records.length > MemoryStorage.DIGEST_ARCHIVE_MAX) {
+      records = records.slice(records.length - MemoryStorage.DIGEST_ARCHIVE_MAX);
+    }
+    try {
+      mkdirSync(this.projectDir, { recursive: true });
+      writeFileSync(digestPath, records.map((r) => JSON.stringify(r)).join("\n") + (records.length ? "\n" : ""), "utf-8");
+    } catch { /* best-effort archive */ }
+
+    // 2) one memory entity per session (old one tombstoned, never accumulated)
+    const isMine = (m: MemoryEntity): boolean =>
+      m.category === "session_digest" && m.source?.sessionId === sessionId;
+    for (const m of [...this.workingCache, ...this.longtermCache]) {
+      if (isMine(m)) this.tombstoned.add(m.id);
+    }
+    this.workingCache = this.workingCache.filter((m) => !isMine(m));
+    this.longtermCache = this.longtermCache.filter((m) => !isMine(m));
+
+    const fact = `会话摘要（${sessionId}）：${summary}` +
+      (openTasks.length > 0 ? `\n未完成任务：${openTasks.join("；")}` : "");
+    this.write({
+      fact,
+      category: "session_digest",
+      scope: `session:${sessionId}`,
+      source: { agentId: "system", sessionId },
+      confidence: "auto_high",
+    });
+
+    // 3) retention — keep only the newest DIGEST_ENTITY_MAX digest entities
+    const digests = [...this.workingCache, ...this.longtermCache]
+      .filter((m) => m.category === "session_digest")
+      .sort((a, b) => a.timestamp - b.timestamp);
+    if (digests.length > MemoryStorage.DIGEST_ENTITY_MAX) {
+      const drop = new Set(digests.slice(0, digests.length - MemoryStorage.DIGEST_ENTITY_MAX).map((m) => m.id));
+      for (const id of drop) this.tombstoned.add(id);
+      this.workingCache = this.workingCache.filter((m) => !drop.has(m.id));
+      this.longtermCache = this.longtermCache.filter((m) => !drop.has(m.id));
+    }
+
+    this.hasLocalChanges = true;
+    this.dirty = true;
+    this.flushToDisk();
   }
 
   /** Extract keywords: Chinese bigrams + English words */

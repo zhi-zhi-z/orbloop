@@ -27,7 +27,15 @@ function safeDecode(buf: Buffer): string {
   return utf8;
 }
 import { join, resolve, extname } from "node:path";
-import { isInsideWorkspace, isAllowedOutsideWrite, isSystemWriteBlocked } from "../security/paths.js";
+import {
+  isInsideSelectedWorkspace,
+  isInsideWorkspace,
+  isScratchWorkspacePath,
+  isAllowedOutsideWrite,
+  isSystemWriteBlocked,
+  getSelectedWorkspace,
+  getWorkspaceRoot,
+} from "../security/paths.js";
 import { sanitizeExternal } from "../security/injection-guard.js";
 
 const T = "string" as const, N = "number" as const, B = "boolean" as const;
@@ -135,10 +143,26 @@ export function setBashClassifier(fn: ((cmd: string) => { class: string; reason?
 async function guardWrite(path: string, ctx?: any): Promise<string | null> {
   const sys = isSystemWriteBlocked(path);
   if (sys) return `Blocked: cannot write to ${sys}: ${path}`;
-  if (isInsideWorkspace(path) || isAllowedOutsideWrite(path)) return null;
-  // Outside the workspace — coordinator prompts the user; workers have no hook → hard deny.
+  // Task scratch space never prompts.
+  if (isScratchWorkspacePath(path)) return null;
+  if (isInsideSelectedWorkspace(path) || isAllowedOutsideWrite(path)) return null;
+  // Outside the selected workspace — coordinator prompts the user; workers have
+  // no hook → hard deny. With no workspace selected, the project root is NOT
+  // implicitly writable: say so clearly instead of silently denying.
   if (ctx?.onWriteOutsideWorkspace && await ctx.onWriteOutsideWorkspace(path)) return null;
-  return `Denied: outside workspace — ${path}`;
+  const selected = getSelectedWorkspace();
+  return selected
+    ? `Denied: outside workspace — ${path}`
+    : `Denied: outside workspace — no workspace selected (project root ${getWorkspaceRoot()} is read-only for writes by default); select a workspace first: ${path}`;
+}
+
+/** Returns a deny message, or null if the read is allowed (permission-gated via ctx).
+ *  Reads use the PROJECT ROOT as the read set; outside it a coordinator prompts,
+ *  while a worker (no hook) is hard-denied and never receives content. */
+async function guardRead(path: string, ctx?: any): Promise<string | null> {
+  if (isInsideWorkspace(path) || isAllowedOutsideWrite(path)) return null;
+  if (ctx?.onReadOutsideWorkspace && await ctx.onReadOutsideWorkspace(path)) return null;
+  return `需要用户授权：路径在工作区外，未获授权 — ${path}`;
 }
 
 // =============================================================================
@@ -153,7 +177,7 @@ export const builtinTools: any[] = [
 
   // ---- ouroboros:read ----
   { fqn: "ouroboros:read", description: "Read a text file with LINE NUMBERS. Output format: 'N: content'. Copy the EXACT line content (without line number prefix) as oldString for ouroboros_edit. Binary files rejected.", parameters: [{ name: "path", type: T, required: true, description: "File path (relative or absolute)" }, { name: "offset", type: N, required: false, description: "Start line number (1-based)" }, { name: "limit", type: N, required: false, description: "Max lines to read (default 200)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
-    execute: async (a: any) => { const p=a.path as string; if(isBinaryFile(p))return{success:false,output:"",error:`Binary file detected: ${p}.`}; try { let content = readFileSync(p, "utf-8"); content = redact(content); if (!isInsideWorkspace(p)) content = sanitizeExternal(content, "external file"); const lines = content.split("\n"); const offset = (a.offset as number) || 1; const start = Math.max(0, offset - 1); const end = (a.limit as number) ? start + (a.limit as number) : start + 200; // Add line numbers so LLM can reference exact lines for edit tool
+    execute: async (a: any, ctx?: any) => { const p=a.path as string; const gate = await guardRead(p, ctx); if (gate) return { success: false, output: "", error: gate }; if(isBinaryFile(p))return{success:false,output:"",error:`Binary file detected: ${p}.`}; try { let content = readFileSync(p, "utf-8"); content = redact(content); if (!isInsideWorkspace(p)) content = sanitizeExternal(content, "external file"); const lines = content.split("\n"); const offset = (a.offset as number) || 1; const start = Math.max(0, offset - 1); const end = (a.limit as number) ? start + (a.limit as number) : start + 200; // Add line numbers so LLM can reference exact lines for edit tool
       const result = lines.slice(start, end).map((l, i) => `${start + i + 1}: ${l}`).join("\n");
       return { success: true, output: trunc(result, 50000, "file") }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
 
@@ -379,7 +403,7 @@ No hard time limit — long builds/downloads are fine as long as they show progr
 
   // ---- ouroboros:search ----
   { fqn: "ouroboros:search", description: "Find FILES containing a pattern. Returns file:line:content. Best for: 'where is X defined?', 'which files use Y?'. Uses rg/grep/Node.js.", parameters: [{ name: "pattern", type: T, required: true, description: "Regex or literal pattern" }, { name: "path", type: T, required: false, description: "Search directory (default: project root)" }, { name: "glob", type: T, required: false, description: "File filter e.g. *.ts" }, { name: "caseSensitive", type: B, required: false, description: "Case sensitive search" }, { name: "maxResults", type: N, required: false, description: "Max results (default 50)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
-    execute: async (a: any) => { const ptn = a.pattern as string; const dir = a.path as string || "."; const max = a.maxResults || 50; const caseSensitive = a.caseSensitive === true; const glob = a.glob as string | undefined; const results: string[] = [];
+    execute: async (a: any, ctx?: any) => { const ptn = a.pattern as string; const dir = a.path as string || "."; const gate = await guardRead(dir, ctx); if (gate) return { success: false, output: "", error: gate }; const max = a.maxResults || 50; const caseSensitive = a.caseSensitive === true; const glob = a.glob as string | undefined; const results: string[] = [];
       const NO_MATCH = "__ouroboros_no_match__";
       // Tier 1: try ripgrep
       try { const flags = []; if (!caseSensitive) flags.push("-i"); if (glob) flags.push("-g", glob); const cmd = `rg --no-heading --line-number --color never ${flags.join(" ")} -m ${max} ${JSON.stringify(ptn)} ${JSON.stringify(dir)} 2>nul || echo ${NO_MATCH}`; const out = execSync(cmd, { encoding: "utf-8", timeout: 15000, maxBuffer: 5*1024*1024, env: shellEnv() }).trim(); if (out && !out.includes(NO_MATCH)) { results.push(...out.split("\n").slice(0, max)); } } catch { /* rg not available */ }
@@ -391,7 +415,7 @@ No hard time limit — long builds/downloads are fine as long as they show progr
 
   // ---- ouroboros:view ----
   { fqn: "ouroboros:view", description: "Browse directory tree with depth control and exclude patterns.", parameters: [{ name: "path", type: T, required: true, description: "Directory path" }, { name: "depth", type: N, required: false, description: "Max depth (default 3)" }, { name: "showHidden", type: B, required: false, description: "Show hidden files" }], defaultVisibility: "all", dangerous: false, source: "builtin",
-    execute: async (a: any) => { const maxDepth = a.depth as number || 3; const showHidden = a.showHidden as boolean || false; const results: string[] = []; const exclude = new Set(["node_modules", ".git", ".ouroboros", "dist"]); function walk(dir: string, prefix: string, depth: number) { if (depth > maxDepth || results.length > 100) return; try { const entries = readdirSync(dir, { withFileTypes: true }); for (const e of entries) { if (!showHidden && e.name.startsWith(".")) continue; if (exclude.has(e.name)) continue; const isDir = e.isDirectory(); const label = isDir ? "📁" : (isBinaryFile(e.name) ? "📦" : "📄"); results.push(`${prefix}${label} ${e.name}${isDir ? "/" : ""}`); if (isDir && depth < maxDepth) walk(join(dir, e.name), prefix + "  ", depth + 1); } } catch {} } walk(a.path as string || ".", "", 0); return { success: true, output: results.slice(0, 100).join("\n") || "Empty directory" }; } },
+    execute: async (a: any, ctx?: any) => { const gate = await guardRead(a.path as string || ".", ctx); if (gate) return { success: false, output: "", error: gate }; const maxDepth = a.depth as number || 3; const showHidden = a.showHidden as boolean || false; const results: string[] = []; const exclude = new Set(["node_modules", ".git", ".ouroboros", "dist"]); function walk(dir: string, prefix: string, depth: number) { if (depth > maxDepth || results.length > 100) return; try { const entries = readdirSync(dir, { withFileTypes: true }); for (const e of entries) { if (!showHidden && e.name.startsWith(".")) continue; if (exclude.has(e.name)) continue; const isDir = e.isDirectory(); const label = isDir ? "📁" : (isBinaryFile(e.name) ? "📦" : "📄"); results.push(`${prefix}${label} ${e.name}${isDir ? "/" : ""}`); if (isDir && depth < maxDepth) walk(join(dir, e.name), prefix + "  ", depth + 1); } } catch {} } walk(a.path as string || ".", "", 0); return { success: true, output: results.slice(0, 100).join("\n") || "Empty directory" }; } },
 
   // ---- ouroboros:git ----
   { fqn: "ouroboros:git", description: "Git read-only queries: status, diff, log, branch, show. Write subcommands are blocked.", parameters: [{ name: "subcommand", type: T, required: true, description: "status, diff, log, branch, or show" }, { name: "args", type: T, required: false, description: "Extra git arguments" }], defaultVisibility: "all", dangerous: false, source: "builtin",
@@ -400,7 +424,7 @@ No hard time limit — long builds/downloads are fine as long as they show progr
 
   // ---- ouroboros:ls ----
   { fqn: "ouroboros:ls", description: "List directory contents with optional detail view.", parameters: [{ name: "path", type: T, required: false, description: "Directory path (default: cwd)" }, { name: "detailed", type: B, required: false, description: "Show permissions, size, time" }], defaultVisibility: "all", dangerous: false, source: "builtin",
-    execute: async (a: any) => { try { const dir = a.path as string || "."; const entries = readdirSync(dir, { withFileTypes: true }).slice(0, 50); return { success: true, output: entries.map(d => { const s = d.isDirectory() ? statSync(join(dir, d.name)) : statSync(join(dir, d.name)); return `${d.isDirectory() ? "d" : "-"} ${d.name}${d.isDirectory() ? "/" : ""} ${s.size}B ${s.mtime.toISOString().slice(0, 10)}`; }).join("\n") }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
+    execute: async (a: any, ctx?: any) => { try { const dir = a.path as string || "."; const gate = await guardRead(dir, ctx); if (gate) return { success: false, output: "", error: gate }; const entries = readdirSync(dir, { withFileTypes: true }).slice(0, 50); return { success: true, output: entries.map(d => { const s = d.isDirectory() ? statSync(join(dir, d.name)) : statSync(join(dir, d.name)); return `${d.isDirectory() ? "d" : "-"} ${d.name}${d.isDirectory() ? "/" : ""} ${s.size}B ${s.mtime.toISOString().slice(0, 10)}`; }).join("\n") }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
 
   // ---- ouroboros:mkdir ----
   { fqn: "ouroboros:mkdir", description: "Create a directory recursively.", parameters: [{ name: "path", type: T, required: true, description: "Directory path to create" }], defaultVisibility: "Worker", dangerous: false, source: "builtin",
@@ -415,9 +439,11 @@ No hard time limit — long builds/downloads are fine as long as they show progr
 
   // ---- ouroboros:grep ----
   { fqn: "ouroboros:grep", description: "Search for LINES matching a pattern in a specific file or dir. Best for: 'find error in logs', 'grep TODO in src/', 'count occurrences'. Use this (not search) when you know WHERE to look and just need matching lines.", parameters: [{ name: "pattern", type: T, required: true, description: "Search pattern (supports regex with -P flag)" }, { name: "path", type: T, required: true, description: "File or directory to search in" }, { name: "options", type: T, required: false, description: "Extra grep options e.g. '-i -n -A 3 -B 2'" }], defaultVisibility: "all", dangerous: false, source: "builtin",
-    execute: async (a: any) => {
+    execute: async (a: any, ctx?: any) => {
       const ptn = a.pattern as string;
       const target = a.path as string;
+      const gate = await guardRead(target, ctx);
+      if (gate) return { success: false, output: "", error: gate };
       const optsRaw = (a.options as string) || "";
       const caseInsensitive = /\b-i\b/.test(optsRaw);
       const ctxM = /-([AB]|C)\s*(\d+)/.exec(optsRaw);
@@ -445,8 +471,10 @@ No hard time limit — long builds/downloads are fine as long as they show progr
 
   // ---- ouroboros:find ----
   { fqn: "ouroboros:find", description: "Find files by name pattern, type, or modification time.", parameters: [{ name: "path", type: T, required: true, description: "Search directory" }, { name: "name", type: T, required: false, description: "Name pattern with wildcards" }, { name: "type", type: T, required: false, description: "f for files, d for directories" }, { name: "maxDepth", type: N, required: false, description: "Max depth (default 5)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
-    execute: async (a: any) => {
+    execute: async (a: any, ctx?: any) => {
       const base = a.path as string;
+      const gate = await guardRead(base, ctx);
+      if (gate) return { success: false, output: "", error: gate };
       const namePat = a.name as string | undefined;
       const type = (a.type as string) || "";
       const maxDepth = a.maxDepth as number || 5;

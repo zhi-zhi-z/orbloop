@@ -44,7 +44,7 @@ import { startConfigWatching, stopConfigWatching } from "./config/watcher.js";
 import { HookRegistry } from "./hooks/registry.js";
 import { PluginLoader } from "./hooks/plugin-loader.js";
 import { JitPermissionManager } from "./security/jit-permissions.js";
-import { setSecurityPathsConfig, getWorkspaceRoot, isInsideWorkspace, isAllowedOutsideWrite, isSystemWriteBlocked } from "./security/paths.js";
+import { setSecurityPathsConfig, setSelectedWorkspace, getWorkspaceRoot, isInsideWorkspace, isAllowedOutsideWrite, isSystemWriteBlocked } from "./security/paths.js";
 import { setInjectionMode } from "./security/injection-guard.js";
 import { forkSession } from "./session/fork.js";
 import { rewindTo } from "./session/rewind.js";
@@ -65,6 +65,7 @@ import { checkAndCompress } from "./context/compressor.js";
 import { classifyError } from "./llm/retry.js";
 import { estimateTokenCount, shouldCompress } from "./llm/token-counter.js";
 import { slicePairSafe } from "./llm/sanitize.js";
+import { textOf } from "./llm/content-text.js";
 import { convertTools, desanitizeToolName } from "./llm/tool-converter.js";
 import { autoVerify } from "./verify/auto-verify.js";
 import { resumeSession } from "./session/resume.js";
@@ -87,6 +88,7 @@ import { Blackboard, type InstanceInfo } from "./coordination/blackboard.js";
 import { Inbox } from "./coordination/inbox.js";
 import { Responder } from "./coordination/responder.js";
 import * as groups from "./coordination/groups.js";
+import { withConcurrency } from "./util/concurrency.js";
 
 const A={R:"\x1b[0m",B:"\x1b[1m",D:"\x1b[2m",r:"\x1b[31m",g:"\x1b[32m",y:"\x1b[33m",bl:"\x1b[34m",m:"\x1b[35m",c:"\x1b[36m",w:"\x1b[37m",dim:"\x1b[90m"};
 
@@ -676,25 +678,6 @@ function resolveToolFqn(name: string): string {
   return fuzzy ? fuzzy.fqn : name;
 }
 
-function withConcurrency<T>(items: T[], limit: number, fn: (item: T, index: number) => Promise<void>): Promise<void> {
-  const n = items.length;
-  if (n === 0) return Promise.resolve();
-  return new Promise((resolve) => {
-    let next = 0;
-    let done = 0;
-    const worker = async () => {
-      while (next < n) {
-        const i = next++; // claimed synchronously — no await gap, no double-claim
-        try { await fn(items[i], i); } catch { /* per-item errors handled inside fn */ }
-        done++;
-        if (done === n) resolve();
-      }
-    };
-    const workers = Math.min(limit, n);
-    for (let w = 0; w < workers; w++) worker();
-  });
-}
-
 // ---- Background worker tool shapes (P1-B) ----
 // Workers get the read-only toolset by default; coordination/session tools are excluded.
 const WORKER_EXCLUDED_TOOLS = new Set([
@@ -734,18 +717,19 @@ async function realOnDelegate(
   task: string,
   tools: string[],
   _budget?: any,
-): Promise<{ summary: string; confidence: string; success: boolean }> {
+): Promise<{ summary: string; confidence: string; success: boolean; tokensUsed?: number }> {
   if (!subtaskRegistry) return { summary: "Delegation unavailable (subtasks not initialized).", confidence: "low", success: false };
   const wrapped = `[Recipe step agent: ${agentId}]\n\n${task}`;
   const ticket = subtaskRegistry.spawn(wrapped, tools);
+  if (!ticket) return { summary: "Delegation rejected (worker concurrency cap reached).", confidence: "low", success: false };
   let state = subtaskRegistry.poll(ticket);
   while (state && state.status === "running") {
     await new Promise((r) => setTimeout(r, 400));
     state = subtaskRegistry.poll(ticket);
   }
   if (!state) return { summary: "(worker lost)", confidence: "low", success: false };
-  if (state.status === "failed") return { summary: state.error || "step failed", confidence: "low", success: false };
-  return { summary: state.result || "", confidence: state.tokensUsed > 400 ? "high" : "medium", success: true };
+  if (state.status === "failed") return { summary: state.error || "step failed", confidence: "low", success: false, tokensUsed: state.tokensUsed };
+  return { summary: state.result || "", confidence: state.tokensUsed > 400 ? "high" : "medium", success: true, tokensUsed: state.tokensUsed };
 }
 
 /** Synchronous sleep — used by git retry backoff (execSync is sync, so consistent). */
@@ -1013,7 +997,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   } catch { /* coordination must never break the loop */ }
   // Ephemeral context summary from conversation history
   const recentMsgs = conversationHistory.filter((m:any)=>m.role==="user"||m.role==="assistant").slice(-6);
-  const contextNote = recentMsgs.length > 0 ? "\n## Recent Conversation (this session)\n"+recentMsgs.map((m:any)=>`- ${m.role==="user"?"◇ You":"◆ Agent"}: ${slicePairSafe(m.content||"",0,120)}`).join("\n") : "";
+  const contextNote = recentMsgs.length > 0 ? "\n## Recent Conversation (this session)\n"+recentMsgs.map((m:any)=>`- ${m.role==="user"?"◇ You":"◆ Agent"}: ${slicePairSafe(textOf(m.content),0,120)}`).join("\n") : "";
 
   // Resume detection: if there's a large conversation history, ask if user wants to continue
   const wasResumed = conversationHistory.length > 4;
@@ -2305,6 +2289,7 @@ export function engineSetWorkspace(dir: string): { ok: boolean; root: string; er
     if (!abs) return { ok: false, root: getWorkspaceRoot(), error: "empty path" };
     if (!fexists(abs) || !statSync(abs).isDirectory()) return { ok: false, root: getWorkspaceRoot(), error: "directory does not exist" };
     setSecurityPathsConfig({ ...(config.security ?? {}), workspaceRoot: abs });
+    setSelectedWorkspace(abs);
     return { ok: true, root: abs };
   } catch (e: any) {
     return { ok: false, root: getWorkspaceRoot(), error: e?.message ?? String(e) };
@@ -2497,6 +2482,10 @@ export async function bootstrap(): Promise<EngineHandle> {
   config=loadConfig();
   // P1-D: wire security config into the tool-level guards (workspace root, injection mode)
   setSecurityPathsConfig(config.security ?? {});
+  // The CLI's default workspace IS its project root — select it explicitly so
+  // the new "no selection → writes denied" default never silently breaks the
+  // normal flow. Desktop can override later via workspace_set.
+  setSelectedWorkspace(config.security?.workspaceRoot ?? getWorkspaceRoot());
   setInjectionMode(config.security?.promptInjection ?? "tag");
   // P2: auto-learn recipes after complex tasks (default on)
   autoLearnEnabled = config.recipes?.autoLearn ?? true;
@@ -2569,8 +2558,8 @@ export async function bootstrap(): Promise<EngineHandle> {
   const patchT=(fqn:string,fn:any)=>{const t=toolRegistry.resolve(fqn);if(t)(t as any).execute=fn;};
   patchT("ouroboros:load_skill",async(a:any)=>{const n=a.skill_name as string;const c=skillInstaller?.loadFullContent(n);return c?{success:true,output:c.slice(0,12000)}:{success:false,output:"",error:`Skill '${n}' not installed.`};});
   patchT("ouroboros:memory",async(a:any)=>{const op=a.operation as string||"search";const r:string[]=[];if(op==="search"||op==="recall"){const m=memoryStorage?.query((a.query as string)||"",(a.limit as number)||5)||[];r.push(...m.map((x:any)=>`[${x.confidence.replace(/_/g," ")}] ${x.fact}`));}if(op==="list"){const c=memoryStorage?.counts();r.push(`Working: ${c?.working||0}, Long-term: ${c?.longterm||0}`);}return{success:true,output:r.length>0?r.join("\n"):"No memories found."};});
-  patchT("ouroboros:plan_tasks",async(a:any)=>{const items=JSON.parse(a.tasks as string);todoList=items.map((t:any,i:number)=>({id:i+1,content:t.content||t,status:"pending"as const}));for(const t of items){taskRegistry.createTask({description:t.content||t,expectedDeliverable:"summary" as any});} try{emitEngine({type:"todo",todos:todoList.map(t=>({id:t.id,content:t.content,status:t.status}))});}catch{} return{success:true,output:`Plan: ${todoList.length} tasks.\n`+todoList.map(t=>`  ${t.id}. [ ] ${t.content}`).join("\n")};});
-  patchT("ouroboros:update_todo",async(a:any)=>{const id=a.id as number,st=a.status as string,t=todoList.find(x=>x.id===id);if(!t)return{success:false,output:"",error:`Task #${id} not found`};t.status=st as any;if(st==="completed"){const tasks=taskRegistry.getAllTasks();const match=tasks.find(tt=>tt.description===t.content);if(match)match.status="completed";} try{emitEngine({type:"todo",todos:todoList.map(tt=>({id:tt.id,content:tt.content,status:tt.status}))});}catch{} return{success:true,output:`${st==="completed"?"✓":"◉"} Task #${id}: ${t.content} → ${st}`};});
+  patchT("ouroboros:plan_tasks",async(a:any)=>{const items=JSON.parse(a.tasks as string);todoList=items.map((t:any,i:number)=>({id:i+1,content:t.content||t,status:"pending"as const}));items.forEach((t:any,i:number)=>taskRegistry.createTask({taskId:String(i+1),description:t.content||t,expectedDeliverable:"summary" as any})); try{emitEngine({type:"todo",todos:todoList.map(t=>({id:t.id,content:t.content,status:t.status}))});}catch{} return{success:true,output:`Plan: ${todoList.length} tasks.\n`+todoList.map(t=>`  ${t.id}. [ ] ${t.content}`).join("\n")};});
+  patchT("ouroboros:update_todo",async(a:any)=>{const id=a.id as number,st=a.status as string,t=todoList.find(x=>x.id===id);if(!t)return{success:false,output:"",error:`Task #${id} not found`};t.status=st as any;taskRegistry.updateStatus(String(id),st as any); try{emitEngine({type:"todo",todos:todoList.map(tt=>({id:tt.id,content:tt.content,status:tt.status}))});}catch{} return{success:true,output:`${st==="completed"?"✓":"◉"} Task #${id}: ${t.content} → ${st}`};});
   patchT("ouroboros:save_memory",async(a:any)=>{const s:any=(a.scope as string)||((a.category as string)==="user_preference"?"global":`project:${sessionId}`);const m=memoryStorage.write({fact:a.fact as string,category:(a.category as any)||"general",scope:s,source:{agentId:"coordinator",sessionId},confidence:"auto_high"} as any);memoryStorage.flushToDisk();return{success:true,output:`Saved: [${m.category}] ${m.fact}`};});
   patchT("ouroboros:correct_memory",async(a:any)=>{const n=memoryStorage.forget(a.old_pattern as string);memoryStorage.write({fact:a.corrected_fact as string,category:"correction",scope:"project",source:{agentId:"coordinator",sessionId},confidence:"auto_high"} as any);memoryStorage.flushToDisk();return{success:true,output:`Corrected: removed ${n} old memories, saved new fact.`};});
   // Workspace write gate (P1-D): system paths hard-blocked; out-of-workspace → permission prompt.

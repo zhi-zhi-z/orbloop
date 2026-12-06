@@ -10,6 +10,8 @@ import { randomUUID } from "node:crypto";
 export interface SubtaskState {
   ticketId: string;
   task: string;
+  /** "worker" (default) — scout is not implemented in this repo. */
+  kind?: "worker" | "scout";
   status: "running" | "completed" | "failed";
   result?: string;
   error?: string;
@@ -29,6 +31,11 @@ export interface WorkerMessage {
   toolCallId?: string;
 }
 
+export interface SubtaskSpawnOpts {
+  kind?: "worker" | "scout";
+  maxTurns?: number;
+}
+
 export interface SubtaskRegistryDeps {
   /** Lazy provider accessor — repl.ts holds the module-level provider. */
   provider: () => {
@@ -39,39 +46,80 @@ export interface SubtaskRegistryDeps {
       maxTokens?: number;
       tools?: any[];
       toolChoice?: string;
+      model?: string;
       signal?: AbortSignal;
     }) => AsyncIterable<any>;
   };
+  /** Optional lazy model accessor (Worker slot model name). */
+  model?: () => string | undefined;
   /** OpenAI-shaped tool list the worker may use (default: read-only tools). */
   buildWorkerTools: () => any[];
-  /** Execute a tool for the worker. Returns a ToolResult-like object. */
-  executeTool: (fqn: string, args: any) => Promise<{ success: boolean; output: string; error?: string }>;
+  /** Resolve explicitly granted tools (may include dangerous ones). */
+  buildExtraTools?: (fqns: string[]) => any[];
+  /** Execute a tool for the worker. `onAbort` lets a tool register a killer
+   *  (e.g. bash registers taskkill) so cancellation really stops it. */
+  executeTool: (
+    fqn: string,
+    args: any,
+    kind?: any,
+    onAbort?: (cb: () => void) => void,
+  ) => Promise<{ success: boolean; output: string; error?: string }>;
   systemPromptFor: (task: string) => string;
   timeoutMs?: number;
   maxTurns?: number;
   maxTokens?: number;
+  /** Max concurrently-running workers (spawn returns null beyond it). */
+  maxConcurrent?: number;
+}
+
+interface RunControl {
+  ac: AbortController;
+  cancelled: boolean;
 }
 
 export class SubtaskRegistry {
   private states = new Map<string, SubtaskState>();
+  private controls = new Map<string, RunControl>();
+  private notified = new Set<string>();
   private deps: SubtaskRegistryDeps;
 
   constructor(deps: SubtaskRegistryDeps) {
     this.deps = deps;
   }
 
-  /** Start a background worker. Returns immediately with a ticket ID. */
-  spawn(task: string, extraTools?: string[]): string {
+  /**
+   * Start a background worker. Returns immediately with a ticket ID, or null
+   * when the concurrency cap is reached (explicit failure beats silent queueing).
+   */
+  spawn(
+    task: string,
+    extraTools?: string[],
+    kind?: "worker" | "scout",
+    opts?: SubtaskSpawnOpts,
+  ): string | null {
+    const resolvedKind = kind ?? opts?.kind ?? "worker";
+    // Scout is not implemented in this repo; every ticket is a worker.
+    const effectiveKind: "worker" = "worker";
+    void resolvedKind;
+
+    const cap = this.deps.maxConcurrent ?? Infinity;
+    if (Number.isFinite(cap) && this.listRunning().length >= cap) return null;
+
     const ticketId = `t-${randomUUID().slice(0, 8)}`;
     const state: SubtaskState = {
       ticketId,
       task,
+      kind: effectiveKind,
       status: "running",
       startedAt: Date.now(),
       tokensUsed: 0,
     };
     this.states.set(ticketId, state);
-    void this.runWorker(ticketId, state, extraTools ?? []).catch((e) => {
+    const control: RunControl = { ac: new AbortController(), cancelled: false };
+    this.controls.set(ticketId, control);
+
+    void this.runWorker(ticketId, state, control, extraTools ?? [], opts?.maxTurns).catch((e) => {
+      if (state.status !== "running") return;
       state.status = "failed";
       state.error = e?.message ? String(e.message) : String(e);
       state.completedAt = Date.now();
@@ -92,41 +140,97 @@ export class SubtaskRegistry {
     return [...this.states.values()].sort((a, b) => a.startedAt - b.startedAt);
   }
 
-  private async runWorker(ticketId: string, state: SubtaskState, extraTools: string[]): Promise<void> {
+  /**
+   * Stop every running ticket: abort the provider stream, invoke any tool killer
+   * registered via onAbort, and settle the ticket immediately ("cancelled", not
+   * "timed out"). Returns how many were still running.
+   */
+  cancelAll(): number {
+    let cancelled = 0;
+    for (const state of this.states.values()) {
+      if (state.status !== "running") continue;
+      const control = this.controls.get(state.ticketId);
+      if (!control) continue;
+      control.cancelled = true;
+      state.status = "failed";
+      state.error = "cancelled";
+      state.completedAt = Date.now();
+      try { control.ac.abort(); } catch { /* already aborted */ }
+      this.controls.delete(state.ticketId);
+      cancelled++;
+    }
+    return cancelled;
+  }
+
+  /** Completed/failed tickets not handed out yet (each once) — the notice feed. */
+  takeCompletedNotices(): Array<{ ticketId: string; task: string; kind: "worker" | "scout"; status: SubtaskState["status"]; result?: string; error?: string }> {
+    const out: Array<{ ticketId: string; task: string; kind: "worker" | "scout"; status: SubtaskState["status"]; result?: string; error?: string }> = [];
+    for (const state of this.states.values()) {
+      if (state.status === "running" || this.notified.has(state.ticketId)) continue;
+      this.notified.add(state.ticketId);
+      out.push({
+        ticketId: state.ticketId,
+        task: state.task,
+        kind: state.kind ?? "worker",
+        status: state.status,
+        result: state.result,
+        error: state.error,
+      });
+    }
+    return out;
+  }
+
+  private async runWorker(
+    ticketId: string,
+    state: SubtaskState,
+    control: RunControl,
+    extraTools: string[],
+    ticketMaxTurns?: number,
+  ): Promise<void> {
     const provider = this.deps.provider();
-    const ac = new AbortController();
     const timeoutMs = this.deps.timeoutMs ?? 120_000;
-    const timer = setTimeout(() => ac.abort(), timeoutMs);
-    const maxTurns = this.deps.maxTurns ?? 6;
+    const timer = setTimeout(() => {
+      if (!control.cancelled) {
+        try { control.ac.abort(); } catch { /* already aborted */ }
+      }
+    }, timeoutMs);
+    const maxTurns = ticketMaxTurns ?? this.deps.maxTurns ?? 6;
+    const signal = control.ac.signal;
 
     const tools = this.deps.buildWorkerTools();
-    for (const fqn of extraTools) {
-      if (fqn && !tools.some((t) => t.name === fqn.replace(/:/g, "_"))) {
-        // extra tool shapes come from the same builder — look them up below via executeTool
-        const extra = this.deps.buildWorkerTools().find((t) => t.name === fqn.replace(/:/g, "_"));
-        if (extra) tools.push(extra);
+    if (extraTools.length > 0) {
+      const extras = this.deps.buildExtraTools
+        ? this.deps.buildExtraTools(extraTools)
+        : this.deps.buildWorkerTools().filter((t) => extraTools.some((fqn) => fqn.replace(/:/g, "_") === t.name));
+      for (const extra of extras) {
+        if (extra && !tools.some((t) => t.name === extra.name)) tools.push(extra);
       }
     }
 
     const messages: WorkerMessage[] = [{ role: "system", content: this.deps.systemPromptFor(state.task) }];
 
+    const settleAborted = (): void => {
+      if (state.status !== "running") return;
+      state.status = "failed";
+      state.error = control.cancelled ? "cancelled" : `Subtask timed out after ${timeoutMs / 1000}s`;
+      state.completedAt = Date.now();
+    };
+
     try {
       for (let turn = 0; turn < maxTurns; turn++) {
-        if (ac.signal.aborted) {
-          state.status = "failed";
-          state.error = `Subtask timed out after ${timeoutMs / 1000}s`;
-          return;
-        }
+        if (signal.aborted) { settleAborted(); return; }
         let text = "";
         const toolCalls: Array<{ id: string; name: string; args: any }> = [];
         try {
+          const model = this.deps.model?.();
           const stream = provider.call({
             messages,
             tools,
             temperature: 0.2,
             maxTokens: this.deps.maxTokens ?? 2000,
             toolChoice: "auto",
-            signal: ac.signal,
+            ...(model ? { model } : {}),
+            signal,
           });
           for await (const c of stream) {
             if (c.type === "text_delta") text += (c.delta ?? "");
@@ -140,17 +244,17 @@ export class SubtaskRegistry {
             if (c.type === "usage") state.tokensUsed += (c.totalTokens ?? 0);
           }
         } catch (e: any) {
-          if (e?.name === "AbortError") {
-            state.status = "failed";
-            state.error = `Subtask timed out after ${timeoutMs / 1000}s`;
-            return;
-          }
+          if (e?.name === "AbortError" || signal.aborted) { settleAborted(); return; }
+          if (state.status !== "running") return;
           state.status = "failed";
           state.error = e?.message ? String(e.message) : String(e);
           return;
         }
 
+        if (signal.aborted) { settleAborted(); return; }
+
         if (toolCalls.length === 0) {
+          if (state.status !== "running") return;
           state.status = "completed";
           state.result = text.trim() || "(empty response)";
           return;
@@ -167,12 +271,35 @@ export class SubtaskRegistry {
         });
 
         for (const tc of toolCalls) {
-          let r: { success: boolean; output: string; error?: string };
+          if (signal.aborted) { settleAborted(); return; }
+          let killer: (() => void) | undefined;
+          const onAbort = (cb: () => void): void => {
+            killer = cb;
+            if (signal.aborted) { try { cb(); } catch { /* killer must not throw */ } }
+          };
+          const onSignalAbort = (): void => { if (killer) { try { killer(); } catch { /* ignore */ } } };
+          signal.addEventListener("abort", onSignalAbort, { once: true });
+
+          let r: { success: boolean; output: string; error?: string } | null;
           try {
-            r = await this.deps.executeTool(tc.name, tc.args);
+            r = await Promise.race([
+              Promise.resolve(this.deps.executeTool(tc.name, tc.args, undefined, onAbort)).catch((e: any) => ({
+                success: false,
+                output: "",
+                error: e?.message ? String(e.message) : String(e),
+              })),
+              new Promise<null>((resolve) => {
+                if (signal.aborted) return resolve(null);
+                signal.addEventListener("abort", () => resolve(null), { once: true });
+              }),
+            ]);
           } catch (e: any) {
             r = { success: false, output: "", error: e?.message ? String(e.message) : String(e) };
+          } finally {
+            signal.removeEventListener("abort", onSignalAbort);
           }
+
+          if (r === null) { settleAborted(); return; }
           const content = r.success
             ? (r.output || "").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "").slice(0, 8000)
             : `${r.error || "error"}\n${(r.output || "").slice(0, 4000)}`;
@@ -181,12 +308,13 @@ export class SubtaskRegistry {
       }
 
       if (state.status === "running") {
-        state.status = "completed";
-        state.result = "(worker reached its turn budget without a final answer)";
+        state.status = "failed";
+        state.error = `worker reached its turn budget (${maxTurns} turns)`;
       }
     } finally {
       clearTimeout(timer);
-      state.completedAt = Date.now();
+      this.controls.delete(ticketId);
+      if (state.completedAt === undefined) state.completedAt = Date.now();
     }
   }
 }
