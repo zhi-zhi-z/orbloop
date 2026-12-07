@@ -533,6 +533,8 @@ let globalLoopAborted = false;
 /** Compression layers that fired on the most recent pre-call gate — surfaced
  *  through the test seam so online wiring (L1-L5) can be asserted. */
 let lastCompressionEvents: CompressionEvent[] = [];
+/** Test-only kill switch for both compression paths; production default stays on. */
+let compressionEnabled = true;
 /** Consecutive identical tool+args calls after which the loop hard-stops. */
 const REPEATED_TOOL_CALL_LIMIT = 5;
 let projectIndex: any = null; // Cached project index for system prompt
@@ -1253,7 +1255,7 @@ ${toolIndex}`;
       break;
     }
     // Smart compaction: truncate old tool outputs when context is tight
-    if(ctxUsage>0.8){
+    if(compressionEnabled && ctxUsage>0.8){
       ln(`  ${A.dim}compacting (${Math.floor(ctxUsage*100)}% ctx)...${A.R}`);
       for(let i=1;i<messages.length-4;i++){
         if(messages[i].role==="tool"){
@@ -1298,7 +1300,7 @@ ${toolIndex}`;
           emitEngine({ type: "context", ctxUsage, ctxWin });
         }
         lastCompressionEvents = [];
-        if (shouldCompress(estTokens, ctxWin, 0.85)) {
+        if (compressionEnabled && shouldCompress(estTokens, ctxWin, 0.85)) {
           if (compactionCache) {
             compactionCache.mark(0, "system_prompt");
             for (let i = Math.max(0, messages.length - 6); i < messages.length; i++) compactionCache.mark(i, "recent_messages");
@@ -3205,6 +3207,7 @@ if (process.env.OUROBOROS_TEST === "1") {
     history() { return conversationHistory; },
     lastCompressionEvents() { return lastCompressionEvents; },
     setCtxWin(n: number) { coordCtxWin = n; },
+    setCompressionEnabled(v: boolean) { compressionEnabled = !!v; },
     setCoord(temp: number, maxTok: number) { coordTemp = temp; coordMaxTok = maxTok; },
     setTodos(list: any[]) { todoList = list; },
   };
