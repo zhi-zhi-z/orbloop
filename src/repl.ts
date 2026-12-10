@@ -1063,7 +1063,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   const inputMsg: any = { role: isAutonomous ? "system" : "user", content: input };
   // Goal anchor (before the prompt is built, so the first turn already has it):
   // a new non-continuation request replaces the goal; a continuation keeps it.
-  // While a plan has pending items, a correction must not wipe the goal.
+  // Autonomous directives never overwrite a user goal.
   if (activeGoalSession !== sessionId) { activeGoal = ""; activeGoalSession = sessionId; goalRow = null; }
   const isContinuation = /^(好的[，,]?\s*)?(继续|接着|往下|continue|go on|keep going|keep working)\b/i.test(input.trim());
   const hasUnfinishedPlan = todoList.some(t => t.status !== "completed" && t.status !== "cancelled");
@@ -2611,7 +2611,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   // Exit hook: mark this instance exited so peers stop treating it as live.
   process.on("exit", () => { try { blackboard?.markExited(); } catch {} try { responder?.stop(); } catch {} });
   transcript=new TranscriptWriter(sess.paths.transcriptPath);bus=new EventBus(sessionId);
-  memoryStorage=new MemoryStorage(process.cwd());memoryExtractor=new MemoryExtractor(memoryStorage,sessionId);
+  memoryStorage=new MemoryStorage(process.cwd(), sessionId);memoryExtractor=new MemoryExtractor(memoryStorage,sessionId);
   // Periodically consolidate similar working memories into long-term
   setInterval(() => { try { memoryStorage.consolidate(); } catch {} }, 600_000);
   // Heartbeat: keep the blackboard record fresh so other instances see us alive
@@ -2633,7 +2633,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   patchT("ouroboros:plan_tasks",async(a:any)=>{const items=JSON.parse(a.tasks as string);todoList=items.map((t:any,i:number)=>({id:i+1,content:t.content||t,status:"pending"as const}));items.forEach((t:any,i:number)=>taskRegistry.createTask({taskId:String(i+1),description:t.content||t,expectedDeliverable:"summary" as any})); try{emitEngine({type:"todo",todos:todoList.map(t=>({id:t.id,content:t.content,status:t.status}))});}catch{} return{success:true,output:`Plan: ${todoList.length} tasks.\n`+todoList.map(t=>`  ${t.id}. [ ] ${t.content}`).join("\n")};});
   patchT("ouroboros:update_todo",async(a:any)=>{const id=a.id as number,st=a.status as string,t=todoList.find(x=>x.id===id);if(!t)return{success:false,output:"",error:`Task #${id} not found`};t.status=st as any;taskRegistry.updateStatus(String(id),st as any); try{emitEngine({type:"todo",todos:todoList.map(tt=>({id:tt.id,content:tt.content,status:tt.status}))});}catch{} return{success:true,output:`${st==="completed"?"✓":"◉"} Task #${id}: ${t.content} → ${st}`};});
   patchT("ouroboros:save_memory",async(a:any)=>{const s:any=(a.scope as string)||((a.category as string)==="user_preference"?"global":`project:${sessionId}`);const m=memoryStorage.write({fact:a.fact as string,category:(a.category as any)||"general",scope:s,source:{agentId:"coordinator",sessionId},confidence:"auto_high"} as any);memoryStorage.flushToDisk();return{success:true,output:`Saved: [${m.category}] ${m.fact}`};});
-  patchT("ouroboros:correct_memory",async(a:any)=>{const n=memoryStorage.forget(a.old_pattern as string);memoryStorage.write({fact:a.corrected_fact as string,category:"correction",scope:"project",source:{agentId:"coordinator",sessionId},confidence:"auto_high"} as any);memoryStorage.flushToDisk();return{success:true,output:`Corrected: removed ${n} old memories, saved new fact.`};});
+  patchT("ouroboros:correct_memory",async(a:any)=>{const n=memoryStorage.forget(a.old_pattern as string);memoryStorage.write({fact:a.corrected_fact as string,category:"correction",scope:`project:${sessionId}`,source:{agentId:"coordinator",sessionId},confidence:"auto_high"} as any);memoryStorage.flushToDisk();return{success:true,output:`Corrected: removed ${n} old memories, saved new fact.`};});
   // Workspace write gate (P1-D): system paths hard-blocked; out-of-workspace → permission prompt.
   const writeGate = async (p: string): Promise<string | null> => {
     const sys = isSystemWriteBlocked(p);

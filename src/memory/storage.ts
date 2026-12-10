@@ -33,9 +33,12 @@ export class MemoryStorage {
   private hasLocalChanges = false;
   /** Last seen mtimes of the two tier files — change = another process wrote. */
   private diskMtimes: { working: number; longterm: number } = { working: -1, longterm: -1 };
+  /** Owner session. When set, read paths hide facts owned by other sessions. */
+  readonly sessionId: string;
 
-  constructor(projectDir: string) {
+  constructor(projectDir: string, sessionId: string = "") {
     this.projectDir = projectDir;
+    this.sessionId = sessionId;
     const projectHash = createHash("md5").update(projectDir).digest("hex").slice(0, 16);
     const projectMemDir = dataPath("memory", "projects", projectHash);
     this.globalMemDir = dataPath("memory", "global");
@@ -55,6 +58,21 @@ export class MemoryStorage {
       try { return statSync(p).mtimeMs; } catch { return 0; }
     };
     return { working: mt(this.workingPath), longterm: mt(this.longtermPath) };
+  }
+
+  /**
+   * Read-side ownership guard. Global (and bare "project") facts stay shared by
+   * design; session/project facts owned by another session are hidden. No
+   * sessionId = legacy/unscoped behavior (tests and non-agent callers).
+   */
+  private visible(m: MemoryEntity): boolean {
+    if (!this.sessionId) return true;
+    const scope = String(m.scope ?? "");
+    if (scope === "global" || scope === "project") return true;
+    if (scope === `session:${this.sessionId}`) return true;
+    if (scope === `project:${this.sessionId}`) return true;
+    if (scope.startsWith("session:") || scope.startsWith("project:")) return false;
+    return true;
   }
 
   /**
@@ -224,6 +242,7 @@ export class MemoryStorage {
     if (keywords.length === 0) return [];
 
     const allMemories = [...this.longtermCache, ...this.workingCache]
+      .filter((m) => this.visible(m))
       .filter((m) => !categories || categories.includes(m.category))
       .filter((m) => {
         if (m.ttl && Date.now() - m.timestamp > m.ttl) return false;
@@ -267,22 +286,23 @@ export class MemoryStorage {
   recent(limit: number = 10): MemoryEntity[] {
     this.reloadIfChanged();
     return [...this.longtermCache, ...this.workingCache]
+      .filter((m) => this.visible(m))
       .filter((m) => !(m.ttl && Date.now() - m.timestamp > m.ttl))
       .sort((a, b) => b.timestamp - a.timestamp)
       .slice(0, limit);
   }
 
-  /** Explicitly forget a memory by pattern match */
+  /** Explicitly forget a memory by pattern match (only facts this store owns). */
   forget(pattern: string): number {
     const regex = new RegExp(pattern, "i");
     let removed = 0;
 
     this.workingCache = this.workingCache.filter((m) => {
-      if (regex.test(m.fact)) { removed++; this.tombstoned.add(m.id); return false; }
+      if (regex.test(m.fact) && this.visible(m)) { removed++; this.tombstoned.add(m.id); return false; }
       return true;
     });
     this.longtermCache = this.longtermCache.filter((m) => {
-      if (regex.test(m.fact)) { removed++; this.tombstoned.add(m.id); return false; }
+      if (regex.test(m.fact) && this.visible(m)) { removed++; this.tombstoned.add(m.id); return false; }
       return true;
     });
 
@@ -295,7 +315,7 @@ export class MemoryStorage {
   /** In-place edit of one memory's fact / category. The entity stays in whatever
    *  tier it currently lives in — edits never migrate tiers (only write() re-tiers). */
   updateMemory(id: string, patch: { fact?: string; category?: MemoryCategory }): { ok: boolean; error?: string } {
-    const found = this.workingCache.find((m) => m.id === id) ?? this.longtermCache.find((m) => m.id === id);
+    const found = this.workingCache.find((m) => m.id === id && this.visible(m)) ?? this.longtermCache.find((m) => m.id === id && this.visible(m));
     if (!found) return { ok: false, error: "memory not found" };
     if (patch.fact !== undefined) found.fact = patch.fact;
     if (patch.category !== undefined) found.category = patch.category;
@@ -308,8 +328,8 @@ export class MemoryStorage {
    *  deleting a memory is terminal for that fact (mirrors forget()). */
   removeMemory(id: string): { ok: boolean; error?: string } {
     const before = this.workingCache.length + this.longtermCache.length;
-    this.workingCache = this.workingCache.filter((m) => m.id !== id);
-    this.longtermCache = this.longtermCache.filter((m) => m.id !== id);
+    this.workingCache = this.workingCache.filter((m) => m.id !== id || !this.visible(m));
+    this.longtermCache = this.longtermCache.filter((m) => m.id !== id || !this.visible(m));
     if (this.workingCache.length + this.longtermCache.length === before) {
       return { ok: false, error: "memory not found" };
     }
