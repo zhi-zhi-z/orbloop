@@ -64,3 +64,39 @@ test("completion: pending plan items trigger a bounded continuation", async () =
   assert.equal(calls, 3, "text stop → nudge → tool → text");
   assert.ok(out.includes("done"));
 });
+
+test("completion: finish_task ends the turn explicitly (no extra LLM call)", async () => {
+  seam.resetHistory();
+  seam.setCtxWin(10_000_000);
+  seam.setTodos([{ id: 1, content: "write tests", status: "pending" }]);
+
+  let calls = 0;
+  let executed = 0;
+  const provider = {
+    call: () => {
+      calls++;
+      return (async function* () {
+        yield { type: "tool_use_start", id: "f1", name: "ouroboros_finish_task" };
+        yield { type: "tool_use_stop", id: "f1", name: "ouroboros_finish_task", parsedArgs: { summary: "all done" } };
+      })();
+    },
+  };
+  const registry = {
+    listAll: () => [
+      { fqn: "ouroboros:finish_task", source: "builtin", defaultVisibility: "all", parameters: [], description: "", dangerous: false },
+    ],
+    resolve: (fqn: string) => (fqn === "ouroboros:finish_task" ? { fqn, dangerous: false } : undefined),
+  };
+  const executor = {
+    execute: async () => {
+      executed++;
+      return { success: true, output: "" };
+    },
+  };
+  seam.setDeps({ provider, toolRegistry: registry, toolExecutor: executor, memoryStorage: fakeMem });
+
+  const out = await seam.queryLoop("do it");
+  assert.equal(calls, 1, "finish_task must not trigger another LLM round");
+  assert.equal(executed, 0, "control tool never reaches the shared executor");
+  assert.ok(out.includes("all done"), `expected the finish summary, got: ${out}`);
+});

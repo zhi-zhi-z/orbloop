@@ -694,6 +694,8 @@ const WORKER_EXCLUDED_TOOLS = new Set([
   // must not be able to message other instances at all (cross-group or otherwise),
   // and must never block on a question aimed at the user.
   "ouroboros:ask", "ouroboros:send_message", "ouroboros:ask_user",
+  // finish_task is a coordinator control tool, not a worker capability.
+  "ouroboros:finish_task",
 ]);
 function workerToolDefs(): any[] {
   return (toolRegistry?.listAll() ?? [])
@@ -1128,7 +1130,8 @@ Report urgent findings per your role; if nothing actionable, state the situation
 For complex tasks (3+ steps):
 1. Call ouroboros_plan_tasks to create a numbered plan
 2. Execute one step at a time, calling ouroboros_update_todo to track progress
-3. When done, call ouroboros_notify and give the user a concise summary
+3. When every step is done (or you are blocked), call ouroboros_finish_task(summary="one line", status="done"|"blocked"), then give the user a concise summary.
+   Never stop with a plain-text answer while tasks are still pending.
 
 For simple tasks: just do it directly, no planning needed.
 ==================== NETWORK IN CHINA (walls + mirrors) ====================
@@ -1243,6 +1246,8 @@ ${toolIndex}`;
   let consecutiveEmptyTurns = 0; // Loop escape detection
   let cleanExit = false; // P2: only learn from clean task completions
   let continuationNudges = 0; // bounded "you still have pending work" pushes
+  let finishRequested = false; // model explicitly called ouroboros:finish_task
+  let finishSummary = "";
 
   const ap=renderAgentPanel();if(ap)ln(ap);
   const hasActive=todoList.some(t=>t.status!=="completed");
@@ -1453,7 +1458,7 @@ ${toolIndex}`;
         // Autonomous turns: any tool outside the restricted set is HARD-denied at
         // the plan level (no permission prompt — an unattended agent must not nag).
         const autonomyBlocked = isAutonomous && !AUTONOMOUS_TOOL_FQNS.has(fqn);
-        return { tc, fqn, dangerous: base || (cross && !blocked), allowed: true, blocked, autonomyBlocked };
+        return { tc, fqn, finish: fqn === "ouroboros:finish_task", dangerous: base || (cross && !blocked), allowed: true, blocked, autonomyBlocked };
       });
 
       // askPermission is a single-stdin listener — the pre-pass MUST stay serial.
@@ -1488,6 +1493,16 @@ ${toolIndex}`;
           r = { success: false, output: "", error: "Denied: your group's policy forbids messaging agents outside the group" };
         } else if (!item.allowed) {
           r = { success: false, output: "", error: "Denied by user" };
+        } else if (item.finish) {
+          // Control tool: never reaches the shared executor (workers can't
+          // finish the coordinator's task).
+          finishRequested = true;
+          finishSummary = String((item.tc.args as any)?.summary ?? "").slice(0, 1000);
+          // An explicit finish ends the plan: stale pending rows must not
+          // trigger the continuation guard on the next turn.
+          todoList = [];
+          try { emitEngine({ type: "todo", todos: [] }); } catch { /* desktop event is best-effort */ }
+          r = { success: true, output: `Task finished: ${finishSummary}` };
         } else {
           const taskAborts = new Set<() => void>();
           // A bash call may write files whose paths never appear on its command
@@ -1584,6 +1599,14 @@ ${toolIndex}`;
       }
       clearInterval(spin); p("\n\x1b[K");
       toolAbortGlobal = null; // batch done — REASON-phase Ctrl+C hits abortCurrent (P2) again
+
+      // Explicit completion: the model called ouroboros:finish_task. End the
+      // turn now instead of spending another LLM call guessing from text.
+      if (finishRequested) {
+        cleanExit = true;
+        if (finishSummary) finalText = finalText || finishSummary;
+        break;
+      }
 
 	    } catch(e:any){abortCurrent=null; toolAbortGlobal=null; try { clearInterval(spin); } catch {}
 	      const cls = classifyError(e);
