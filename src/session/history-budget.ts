@@ -130,6 +130,83 @@ export function trimHistory<T extends HistoryRow>(
 }
 
 /**
+ * Token-aware variant of {@link planHistoryKeep}. Rows are kept in the same
+ * priority order (pinned → contiguous tail → newest conversation → oldest), but
+ * the constraint is the estimated token cost instead of a row count. Pinned
+ * rows and the tail floor are unconditional, so a single huge tail can exceed
+ * the budget rather than cut the live turn.
+ */
+export function planHistoryKeepByTokens(
+  rows: HistoryRow[],
+  budgetTokens: number,
+  cost: (row: HistoryRow) => number,
+): HistoryPlan {
+  const n = rows.length;
+  if (n === 0) {
+    return { keep: [], droppedTools: 0, droppedOther: 0, summaryPinned: true };
+  }
+
+  const totalTokens = rows.reduce((sum, row) => sum + Math.max(0, cost(row)), 0);
+  if (totalTokens <= budgetTokens) {
+    return { keep: rows.map((_, i) => i), droppedTools: 0, droppedOther: 0, summaryPinned: true };
+  }
+
+  const keep = new Set<number>();
+
+  // Contiguous tail floor.
+  const tail = Math.min(n, MIN_TAIL_ROWS);
+  for (let i = n - tail; i < n; i++) keep.add(i);
+
+  // Pinned rows (summary / display / explicit pin) are unconditional.
+  for (let i = 0; i < n; i++) {
+    if (isPinnedRow(rows[i])) keep.add(i);
+  }
+
+  let used = 0;
+  for (const i of keep) used += Math.max(0, cost(rows[i]));
+
+  // Fill the rest newest-first, conversation before tool noise.
+  const candidates: number[] = [];
+  for (let i = 0; i < n; i++) if (!keep.has(i)) candidates.push(i);
+  candidates.sort((a, b) => {
+    const pa = priority(rows[a]);
+    const pb = priority(rows[b]);
+    if (pa !== pb) return pa - pb;
+    return b - a;
+  });
+  for (const i of candidates) {
+    const c = Math.max(0, cost(rows[i]));
+    if (used + c > budgetTokens) continue;
+    keep.add(i);
+    used += c;
+  }
+
+  let droppedTools = 0;
+  let droppedOther = 0;
+  for (let i = 0; i < n; i++) {
+    if (keep.has(i)) continue;
+    if (isToolish(rows[i])) droppedTools++;
+    else droppedOther++;
+  }
+
+  const summaryIndexes: number[] = [];
+  for (let i = 0; i < n; i++) if (isSummaryShape(rows[i])) summaryIndexes.push(i);
+  const summaryPinned = summaryIndexes.length === 0 || summaryIndexes.every((i) => keep.has(i));
+
+  return { keep: [...keep].sort((a, b) => a - b), droppedTools, droppedOther, summaryPinned };
+}
+
+/** Apply {@link planHistoryKeepByTokens}; returns kept rows in original order. */
+export function trimHistoryByTokens<T extends HistoryRow>(
+  rows: T[],
+  budgetTokens: number,
+  cost: (row: HistoryRow) => number,
+): { rows: T[]; plan: HistoryPlan } {
+  const plan = planHistoryKeepByTokens(rows, budgetTokens, cost);
+  return { rows: plan.keep.map((i) => rows[i]), plan };
+}
+
+/**
  * Restore-time discipline: when several summary rows exist (a replayed
  * transcript is a ledger and is not rewritten), keep only the newest one so the
  * context cannot grow a "summary of summaries" chain.

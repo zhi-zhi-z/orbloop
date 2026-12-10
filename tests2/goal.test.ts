@@ -64,10 +64,12 @@ test("goal anchor: injected on the first turn and replaced by a new task", async
   assert.equal(goalSection(prompts[1].systemPrompt), "goal beta");
 });
 
-test("goal anchor: survives the 120-row history window and stays pinned", async () => {
+test("goal anchor: survives the token-bounded history window and stays pinned", async () => {
   seam.resetHistory();
   seam.setTodos([]);
-  seam.setCtxWin(10_000_000);
+  // 40k window → 20k history budget; the 200 chunky rows below exceed it but
+  // stay under the 34k compression trigger, so this exercises trim only.
+  seam.setCtxWin(40_000);
   seam.setDeps({
     provider: textProvider(["done"]),
     toolRegistry: emptyRegistry,
@@ -76,10 +78,11 @@ test("goal anchor: survives the 120-row history window and stays pinned", async 
   });
 
   // Simulate a long session: well past the old 40-row cap.
-  for (let i = 0; i < 200; i++) seam.history().push({ role: "user", content: `old-${i}` });
+  for (let i = 0; i < 200; i++) seam.history().push({ role: "user", content: `old-${i} ${"x".repeat(400)}` });
   await seam.queryLoop("pinned goal");
 
   const hist = seam.history();
-  assert.ok(hist.length <= 120, `expected the 120-row window, got ${hist.length}`);
+  assert.ok(hist.length < 200, `expected the token window to drop rows, got ${hist.length}`);
+  assert.ok(hist.length > 12, "tail window must survive");
   assert.ok(hist.some((m: any) => m.content === "pinned goal" && m.pin === true), "goal row survives");
 });
