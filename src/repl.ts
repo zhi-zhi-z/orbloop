@@ -64,6 +64,7 @@ import { CompactionCache } from "./context/compaction-cache.js";
 import { compressContextPipeline, type CompressionEvent } from "./context/compressor.js";
 import { trimHistoryByTokens } from "./session/history-budget.js";
 import { classifyError } from "./llm/retry.js";
+import type { ThinkingMode } from "./llm/types.js";
 import { estimateTokenCount, shouldCompress } from "./llm/token-counter.js";
 import { slicePairSafe } from "./llm/sanitize.js";
 import { textOf } from "./llm/content-text.js";
@@ -519,7 +520,7 @@ let workflowEngine:WorkflowEngine|null=null;
 let lifecycle:AgentLifecycleManager,agentRegistry:AgentRegistry,allContracts:AgentContract[];
 let slashParser:SlashParser,skillInstaller:SkillInstaller;
 let activeAgents=0,tokenRate=0,ctxUsage=0;
-let coordTemp=0.3,coordMaxTok=8192;
+let coordTemp=0.3,coordMaxTok=8192,coordThinking: ThinkingMode = "auto";
 /** The coordinator model's REAL context window (tokens) — resolved from config at
  *  boot (`modelOverrides[…].contextWindow` / `model.contextWindow`). The token
  *  ring and the pre-call auto-compaction gate divide by this, NOT by maxTokens×2.
@@ -1387,7 +1388,7 @@ ${toolIndex}`;
       // AbortController for Ctrl+C interrupt
       const ac=new AbortController(); abortCurrent=()=>ac.abort();
       if (stepNum > 1) ln(""); // visually separate each turn's LLM output block
-      const s=provider.call({messages,systemPrompt,temperature:coordTemp,maxTokens:coordMaxTok,tools:tools.length>0?tools:undefined,toolChoice:"auto",signal:ac.signal});
+      const s=provider.call({messages,systemPrompt,temperature:coordTemp,maxTokens:coordMaxTok,thinking:coordThinking,tools:tools.length>0?tools:undefined,toolChoice:"auto",signal:ac.signal});
       try{
         for await(const c of s){
           if(c.type==="text_delta"){const d=(c as any).delta??"";turnText+=d;p(d);tokenRate++;emitEngine({type:"text_delta",delta:d});}
@@ -2644,7 +2645,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   const coordModel = resolveModel(config, "builtin:coordinator", "Coordinator");
   const workerModel = resolveModel(config, "worker", "Worker");
   provider=coordModel.provider;model=coordModel.model;
-  coordTemp=coordModel.temperature;coordMaxTok=coordModel.maxTokens;
+  coordTemp=coordModel.temperature;coordMaxTok=coordModel.maxTokens;coordThinking=coordModel.thinking ?? "auto";
   coordCtxWin = coordModel.contextWindow && coordModel.contextWindow > 0 ? coordModel.contextWindow : 0;
   if(!provider){ln(`\x1b[31;1m  ✕ No LLM provider configured\x1b[0m\n`);process.exit(1);}
   const caps=detectCapabilities();const sess=initSession(config,caps,process.cwd());sessionId=sess.meta.sessionId;
@@ -3330,6 +3331,7 @@ if (process.env.OUROBOROS_TEST === "1") {
     setCtxWin(n: number) { coordCtxWin = n; },
     setCompressionEnabled(v: boolean) { compressionEnabled = !!v; },
     setCoord(temp: number, maxTok: number) { coordTemp = temp; coordMaxTok = maxTok; },
+    setThinking(mode: ThinkingMode) { coordThinking = mode; },
     setTodos(list: any[]) { todoList = list; },
   };
 }

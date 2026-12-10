@@ -59,7 +59,7 @@ async function queryLoop(input: string): Promise<string> {
   for (let turn = 0; turn < 5; turn++) {
     let txt = ""; const tcs: any[] = [];
     try {
-      const s = provider.call({ messages, systemPrompt: sp, temperature: coordModel.temperature, maxTokens: coordModel.maxTokens, tools, toolChoice: "auto" });
+      const s = provider.call({ messages, systemPrompt: sp, temperature: coordModel.temperature, maxTokens: coordModel.maxTokens, thinking: coordModel.thinking ?? "auto", tools, toolChoice: "auto" });
       for await (const c of s) { if (c.type === "text_delta") txt += (c as any).delta ?? ""; if (c.type === "tool_use_stop" && (c as any).parsedArgs) tcs.push({ id: (c as any).id, name: ((c as any).name ?? "").replace(/_/g, ":"), args: (c as any).parsedArgs }); }
       full += txt;
       const tcMsg = tcs.map((tc: any) => ({ id: tc.id, type: "function" as const, function: { name: tc.name.replace(/:/g, "_"), arguments: JSON.stringify(tc.args) } }));

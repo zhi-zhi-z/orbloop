@@ -61,6 +61,9 @@ export type LlmChunk =
 
 // ---- Call Params ------------------------------------------------------------
 
+/** How to ask the provider to handle reasoning/thinking tokens. */
+export type ThinkingMode = "auto" | "disabled" | "enabled";
+
 export interface LlmCallParams {
   messages: LlmMessage[];
   tools?: LlmTool[];
@@ -69,6 +72,12 @@ export interface LlmCallParams {
   maxTokens?: number;
   /** Force tool use behavior */
   toolChoice?: "auto" | "any" | "none";
+  /**
+   * Thinking/reasoning control. "auto" preserves the provider default (and the
+   * legacy rule: DeepSeek disables thinking when tools are present). "disabled"
+   * must be honored even without tools; "enabled" explicitly asks for it.
+   */
+  thinking?: ThinkingMode;
   /** Abort signal for cancellation */
   signal?: AbortSignal;
 }

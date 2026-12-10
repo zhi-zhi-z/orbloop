@@ -6,6 +6,7 @@ import type { SkillImport } from "./skills.js";
 import type { BudgetSpec } from "./budget.js";
 import type { ContextMergeStrategy } from "./context.js";
 import type { McpServerConfig } from "./mcp.js";
+import type { ThinkingMode } from "../llm/types.js";
 
 export type ColorLevel = 16 | 256 | "truecolor";
 export type PermissionMode = "ask" | "accept-edits" | "bypass";
@@ -35,6 +36,8 @@ export interface ModelOverride {
    * NOT the context length. Falls back to the top-level `model.contextWindow`.
    */
   contextWindow?: number;
+  /** Thinking/reasoning control for this agent; falls back to model.thinking. */
+  thinking?: ThinkingMode;
 }
 
 // Legacy: keep old ModelConfig for backward compat, auto-converted to ProviderConfig
@@ -47,6 +50,8 @@ export interface ModelConfig {
   apiKeyEnv: string;
   /** Real context window (tokens) — see ModelOverride.contextWindow. */
   contextWindow?: number;
+  /** Thinking/reasoning control: auto (default), disabled, or enabled. */
+  thinking?: ThinkingMode;
 }
 
 export interface TerminalConfig {

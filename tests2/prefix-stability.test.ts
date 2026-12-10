@@ -28,6 +28,7 @@ test("prefix: dynamic data stays out of the system prompt; same-task turns hash 
   seam.resetHistory();
   seam.setTodos([]);
   seam.setCtxWin(10_000_000);
+  seam.setThinking("disabled");
 
   const prompts: any[] = [];
   const hashes: string[] = [];
@@ -36,6 +37,7 @@ test("prefix: dynamic data stays out of the system prompt; same-task turns hash 
       call: (params: any) => {
         prompts.push({
           systemPrompt: params.systemPrompt,
+          thinking: params.thinking,
           messages: (params.messages ?? []).map((m: any) => ({ ...m })),
         });
         hashes.push(String(seam.lastPrefixHash()));
@@ -58,6 +60,7 @@ test("prefix: dynamic data stays out of the system prompt; same-task turns hash 
   assert.notEqual(hashes[1], hashes[2], "a new task changes the goal block");
 
   const sp1 = String(prompts[0]?.systemPrompt ?? "");
+  assert.equal(prompts[0]?.thinking, "disabled", "queryLoop must pass the configured thinking mode");
   assert.ok(!sp1.includes("Current time:"), "time must not be in the prefix");
   assert.ok(!sp1.includes("DYNAMIC CONTEXT"), "dynamic block must not be in the prefix");
   assert.ok(!sp1.includes("## Relevant Memories"), "memory must not be in the prefix");
