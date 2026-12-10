@@ -62,6 +62,7 @@ import { BashSandbox } from "./virtualization/bash-sandbox.js";
 import { VirtualFileSystem } from "./virtualization/filesystem.js";
 import { CompactionCache } from "./context/compaction-cache.js";
 import { compressContextPipeline, type CompressionEvent } from "./context/compressor.js";
+import { trimHistory } from "./session/history-budget.js";
 import { classifyError } from "./llm/retry.js";
 import { estimateTokenCount, shouldCompress } from "./llm/token-counter.js";
 import { slicePairSafe } from "./llm/sanitize.js";
@@ -805,6 +806,12 @@ function printOutBox(fqn: string, r: any): void {
 // ---- Todo System ----
 type TodoItem={id:number; content:string; status:"pending"|"in_progress"|"completed"|"cancelled"};
 let todoList:TodoItem[]=[];
+/** The current task's goal — pinned into the prompt and never compressed away. */
+let activeGoal = "";
+/** Session that owns `activeGoal`; a session switch must not inherit a goal. */
+let activeGoalSession = "";
+/** The history row carrying `activeGoal` (kept by trimHistory's `pin`). */
+let goalRow: any = null;
 function renderTodos():string{
   if(todoList.length===0)return"";
   const done=todoList.filter(t=>t.status==="completed").length;
@@ -1051,6 +1058,30 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         roleLines.join("\n") + `\n`;
     }
   } catch { roleSection = ""; }
+  // The input message is created once and kept by reference: compression may
+  // shift history indices, so the end-of-turn persist must find THIS object.
+  const inputMsg: any = { role: isAutonomous ? "system" : "user", content: input };
+  // Goal anchor (before the prompt is built, so the first turn already has it):
+  // a new non-continuation request replaces the goal; a continuation keeps it.
+  // While a plan has pending items, a correction must not wipe the goal.
+  if (activeGoalSession !== sessionId) { activeGoal = ""; activeGoalSession = sessionId; goalRow = null; }
+  const isContinuation = /^(好的[，,]?\s*)?(继续|接着|往下|continue|go on|keep going|keep working)\b/i.test(input.trim());
+  const hasUnfinishedPlan = todoList.some(t => t.status !== "completed" && t.status !== "cancelled");
+  if (!isAutonomous && !isContinuation && !hasUnfinishedPlan) {
+    if (goalRow) goalRow.pin = false;
+    activeGoal = input.trim().slice(0, 500);
+    goalRow = inputMsg;
+    inputMsg.pin = true;
+  } else if (!activeGoal) {
+    activeGoal = input.trim().slice(0, 500);
+    goalRow = inputMsg;
+    inputMsg.pin = true;
+  }
+  // Current goal anchor: re-injected every turn so compression can never make
+  // the model forget what it was asked to do.
+  const goalSection = activeGoal
+    ? `\n==================== CURRENT GOAL (当前任务目标) ====================\n${activeGoal}\n`
+    : "";
   // Interactive (desktop) turns: tell the model ask_user sits at the same level as
   // read/edit and that ending the turn with a plain-text question is the WRONG way
   // to ask — it just ends the turn, the user is never prompted and no answer comes.
@@ -1066,6 +1097,7 @@ If you can proceed without the user, don't ask — just do the work.
 ==================== WHAT YOU ARE ====================
 You run in the user's terminal with full filesystem access. The user can interact with you via CLI or WeChat Work. Be proactive, practical, and results-oriented.
 ${roleSection}
+${goalSection}
 ${isAutonomous ? `==================== AUTONOMOUS MODE (自主运行) ====================
 You are running AUTONOMOUSLY — there is no user message waiting for a reply.
 ONLY use these tools: ${AUTONOMOUS_TOOL_NAMES}.
@@ -1201,9 +1233,6 @@ ${toolIndex}`;
   if(lastHist?.role==="assistant" && lastHist.toolCalls?.length>0){
     conversationHistory[conversationHistory.length-1] = {role:"assistant",content:lastHist.content||" "};
   }
-  // The input message is created once and kept by reference: compression may
-  // shift history indices, so the end-of-turn persist must find THIS object.
-  const inputMsg: any = { role: isAutonomous ? "system" : "user", content: input };
   // Autonomous turns are injected as SYSTEM messages (not user) so they never
   // render as a user bubble and stay out of the "Recent Conversation" context
   // note — the desktop marks them with its own "⏰ 自主" notice via done.source.
@@ -1624,6 +1653,11 @@ ${toolIndex}`;
   const persistedTurn = inputIdx >= 0 ? messages.slice(inputIdx) : messages.slice(turnStartIdx);
   conversationHistory.push(...persistedTurn);
   sanitizeConversationHistory(); // Prevent orphaned tool messages
+  // Keep a large, pinned window instead of the old hard 40-row FIFO: summary /
+  // goal rows are never dropped, and the tail stays contiguous.
+  const { rows } = trimHistory(conversationHistory, 120);
+  conversationHistory.splice(0, conversationHistory.length, ...rows);
+  sanitizeConversationHistory();
 
   // P2: auto-learn a recipe from this turn's execution (dedup + auto-update).
   // Runs only on clean completions; learning must never break the main loop.
@@ -2160,6 +2194,9 @@ export function engineClearHistory(sid: string): { ok: boolean; live?: boolean; 
     ctxUsage = 0;
     tokenRate = 0;
     globalLoopAborted = false;
+    activeGoal = "";
+    activeGoalSession = "";
+    goalRow = null;
   }
   archiveSessionData(target);
   if (own) {
@@ -3210,7 +3247,7 @@ if (process.env.OUROBOROS_TEST === "1") {
       if (d.checkpointManager !== undefined) checkpointManager = d.checkpointManager;
       if (d.bus !== undefined) bus = d.bus;
     },
-    resetHistory() { conversationHistory.length = 0; userInputs.length = 0; ctxUsage = 0; tokenRate = 0; globalLoopAborted = false; coordCtxWin = 0; lastCompressionEvents = []; },
+    resetHistory() { conversationHistory.length = 0; userInputs.length = 0; ctxUsage = 0; tokenRate = 0; globalLoopAborted = false; coordCtxWin = 0; lastCompressionEvents = []; activeGoal = ""; activeGoalSession = ""; goalRow = null; },
     history() { return conversationHistory; },
     lastCompressionEvents() { return lastCompressionEvents; },
     setCtxWin(n: number) { coordCtxWin = n; },
