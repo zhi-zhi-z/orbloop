@@ -12,7 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { OpenAiProvider } from "../src/llm/openai-provider.js";
+import { OpenAiProvider, mapUsage } from "../src/llm/openai-provider.js";
 import { classifyError } from "../src/llm/retry.js";
 import type { LlmCallParams, LlmChunk } from "../src/llm/types.js";
 
@@ -294,4 +294,34 @@ test("surfaces API failures from the SDK and classifies them as fatal auth error
   } finally {
     await stub.close();
   }
+});
+
+test("usage: DeepSeek prompt_cache_hit_tokens / prompt_cache_miss_tokens are preserved", () => {
+  const u = mapUsage({
+    prompt_tokens: 1000,
+    completion_tokens: 50,
+    total_tokens: 1050,
+    prompt_cache_hit_tokens: 800,
+    prompt_cache_miss_tokens: 200,
+  });
+  assert.equal(u.promptTokens, 1000);
+  assert.equal(u.cacheHitTokens, 800);
+  assert.equal(u.cacheMissTokens, 200);
+});
+
+test("usage: OpenAI prompt_tokens_details.cached_tokens is normalized and miss is derived", () => {
+  const u = mapUsage({
+    prompt_tokens: 1000,
+    completion_tokens: 50,
+    total_tokens: 1050,
+    prompt_tokens_details: { cached_tokens: 640 },
+  });
+  assert.equal(u.cacheHitTokens, 640);
+  assert.equal(u.cacheMissTokens, 360);
+});
+
+test("usage: providers without cache data keep the fields absent", () => {
+  const u = mapUsage({ prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 });
+  assert.equal(u.cacheHitTokens, undefined);
+  assert.equal(u.cacheMissTokens, undefined);
 });

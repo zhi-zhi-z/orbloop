@@ -122,7 +122,7 @@ export type EngineEvent =
   /** A file this session just wrote/edited/read — the desktop upserts it into the
    *  conversation's file index (chat chips + "files in this conversation"). */
   | { type: "file_written"; sessionId: string; path: string; name: string; size: number; mtimeMs: number; op: "write" | "edit" | "read"; kind: "image" | "text" | "binary"; toolCallId?: string }
-  | { type: "usage"; totalTokens: number; promptTokens?: number; completionTokens?: number; ctxUsage?: number; ctxWin?: number }
+  | { type: "usage"; totalTokens: number; promptTokens?: number; completionTokens?: number; cacheHitTokens?: number; cacheMissTokens?: number; ctxUsage?: number; ctxWin?: number }
   /** Post-compression context-window occupancy (0..1) + window size — lets the
    *  desktop token ring drop immediately when a pre-call compression fires. */
   | { type: "context"; ctxUsage: number; ctxWin: number }
@@ -453,8 +453,8 @@ function stampRoleMeta(): void {
  *  most recent one. Loaded at boot, appended per step, written via the same
  *  read-modify-write as stampOwnerMeta (never breaks a turn). */
 let persistentUsage: {
-  cumulative: { promptTokens: number; completionTokens: number; totalTokens: number } | null;
-  last: { promptTokens: number; completionTokens: number; totalTokens: number } | null;
+  cumulative: { promptTokens: number; completionTokens: number; totalTokens: number; cacheHitTokens?: number; cacheMissTokens?: number } | null;
+  last: { promptTokens: number; completionTokens: number; totalTokens: number; cacheHitTokens?: number; cacheMissTokens?: number } | null;
 } = { cumulative: null, last: null };
 
 function loadPersistentUsage(): void {
@@ -1317,7 +1317,7 @@ ${toolIndex}`;
     // === REASON phase ===
 
     let spin: any = null;
-    let turnText="",toolCalls:any[]=[],turnTokens=0,turnPromptTokens=0,turnCompletionTokens=0;
+    let turnText="",toolCalls:any[]=[],turnTokens=0,turnPromptTokens=0,turnCompletionTokens=0,turnCacheHitTokens=0,turnCacheMissTokens=0;
     try{
       const tools=mkTools();
       // Sanitize messages before LLM call to prevent 400 format errors
@@ -1377,16 +1377,35 @@ ${toolIndex}`;
           if(c.type==="text_delta"){const d=(c as any).delta??"";turnText+=d;p(d);tokenRate++;emitEngine({type:"text_delta",delta:d});}
           if(c.type==="tool_use_start"){const id=String((c as any).id??"");const name=desanitizeToolName(String((c as any).name??""));p(`\n  ${A.y}${A.B}▸${A.R} ${A.w}${name}${A.R} ${A.y}⟳${A.R}`);emitEngine({type:"tool_use_start",id,name});}
           if(c.type==="tool_use_stop"&&(c as any).parsedArgs){const id=String((c as any).id??"");const name=desanitizeToolName(String((c as any).name??""));const args=(c as any).parsedArgs;toolCalls.push({id,name,args});logEvent("TOOL_CALL",{id,name,args});emitEngine({type:"tool_use_stop",id,name,args});}
-          if(c.type==="usage"){const tt=(c as any).totalTokens||0;turnTokens+=tt;turnPromptTokens+=(c as any).promptTokens??0;turnCompletionTokens+=(c as any).completionTokens??0;const ctxWin=effectiveCoordCtxWin();ctxUsage=Math.min(1,tt/ctxWin);emitEngine({type:"usage",totalTokens:tt,promptTokens:(c as any).promptTokens??0,completionTokens:(c as any).completionTokens??0,ctxUsage,ctxWin});}
+          if(c.type==="usage"){
+            const tt=(c as any).totalTokens||0;
+            const hit=(c as any).cacheHitTokens??0;
+            const miss=(c as any).cacheMissTokens??0;
+            turnTokens+=tt;turnPromptTokens+=(c as any).promptTokens??0;turnCompletionTokens+=(c as any).completionTokens??0;
+            turnCacheHitTokens+=hit;turnCacheMissTokens+=miss;
+            const ctxWin=effectiveCoordCtxWin();ctxUsage=Math.min(1,tt/ctxWin);
+            emitEngine({type:"usage",totalTokens:tt,promptTokens:(c as any).promptTokens??0,completionTokens:(c as any).completionTokens??0,...(hit>0?{cacheHitTokens:hit}:{}),...(miss>0?{cacheMissTokens:miss}:{}),ctxUsage,ctxWin});
+          }
         }
       }catch(e2:any){if(e2.name==="AbortError"){ln(`  ${A.y}Interrupted${A.R}`);break;}throw e2;}
       p("\n");abortCurrent=null;
       finalText+=turnText;
       if (turnTokens > 0) ln(`  ${A.dim}⧗ turn: ${turnTokens} tokens${A.R}`);
+      if (turnCacheHitTokens > 0) {
+        const denom = turnCacheHitTokens + turnCacheMissTokens;
+        const pct = denom > 0 ? Math.round((turnCacheHitTokens / denom) * 100) : 0;
+        ln(`  ${A.dim}⧗ prefix cache: ${turnCacheHitTokens}/${denom} (${pct}%)${A.R}`);
+      }
       // Record the turn's token usage in the transcript (LLM_RESPONSE_COMPLETE) and
       // on the live assistant message, so renames / restarts can't erase the
       // desktop's per-message token footer.
-      const turnUsage = turnTokens > 0 ? { promptTokens: turnPromptTokens, completionTokens: turnCompletionTokens, totalTokens: turnTokens } : undefined;
+      const turnUsage = turnTokens > 0 ? {
+        promptTokens: turnPromptTokens,
+        completionTokens: turnCompletionTokens,
+        totalTokens: turnTokens,
+        ...(turnCacheHitTokens > 0 ? { cacheHitTokens: turnCacheHitTokens } : {}),
+        ...(turnCacheMissTokens > 0 ? { cacheMissTokens: turnCacheMissTokens } : {}),
+      } : undefined;
       logEvent("LLM_RESPONSE_COMPLETE", { fullText: turnText, finishReason: toolCalls.length > 0 ? "tool_calls" : "stop", ...(turnUsage ? { usage: turnUsage } : {}) });
       // Persist the running per-session total in meta.json so the desktop budget
       // dashboard's cumulative/last columns survive app restarts.
@@ -1396,6 +1415,8 @@ ${toolIndex}`;
               promptTokens: persistentUsage.cumulative.promptTokens + turnUsage.promptTokens,
               completionTokens: persistentUsage.cumulative.completionTokens + turnUsage.completionTokens,
               totalTokens: persistentUsage.cumulative.totalTokens + turnUsage.totalTokens,
+              cacheHitTokens: (persistentUsage.cumulative.cacheHitTokens ?? 0) + (turnUsage.cacheHitTokens ?? 0),
+              cacheMissTokens: (persistentUsage.cumulative.cacheMissTokens ?? 0) + (turnUsage.cacheMissTokens ?? 0),
             }
           : turnUsage;
         persistentUsage.last = turnUsage;
