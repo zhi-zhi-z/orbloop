@@ -62,7 +62,7 @@ import { BashSandbox } from "./virtualization/bash-sandbox.js";
 import { VirtualFileSystem } from "./virtualization/filesystem.js";
 import { CompactionCache } from "./context/compaction-cache.js";
 import { compressContextPipeline, type CompressionEvent } from "./context/compressor.js";
-import { trimHistory } from "./session/history-budget.js";
+import { trimHistoryByTokens } from "./session/history-budget.js";
 import { classifyError } from "./llm/retry.js";
 import { estimateTokenCount, shouldCompress } from "./llm/token-counter.js";
 import { slicePairSafe } from "./llm/sanitize.js";
@@ -1667,9 +1667,11 @@ ${toolIndex}`;
   const persistedTurn = inputIdx >= 0 ? messages.slice(inputIdx) : messages.slice(turnStartIdx);
   conversationHistory.push(...persistedTurn);
   sanitizeConversationHistory(); // Prevent orphaned tool messages
-  // Keep a large, pinned window instead of the old hard 40-row FIFO: summary /
-  // goal rows are never dropped, and the tail stays contiguous.
-  const { rows } = trimHistory(conversationHistory, 120);
+  // Keep a token-bounded, pinned window instead of a hard row FIFO: summary /
+  // goal rows are never dropped, and the tail stays contiguous. 50% of the
+  // window leaves room for the system prompt, tool schemas, and the reply.
+  const historyBudgetTokens = Math.max(8_000, Math.min(120_000, Math.floor(effectiveCoordCtxWin() * 0.5)));
+  const { rows } = trimHistoryByTokens(conversationHistory, historyBudgetTokens, (m: any) => estimateTokenCount([m] as any));
   conversationHistory.splice(0, conversationHistory.length, ...rows);
   sanitizeConversationHistory();
 
