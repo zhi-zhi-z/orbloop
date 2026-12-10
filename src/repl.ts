@@ -1201,11 +1201,14 @@ ${toolIndex}`;
   if(lastHist?.role==="assistant" && lastHist.toolCalls?.length>0){
     conversationHistory[conversationHistory.length-1] = {role:"assistant",content:lastHist.content||" "};
   }
-  const turnStartIdx = conversationHistory.length; // P2: slice "this turn" out of `messages` for auto-learn
+  // The input message is created once and kept by reference: compression may
+  // shift history indices, so the end-of-turn persist must find THIS object.
+  const inputMsg: any = { role: isAutonomous ? "system" : "user", content: input };
   // Autonomous turns are injected as SYSTEM messages (not user) so they never
   // render as a user bubble and stay out of the "Recent Conversation" context
   // note — the desktop marks them with its own "⏰ 自主" notice via done.source.
-  const messages: any[] = [...conversationHistory, { role: isAutonomous ? "system" : "user", content: input }];
+  const messages: any[] = [...conversationHistory, inputMsg];
+  const turnStartIdx = messages.length - 1; // this turn's first message (auto-learn)
   logEvent("USER_INPUT", { text: input, raw: input });
   let finalText="",stepNum=0;
   let consecutiveEmptyTurns = 0; // Loop escape detection
@@ -1614,10 +1617,12 @@ ${toolIndex}`;
 	      break;
 	    }
 	  }
-	  // Persist this turn's conversation into ephemeral history
-  // Persist this turn's conversation into ephemeral history
-  conversationHistory.push(...messages);
-  while(conversationHistory.length > 40) conversationHistory.shift();
+  // Persist ONLY this turn's new messages. `messages` starts with the whole
+  // history, so pushing it wholesale duplicated the conversation every turn.
+  // Find the input by reference because compression may shift indices.
+  const inputIdx = messages.lastIndexOf(inputMsg);
+  const persistedTurn = inputIdx >= 0 ? messages.slice(inputIdx) : messages.slice(turnStartIdx);
+  conversationHistory.push(...persistedTurn);
   sanitizeConversationHistory(); // Prevent orphaned tool messages
 
   // P2: auto-learn a recipe from this turn's execution (dedup + auto-update).
@@ -1626,7 +1631,7 @@ ${toolIndex}`;
   // add recipes to the user's workflow registry.
   if (cleanExit && autoLearnEnabled && workflowRegistry && !isAutonomous) {
     try {
-      const turnMessages = messages.slice(turnStartIdx);
+      const turnMessages = persistedTurn;
       const plan = planAutoLearn(input, turnMessages, workflowRegistry.listAll());
       if (plan.action === "save" || plan.action === "update") {
         executeAutoLearn(input, turnMessages, plan.name);
@@ -3093,7 +3098,9 @@ function runRepl(): void {
       } catch {}
     }
     userInputs.push(input);
-    conversationHistory.push({role:"user",content:input});
+    // queryLoop owns conversationHistory now: it appends this input exactly
+    // once at the end of the turn. Pre-pushing here made the CLI send the
+    // current message twice and store it twice.
 
     status("reasoning");
     blackboard?.sync({ state: "reasoning", currentTask: input.slice(0, 120) });
