@@ -14,6 +14,7 @@ import type {
   ToolUseDeltaChunk,
   ToolUseStopChunk,
   UsageChunk,
+  ThinkingMode,
 } from "./types.js";
 import { estimateTokenCount as heuristicCount } from "./token-counter.js";
 import { sanitizeDeep } from "./sanitize.js";
@@ -76,9 +77,8 @@ export class OpenAiProvider implements LlmProvider {
       stream_options: { include_usage: true },
     };
 
-    if (tools && tools.length > 0) {
-      requestBody["thinking"] = { type: "disabled" };
-    }
+    const thinking = thinkingField(params.thinking, !!tools && tools.length > 0);
+    if (thinking) requestBody["thinking"] = thinking;
 
     // Boundary guard: no string in the outbound body may carry a lone UTF-16
     // surrogate — DeepSeek/Anthropic parse the body with serde_json, which
@@ -182,6 +182,21 @@ export class OpenAiProvider implements LlmProvider {
 }
 
 // ---- Helpers ------------------------------------------------------------
+
+/**
+ * Map the explicit thinking mode (plus the legacy tools rule) to the provider's
+ * `thinking` field. "auto" is the old behavior: DeepSeek disables thinking when
+ * tools are present, and leaves it on for tool-less chat. An explicit
+ * "disabled"/"enabled" always wins, even without tools.
+ */
+export function thinkingField(
+  mode: ThinkingMode | undefined,
+  hasTools: boolean,
+): Record<string, unknown> | undefined {
+  if (mode === "enabled") return { type: "enabled" };
+  if (mode === "disabled") return { type: "disabled" };
+  return hasTools ? { type: "disabled" } : undefined;
+}
 
 /**
  * Normalize a provider usage object into our UsageChunk. DeepSeek reports

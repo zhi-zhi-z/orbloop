@@ -4,6 +4,7 @@
 
 import type { OuroborosConfig, ProviderConfig } from "../types/config.js";
 import type { LlmProvider } from "./provider.js";
+import type { ThinkingMode } from "./types.js";
 import { OpenAiProvider } from "./openai-provider.js"; // We'll create this next
 
 /**
@@ -75,7 +76,7 @@ export function resolveModel(
   config: OuroborosConfig,
   agentId: string,
   agentType: string,
-): { provider: LlmProvider; model: string; temperature: number; maxTokens: number; contextWindow?: number } {
+): { provider: LlmProvider; model: string; temperature: number; maxTokens: number; contextWindow?: number; thinking: ThinkingMode } {
   const providers = createProviders(config);
 
   // Check overrides: first by agentId, then by type
@@ -93,6 +94,7 @@ export function resolveModel(
         maxTokens: override.maxTokens ?? 8192,
         // Real context window: per-override wins, else the top-level model setting.
         contextWindow: override.contextWindow ?? config.model.contextWindow,
+        thinking: override.thinking ?? config.model.thinking ?? "auto",
       };
     }
   }
@@ -109,5 +111,6 @@ export function resolveModel(
     temperature: config.model.temperature,
     maxTokens: config.model.maxTokens,
     contextWindow: config.model.contextWindow,
+    thinking: config.model.thinking ?? "auto",
   };
 }
