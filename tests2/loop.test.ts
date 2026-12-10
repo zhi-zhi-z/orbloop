@@ -319,10 +319,12 @@ test("queryLoop: 历史里有带图内容块数组时仍能回复（contextNote 
     ],
   });
   let systemPromptSeen = "";
+  let messagesSeen = "";
   seam.setDeps({
     provider: {
       call: (params: any) => {
         systemPromptSeen = String(params.systemPrompt ?? "");
+        messagesSeen = JSON.stringify(params.messages ?? []);
         return (async function* () {
           yield { type: "text_delta", delta: "ok after image history" };
         })();
@@ -335,8 +337,8 @@ test("queryLoop: 历史里有带图内容块数组时仍能回复（contextNote 
 
   const out = await seam.queryLoop("继续");
   assert.ok(out.includes("ok after image history"), `got: ${out}`);
-  // 走的是**正常组装**（不是兜底提示词），且图片在「最近对话」里以 [图片] 出现。
-  assert.ok(systemPromptSeen.includes("[图片]"), "context note must render image content as text");
+  // 走的是**正常组装**（不是兜底提示词），且图片在动态上下文里以 [图片] 出现。
+  assert.ok(messagesSeen.includes("[图片]"), "dynamic context must render image content as text");
   assert.ok(!systemPromptSeen.includes("本次系统上下文组装失败"), "must not fall back for this case");
   // 图片块必须还在（不能被文本化覆盖，否则模型的视觉上下文就丢了）
   assert.ok(
