@@ -62,6 +62,7 @@ import { BashSandbox } from "./virtualization/bash-sandbox.js";
 import { VirtualFileSystem } from "./virtualization/filesystem.js";
 import { CompactionCache } from "./context/compaction-cache.js";
 import { compressContextPipeline, type CompressionEvent } from "./context/compressor.js";
+import { trimHistoryByTokens } from "./session/history-budget.js";
 import { classifyError } from "./llm/retry.js";
 import { estimateTokenCount, shouldCompress } from "./llm/token-counter.js";
 import { slicePairSafe } from "./llm/sanitize.js";
@@ -121,7 +122,7 @@ export type EngineEvent =
   /** A file this session just wrote/edited/read — the desktop upserts it into the
    *  conversation's file index (chat chips + "files in this conversation"). */
   | { type: "file_written"; sessionId: string; path: string; name: string; size: number; mtimeMs: number; op: "write" | "edit" | "read"; kind: "image" | "text" | "binary"; toolCallId?: string }
-  | { type: "usage"; totalTokens: number; promptTokens?: number; completionTokens?: number; ctxUsage?: number; ctxWin?: number }
+  | { type: "usage"; totalTokens: number; promptTokens?: number; completionTokens?: number; cacheHitTokens?: number; cacheMissTokens?: number; ctxUsage?: number; ctxWin?: number }
   /** Post-compression context-window occupancy (0..1) + window size — lets the
    *  desktop token ring drop immediately when a pre-call compression fires. */
   | { type: "context"; ctxUsage: number; ctxWin: number }
@@ -452,8 +453,8 @@ function stampRoleMeta(): void {
  *  most recent one. Loaded at boot, appended per step, written via the same
  *  read-modify-write as stampOwnerMeta (never breaks a turn). */
 let persistentUsage: {
-  cumulative: { promptTokens: number; completionTokens: number; totalTokens: number } | null;
-  last: { promptTokens: number; completionTokens: number; totalTokens: number } | null;
+  cumulative: { promptTokens: number; completionTokens: number; totalTokens: number; cacheHitTokens?: number; cacheMissTokens?: number } | null;
+  last: { promptTokens: number; completionTokens: number; totalTokens: number; cacheHitTokens?: number; cacheMissTokens?: number } | null;
 } = { cumulative: null, last: null };
 
 function loadPersistentUsage(): void {
@@ -693,6 +694,8 @@ const WORKER_EXCLUDED_TOOLS = new Set([
   // must not be able to message other instances at all (cross-group or otherwise),
   // and must never block on a question aimed at the user.
   "ouroboros:ask", "ouroboros:send_message", "ouroboros:ask_user",
+  // finish_task is a coordinator control tool, not a worker capability.
+  "ouroboros:finish_task",
 ]);
 function workerToolDefs(): any[] {
   return (toolRegistry?.listAll() ?? [])
@@ -805,6 +808,12 @@ function printOutBox(fqn: string, r: any): void {
 // ---- Todo System ----
 type TodoItem={id:number; content:string; status:"pending"|"in_progress"|"completed"|"cancelled"};
 let todoList:TodoItem[]=[];
+/** The current task's goal — pinned into the prompt and never compressed away. */
+let activeGoal = "";
+/** Session that owns `activeGoal`; a session switch must not inherit a goal. */
+let activeGoalSession = "";
+/** The history row carrying `activeGoal` (kept by trimHistory's `pin`). */
+let goalRow: any = null;
 function renderTodos():string{
   if(todoList.length===0)return"";
   const done=todoList.filter(t=>t.status==="completed").length;
@@ -1051,6 +1060,30 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         roleLines.join("\n") + `\n`;
     }
   } catch { roleSection = ""; }
+  // The input message is created once and kept by reference: compression may
+  // shift history indices, so the end-of-turn persist must find THIS object.
+  const inputMsg: any = { role: isAutonomous ? "system" : "user", content: input };
+  // Goal anchor (before the prompt is built, so the first turn already has it):
+  // a new non-continuation request replaces the goal; a continuation keeps it.
+  // Autonomous directives never overwrite a user goal.
+  if (activeGoalSession !== sessionId) { activeGoal = ""; activeGoalSession = sessionId; goalRow = null; }
+  const isContinuation = /^(好的[，,]?\s*)?(继续|接着|往下|continue|go on|keep going|keep working)\b/i.test(input.trim());
+  const hasUnfinishedPlan = todoList.some(t => t.status !== "completed" && t.status !== "cancelled");
+  if (!isAutonomous && !isContinuation && !hasUnfinishedPlan) {
+    if (goalRow) goalRow.pin = false;
+    activeGoal = input.trim().slice(0, 500);
+    goalRow = inputMsg;
+    inputMsg.pin = true;
+  } else if (!activeGoal) {
+    activeGoal = input.trim().slice(0, 500);
+    goalRow = inputMsg;
+    inputMsg.pin = true;
+  }
+  // Current goal anchor: re-injected every turn so compression can never make
+  // the model forget what it was asked to do.
+  const goalSection = activeGoal
+    ? `\n==================== CURRENT GOAL (当前任务目标) ====================\n${activeGoal}\n`
+    : "";
   // Interactive (desktop) turns: tell the model ask_user sits at the same level as
   // read/edit and that ending the turn with a plain-text question is the WRONG way
   // to ask — it just ends the turn, the user is never prompted and no answer comes.
@@ -1066,6 +1099,7 @@ If you can proceed without the user, don't ask — just do the work.
 ==================== WHAT YOU ARE ====================
 You run in the user's terminal with full filesystem access. The user can interact with you via CLI or WeChat Work. Be proactive, practical, and results-oriented.
 ${roleSection}
+${goalSection}
 ${isAutonomous ? `==================== AUTONOMOUS MODE (自主运行) ====================
 You are running AUTONOMOUSLY — there is no user message waiting for a reply.
 ONLY use these tools: ${AUTONOMOUS_TOOL_NAMES}.
@@ -1096,7 +1130,8 @@ Report urgent findings per your role; if nothing actionable, state the situation
 For complex tasks (3+ steps):
 1. Call ouroboros_plan_tasks to create a numbered plan
 2. Execute one step at a time, calling ouroboros_update_todo to track progress
-3. When done, call ouroboros_notify and give the user a concise summary
+3. When every step is done (or you are blocked), call ouroboros_finish_task(summary="one line", status="done"|"blocked"), then give the user a concise summary.
+   Never stop with a plain-text answer while tasks are still pending.
 
 For simple tasks: just do it directly, no planning needed.
 ==================== NETWORK IN CHINA (walls + mirrors) ====================
@@ -1201,15 +1236,18 @@ ${toolIndex}`;
   if(lastHist?.role==="assistant" && lastHist.toolCalls?.length>0){
     conversationHistory[conversationHistory.length-1] = {role:"assistant",content:lastHist.content||" "};
   }
-  const turnStartIdx = conversationHistory.length; // P2: slice "this turn" out of `messages` for auto-learn
   // Autonomous turns are injected as SYSTEM messages (not user) so they never
   // render as a user bubble and stay out of the "Recent Conversation" context
   // note — the desktop marks them with its own "⏰ 自主" notice via done.source.
-  const messages: any[] = [...conversationHistory, { role: isAutonomous ? "system" : "user", content: input }];
+  const messages: any[] = [...conversationHistory, inputMsg];
+  const turnStartIdx = messages.length - 1; // this turn's first message (auto-learn)
   logEvent("USER_INPUT", { text: input, raw: input });
   let finalText="",stepNum=0;
   let consecutiveEmptyTurns = 0; // Loop escape detection
   let cleanExit = false; // P2: only learn from clean task completions
+  let continuationNudges = 0; // bounded "you still have pending work" pushes
+  let finishRequested = false; // model explicitly called ouroboros:finish_task
+  let finishSummary = "";
 
   const ap=renderAgentPanel();if(ap)ln(ap);
   const hasActive=todoList.some(t=>t.status!=="completed");
@@ -1279,7 +1317,7 @@ ${toolIndex}`;
     // === REASON phase ===
 
     let spin: any = null;
-    let turnText="",toolCalls:any[]=[],turnTokens=0,turnPromptTokens=0,turnCompletionTokens=0;
+    let turnText="",toolCalls:any[]=[],turnTokens=0,turnPromptTokens=0,turnCompletionTokens=0,turnCacheHitTokens=0,turnCacheMissTokens=0;
     try{
       const tools=mkTools();
       // Sanitize messages before LLM call to prevent 400 format errors
@@ -1339,16 +1377,35 @@ ${toolIndex}`;
           if(c.type==="text_delta"){const d=(c as any).delta??"";turnText+=d;p(d);tokenRate++;emitEngine({type:"text_delta",delta:d});}
           if(c.type==="tool_use_start"){const id=String((c as any).id??"");const name=desanitizeToolName(String((c as any).name??""));p(`\n  ${A.y}${A.B}▸${A.R} ${A.w}${name}${A.R} ${A.y}⟳${A.R}`);emitEngine({type:"tool_use_start",id,name});}
           if(c.type==="tool_use_stop"&&(c as any).parsedArgs){const id=String((c as any).id??"");const name=desanitizeToolName(String((c as any).name??""));const args=(c as any).parsedArgs;toolCalls.push({id,name,args});logEvent("TOOL_CALL",{id,name,args});emitEngine({type:"tool_use_stop",id,name,args});}
-          if(c.type==="usage"){const tt=(c as any).totalTokens||0;turnTokens+=tt;turnPromptTokens+=(c as any).promptTokens??0;turnCompletionTokens+=(c as any).completionTokens??0;const ctxWin=effectiveCoordCtxWin();ctxUsage=Math.min(1,tt/ctxWin);emitEngine({type:"usage",totalTokens:tt,promptTokens:(c as any).promptTokens??0,completionTokens:(c as any).completionTokens??0,ctxUsage,ctxWin});}
+          if(c.type==="usage"){
+            const tt=(c as any).totalTokens||0;
+            const hit=(c as any).cacheHitTokens??0;
+            const miss=(c as any).cacheMissTokens??0;
+            turnTokens+=tt;turnPromptTokens+=(c as any).promptTokens??0;turnCompletionTokens+=(c as any).completionTokens??0;
+            turnCacheHitTokens+=hit;turnCacheMissTokens+=miss;
+            const ctxWin=effectiveCoordCtxWin();ctxUsage=Math.min(1,tt/ctxWin);
+            emitEngine({type:"usage",totalTokens:tt,promptTokens:(c as any).promptTokens??0,completionTokens:(c as any).completionTokens??0,...(hit>0?{cacheHitTokens:hit}:{}),...(miss>0?{cacheMissTokens:miss}:{}),ctxUsage,ctxWin});
+          }
         }
       }catch(e2:any){if(e2.name==="AbortError"){ln(`  ${A.y}Interrupted${A.R}`);break;}throw e2;}
       p("\n");abortCurrent=null;
       finalText+=turnText;
       if (turnTokens > 0) ln(`  ${A.dim}⧗ turn: ${turnTokens} tokens${A.R}`);
+      if (turnCacheHitTokens > 0) {
+        const denom = turnCacheHitTokens + turnCacheMissTokens;
+        const pct = denom > 0 ? Math.round((turnCacheHitTokens / denom) * 100) : 0;
+        ln(`  ${A.dim}⧗ prefix cache: ${turnCacheHitTokens}/${denom} (${pct}%)${A.R}`);
+      }
       // Record the turn's token usage in the transcript (LLM_RESPONSE_COMPLETE) and
       // on the live assistant message, so renames / restarts can't erase the
       // desktop's per-message token footer.
-      const turnUsage = turnTokens > 0 ? { promptTokens: turnPromptTokens, completionTokens: turnCompletionTokens, totalTokens: turnTokens } : undefined;
+      const turnUsage = turnTokens > 0 ? {
+        promptTokens: turnPromptTokens,
+        completionTokens: turnCompletionTokens,
+        totalTokens: turnTokens,
+        ...(turnCacheHitTokens > 0 ? { cacheHitTokens: turnCacheHitTokens } : {}),
+        ...(turnCacheMissTokens > 0 ? { cacheMissTokens: turnCacheMissTokens } : {}),
+      } : undefined;
       logEvent("LLM_RESPONSE_COMPLETE", { fullText: turnText, finishReason: toolCalls.length > 0 ? "tool_calls" : "stop", ...(turnUsage ? { usage: turnUsage } : {}) });
       // Persist the running per-session total in meta.json so the desktop budget
       // dashboard's cumulative/last columns survive app restarts.
@@ -1358,6 +1415,8 @@ ${toolIndex}`;
               promptTokens: persistentUsage.cumulative.promptTokens + turnUsage.promptTokens,
               completionTokens: persistentUsage.cumulative.completionTokens + turnUsage.completionTokens,
               totalTokens: persistentUsage.cumulative.totalTokens + turnUsage.totalTokens,
+              cacheHitTokens: (persistentUsage.cumulative.cacheHitTokens ?? 0) + (turnUsage.cacheHitTokens ?? 0),
+              cacheMissTokens: (persistentUsage.cumulative.cacheMissTokens ?? 0) + (turnUsage.cacheMissTokens ?? 0),
             }
           : turnUsage;
         persistentUsage.last = turnUsage;
@@ -1367,10 +1426,23 @@ ${toolIndex}`;
       const tcForMsg=toolCalls.map((tc:any)=>({id:tc.id,type:"function"as const,function:{name:tc.name.replace(/:/g,"_"),arguments:JSON.stringify(tc.args)}}));
       messages.push(tcForMsg.length>0?{role:"assistant",content:turnText||"",toolCalls:tcForMsg,...(turnUsage?{usage:turnUsage}:{})}:{role:"assistant",content:turnText||" ",...(turnUsage?{usage:turnUsage}:{})});
 
-      // Exit Gate: no tools AND turnText is non-empty → task complete
+      // Exit Gate: no tools AND turnText is non-empty → candidate for completion.
+      // A plan with pending items is NOT complete: nudge the model back to work
+      // instead of returning a half-finished answer to the user.
       if(toolCalls.length===0){
+        const pending = todoList.filter(t => t.status !== "completed" && t.status !== "cancelled");
+        if (pending.length > 0 && continuationNudges < 3) {
+          const list = pending.map(t => `${t.id}. ${t.content}`).join("; ");
+          ln(`  ${A.y}⟳ ${pending.length} task(s) still pending — continuing...${A.R}`);
+          messages.push({ role: "user", content: `[CONTINUE] The task is not complete. Pending: ${list}. Continue with the next step; do not give the final answer until every task is completed.` });
+          continuationNudges++;
+          continue;
+        }
         if(turnText.trim().length > 0){
-          cleanExit = true; // P2: clean completion → candidate for auto-learn
+          cleanExit = pending.length === 0; // incomplete plans are not "clean"
+          if (pending.length > 0) {
+            errToChat(`模型多次停止，但仍有 ${pending.length} 个未完成任务：${pending.map(t => t.content).join("；")}`);
+          }
           break;
         } else {
           consecutiveEmptyTurns++;
@@ -1378,7 +1450,7 @@ ${toolIndex}`;
           continue;
         }
       }
-      consecutiveEmptyTurns = 0; recoveryAttempts = 0; // Reset on productive turn
+      consecutiveEmptyTurns = 0; recoveryAttempts = 0; continuationNudges = 0; // Reset on productive turn
 
       // === ACT phase ===
       recentToolFingerprints.push(toolCalls.map((tc:any)=>`${tc.name}:${JSON.stringify(tc.args)}`).join("|"));
@@ -1407,7 +1479,7 @@ ${toolIndex}`;
         // Autonomous turns: any tool outside the restricted set is HARD-denied at
         // the plan level (no permission prompt — an unattended agent must not nag).
         const autonomyBlocked = isAutonomous && !AUTONOMOUS_TOOL_FQNS.has(fqn);
-        return { tc, fqn, dangerous: base || (cross && !blocked), allowed: true, blocked, autonomyBlocked };
+        return { tc, fqn, finish: fqn === "ouroboros:finish_task", dangerous: base || (cross && !blocked), allowed: true, blocked, autonomyBlocked };
       });
 
       // askPermission is a single-stdin listener — the pre-pass MUST stay serial.
@@ -1442,6 +1514,16 @@ ${toolIndex}`;
           r = { success: false, output: "", error: "Denied: your group's policy forbids messaging agents outside the group" };
         } else if (!item.allowed) {
           r = { success: false, output: "", error: "Denied by user" };
+        } else if (item.finish) {
+          // Control tool: never reaches the shared executor (workers can't
+          // finish the coordinator's task).
+          finishRequested = true;
+          finishSummary = String((item.tc.args as any)?.summary ?? "").slice(0, 1000);
+          // An explicit finish ends the plan: stale pending rows must not
+          // trigger the continuation guard on the next turn.
+          todoList = [];
+          try { emitEngine({ type: "todo", todos: [] }); } catch { /* desktop event is best-effort */ }
+          r = { success: true, output: `Task finished: ${finishSummary}` };
         } else {
           const taskAborts = new Set<() => void>();
           // A bash call may write files whose paths never appear on its command
@@ -1539,6 +1621,14 @@ ${toolIndex}`;
       clearInterval(spin); p("\n\x1b[K");
       toolAbortGlobal = null; // batch done — REASON-phase Ctrl+C hits abortCurrent (P2) again
 
+      // Explicit completion: the model called ouroboros:finish_task. End the
+      // turn now instead of spending another LLM call guessing from text.
+      if (finishRequested) {
+        cleanExit = true;
+        if (finishSummary) finalText = finalText || finishSummary;
+        break;
+      }
+
 	    } catch(e:any){abortCurrent=null; toolAbortGlobal=null; try { clearInterval(spin); } catch {}
 	      const cls = classifyError(e);
 	      const errMsg = cls.message || e?.message || String(e);
@@ -1614,11 +1704,20 @@ ${toolIndex}`;
 	      break;
 	    }
 	  }
-	  // Persist this turn's conversation into ephemeral history
-  // Persist this turn's conversation into ephemeral history
-  conversationHistory.push(...messages);
-  while(conversationHistory.length > 40) conversationHistory.shift();
+  // Persist ONLY this turn's new messages. `messages` starts with the whole
+  // history, so pushing it wholesale duplicated the conversation every turn.
+  // Find the input by reference because compression may shift indices.
+  const inputIdx = messages.lastIndexOf(inputMsg);
+  const persistedTurn = inputIdx >= 0 ? messages.slice(inputIdx) : messages.slice(turnStartIdx);
+  conversationHistory.push(...persistedTurn);
   sanitizeConversationHistory(); // Prevent orphaned tool messages
+  // Keep a token-bounded, pinned window instead of a hard row FIFO: summary /
+  // goal rows are never dropped, and the tail stays contiguous. 50% of the
+  // window leaves room for the system prompt, tool schemas, and the reply.
+  const historyBudgetTokens = Math.max(8_000, Math.min(120_000, Math.floor(effectiveCoordCtxWin() * 0.5)));
+  const { rows } = trimHistoryByTokens(conversationHistory, historyBudgetTokens, (m: any) => estimateTokenCount([m] as any));
+  conversationHistory.splice(0, conversationHistory.length, ...rows);
+  sanitizeConversationHistory();
 
   // P2: auto-learn a recipe from this turn's execution (dedup + auto-update).
   // Runs only on clean completions; learning must never break the main loop.
@@ -1626,7 +1725,7 @@ ${toolIndex}`;
   // add recipes to the user's workflow registry.
   if (cleanExit && autoLearnEnabled && workflowRegistry && !isAutonomous) {
     try {
-      const turnMessages = messages.slice(turnStartIdx);
+      const turnMessages = persistedTurn;
       const plan = planAutoLearn(input, turnMessages, workflowRegistry.listAll());
       if (plan.action === "save" || plan.action === "update") {
         executeAutoLearn(input, turnMessages, plan.name);
@@ -2155,6 +2254,9 @@ export function engineClearHistory(sid: string): { ok: boolean; live?: boolean; 
     ctxUsage = 0;
     tokenRate = 0;
     globalLoopAborted = false;
+    activeGoal = "";
+    activeGoalSession = "";
+    goalRow = null;
   }
   archiveSessionData(target);
   if (own) {
@@ -2555,7 +2657,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   // Exit hook: mark this instance exited so peers stop treating it as live.
   process.on("exit", () => { try { blackboard?.markExited(); } catch {} try { responder?.stop(); } catch {} });
   transcript=new TranscriptWriter(sess.paths.transcriptPath);bus=new EventBus(sessionId);
-  memoryStorage=new MemoryStorage(process.cwd());memoryExtractor=new MemoryExtractor(memoryStorage,sessionId);
+  memoryStorage=new MemoryStorage(process.cwd(), sessionId);memoryExtractor=new MemoryExtractor(memoryStorage,sessionId);
   // Periodically consolidate similar working memories into long-term
   setInterval(() => { try { memoryStorage.consolidate(); } catch {} }, 600_000);
   // Heartbeat: keep the blackboard record fresh so other instances see us alive
@@ -2577,7 +2679,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   patchT("ouroboros:plan_tasks",async(a:any)=>{const items=JSON.parse(a.tasks as string);todoList=items.map((t:any,i:number)=>({id:i+1,content:t.content||t,status:"pending"as const}));items.forEach((t:any,i:number)=>taskRegistry.createTask({taskId:String(i+1),description:t.content||t,expectedDeliverable:"summary" as any})); try{emitEngine({type:"todo",todos:todoList.map(t=>({id:t.id,content:t.content,status:t.status}))});}catch{} return{success:true,output:`Plan: ${todoList.length} tasks.\n`+todoList.map(t=>`  ${t.id}. [ ] ${t.content}`).join("\n")};});
   patchT("ouroboros:update_todo",async(a:any)=>{const id=a.id as number,st=a.status as string,t=todoList.find(x=>x.id===id);if(!t)return{success:false,output:"",error:`Task #${id} not found`};t.status=st as any;taskRegistry.updateStatus(String(id),st as any); try{emitEngine({type:"todo",todos:todoList.map(tt=>({id:tt.id,content:tt.content,status:tt.status}))});}catch{} return{success:true,output:`${st==="completed"?"✓":"◉"} Task #${id}: ${t.content} → ${st}`};});
   patchT("ouroboros:save_memory",async(a:any)=>{const s:any=(a.scope as string)||((a.category as string)==="user_preference"?"global":`project:${sessionId}`);const m=memoryStorage.write({fact:a.fact as string,category:(a.category as any)||"general",scope:s,source:{agentId:"coordinator",sessionId},confidence:"auto_high"} as any);memoryStorage.flushToDisk();return{success:true,output:`Saved: [${m.category}] ${m.fact}`};});
-  patchT("ouroboros:correct_memory",async(a:any)=>{const n=memoryStorage.forget(a.old_pattern as string);memoryStorage.write({fact:a.corrected_fact as string,category:"correction",scope:"project",source:{agentId:"coordinator",sessionId},confidence:"auto_high"} as any);memoryStorage.flushToDisk();return{success:true,output:`Corrected: removed ${n} old memories, saved new fact.`};});
+  patchT("ouroboros:correct_memory",async(a:any)=>{const n=memoryStorage.forget(a.old_pattern as string);memoryStorage.write({fact:a.corrected_fact as string,category:"correction",scope:`project:${sessionId}`,source:{agentId:"coordinator",sessionId},confidence:"auto_high"} as any);memoryStorage.flushToDisk();return{success:true,output:`Corrected: removed ${n} old memories, saved new fact.`};});
   // Workspace write gate (P1-D): system paths hard-blocked; out-of-workspace → permission prompt.
   const writeGate = async (p: string): Promise<string | null> => {
     const sys = isSystemWriteBlocked(p);
@@ -3093,7 +3195,9 @@ function runRepl(): void {
       } catch {}
     }
     userInputs.push(input);
-    conversationHistory.push({role:"user",content:input});
+    // queryLoop owns conversationHistory now: it appends this input exactly
+    // once at the end of the turn. Pre-pushing here made the CLI send the
+    // current message twice and store it twice.
 
     status("reasoning");
     blackboard?.sync({ state: "reasoning", currentTask: input.slice(0, 120) });
@@ -3203,7 +3307,7 @@ if (process.env.OUROBOROS_TEST === "1") {
       if (d.checkpointManager !== undefined) checkpointManager = d.checkpointManager;
       if (d.bus !== undefined) bus = d.bus;
     },
-    resetHistory() { conversationHistory.length = 0; userInputs.length = 0; ctxUsage = 0; tokenRate = 0; globalLoopAborted = false; coordCtxWin = 0; lastCompressionEvents = []; },
+    resetHistory() { conversationHistory.length = 0; userInputs.length = 0; ctxUsage = 0; tokenRate = 0; globalLoopAborted = false; coordCtxWin = 0; lastCompressionEvents = []; activeGoal = ""; activeGoalSession = ""; goalRow = null; },
     history() { return conversationHistory; },
     lastCompressionEvents() { return lastCompressionEvents; },
     setCtxWin(n: number) { coordCtxWin = n; },

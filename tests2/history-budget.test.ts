@@ -19,6 +19,7 @@ import {
   isPinnedRow,
   planHistoryKeep,
   trimHistory,
+  trimHistoryByTokens,
   type HistoryRow,
 } from "../src/session/history-budget.js";
 
@@ -104,4 +105,25 @@ test("⑦ 有一条**摘要行**存在但被预算挤掉时，`summaryPinned` �
   assert.equal(plan.summaryPinned, true, "没有摘要行时这条不适用（返回 true）");
   const withSummary = planHistoryKeep([summary(), ...rows], 1);
   assert.equal(withSummary.summaryPinned, true, "有摘要行时它必须被保住");
+});
+
+test("⑧ 按 token 预算裁剪：总量守住，摘要行仍被钉住", () => {
+  const rows: HistoryRow[] = [summary("锚点")];
+  for (let i = 0; i < 100; i++) rows.push(talk("user", `old-${i} ${"x".repeat(400)}`));
+  const cost = (row: HistoryRow): number => String(row.content ?? "").length / 3.5;
+  const budget = 2_000;
+  const { rows: out } = trimHistoryByTokens(rows, budget, cost);
+  const total = out.reduce((sum, row) => sum + cost(row), 0);
+  assert.ok(out.length < 100, `token 预算应丢行，实得 ${out.length}`);
+  assert.ok(total <= budget, `总量必须守住：${total} > ${budget}`);
+  assert.equal(out[0], rows[0], "摘要行（第一个）必须保留");
+});
+
+test("⑨ 尾部地板优先于 token 预算：当前回合不能被掐断", () => {
+  const rows: HistoryRow[] = [summary("锚点")];
+  for (let i = 0; i < 13; i++) rows.push(talk("user", "x".repeat(400)));
+  const cost = (row: HistoryRow): number => String(row.content ?? "").length / 3.5;
+  const { rows: out } = trimHistoryByTokens(rows, 1, cost);
+  assert.equal(out.length, 13, "摘要 + 12 条尾部地板（0 预算下也得保住）");
+  assert.equal(out[0], rows[0]);
 });

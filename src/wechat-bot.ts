@@ -31,7 +31,7 @@ const provs = createProviders(config); const ds = provs.get("deepseek")!;
 const provider = ds; const coordModel = resolveModel(config, "builtin:coordinator", "Coordinator");
 const caps = detectCapabilities(); const sess = initSession(config, caps, process.cwd());
 const sessionId = sess.meta.sessionId; const bus = new EventBus(sessionId);
-const memoryStorage = new MemoryStorage(process.cwd()); const memoryExtractor = new MemoryExtractor(memoryStorage, sessionId);
+const memoryStorage = new MemoryStorage(process.cwd(), sessionId); const memoryExtractor = new MemoryExtractor(memoryStorage, sessionId);
 const skillInstaller = new SkillInstaller();
 const toolRegistry = new ToolRegistry(); toolRegistry.registerAll(builtinTools);
 toolRegistry.registerAll(builtinTools.filter((t: any) => t.fqn.startsWith("ouroboros:")).map((t: any) => ({ ...t, fqn: t.fqn.replace("ouroboros:", "claude-code:"), source: "skill" })));

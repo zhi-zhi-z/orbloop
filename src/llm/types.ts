@@ -46,6 +46,10 @@ export interface UsageChunk {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  /** Provider-reported prefix-cache hit tokens (DeepSeek / OpenAI). */
+  cacheHitTokens?: number;
+  /** Provider-reported cache-miss tokens, when the provider exposes it. */
+  cacheMissTokens?: number;
 }
 
 export type LlmChunk =
