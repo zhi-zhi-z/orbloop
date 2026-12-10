@@ -21,18 +21,23 @@ export class MemoryStorage {
   readonly projectDir: string;
   private workingPath: string;
   private longtermPath: string;
+  /** Pre-migration shared working file; read-only fallback for old data. */
+  private legacyWorkingPath = "";
+  private legacyTombstonesPath = "";
   private workingCache: MemoryEntity[] = [];
   private longtermCache: MemoryEntity[] = [];
+  private legacyCache: MemoryEntity[] = [];
   private dirty = false;
   /** Entity ids removed via forget/decay — must stay deleted across the disk-merge. */
   private tombstoned = new Set<string>();
+  private legacyTombstoned = new Set<string>();
   private globalMemDir = "";
   /** Set when THIS instance holds unflushed user edits/deletes (updateMemory /
    *  removeMemory). Unlike access-count dirt these are NOT yet on disk, so a
    *  reload-if-changed must flush them before re-reading. */
   private hasLocalChanges = false;
-  /** Last seen mtimes of the two tier files — change = another process wrote. */
-  private diskMtimes: { working: number; longterm: number } = { working: -1, longterm: -1 };
+  /** Last seen mtimes of the tier files — change = another process wrote. */
+  private diskMtimes: { working: number; longterm: number; legacy: number } = { working: -1, longterm: -1, legacy: -1 };
   /** Owner session. When set, read paths hide facts owned by other sessions. */
   readonly sessionId: string;
 
@@ -43,21 +48,32 @@ export class MemoryStorage {
     const projectMemDir = dataPath("memory", "projects", projectHash);
     this.globalMemDir = dataPath("memory", "global");
 
-    mkdirSync(projectMemDir, { recursive: true });
+    // New writes go to a per-session file: two agents in the same cwd must not
+    // share a working file. The old shared file stays as a read-only fallback
+    // (filtered by owner) so pre-migration facts are not lost.
+    const safeSession = sessionId.replace(/[^A-Za-z0-9_-]/g, "_");
+    const workingDir = sessionId ? join(projectMemDir, "sessions", safeSession) : projectMemDir;
+    mkdirSync(workingDir, { recursive: true });
     mkdirSync(this.globalMemDir, { recursive: true });
 
-    this.workingPath = join(projectMemDir, "working.jsonl");
+    this.workingPath = join(workingDir, "working.jsonl");
+    this.legacyWorkingPath = sessionId ? join(projectMemDir, "working.jsonl") : "";
+    this.legacyTombstonesPath = sessionId ? join(projectMemDir, "legacy-tombstones.jsonl") : "";
     this.longtermPath = join(this.globalMemDir, "longterm.jsonl");
 
     this.loadAll();
     this.diskMtimes = this.snapshotMtimes();
   }
 
-  private snapshotMtimes(): { working: number; longterm: number } {
+  private snapshotMtimes(): { working: number; longterm: number; legacy: number } {
     const mt = (p: string): number => {
       try { return statSync(p).mtimeMs; } catch { return 0; }
     };
-    return { working: mt(this.workingPath), longterm: mt(this.longtermPath) };
+    return {
+      working: mt(this.workingPath),
+      longterm: mt(this.longtermPath),
+      legacy: this.legacyWorkingPath ? mt(this.legacyWorkingPath) : 0,
+    };
   }
 
   /**
@@ -75,6 +91,39 @@ export class MemoryStorage {
     return true;
   }
 
+  /** All entities this store may read: per-session + long-term + legacy shared. */
+  private allMemories(): MemoryEntity[] {
+    return [...this.longtermCache, ...this.workingCache, ...this.legacyCache].filter((m) => this.visible(m));
+  }
+
+  private loadIds(path: string): Set<string> {
+    const ids = new Set<string>();
+    if (!path || !existsSync(path)) return ids;
+    try {
+      for (const line of readFileSync(path, "utf-8").split("\n")) {
+        if (!line.trim()) continue;
+        try {
+          const parsed = JSON.parse(line);
+          const id = typeof parsed === "string" ? parsed : parsed?.id;
+          if (typeof id === "string" && id) ids.add(id);
+        } catch { /* skip corrupt line */ }
+      }
+    } catch { /* unreadable tombstone file */ }
+    return ids;
+  }
+
+  private writeIds(path: string, ids: Set<string>): void {
+    if (!path) return;
+    try {
+      const body = [...ids].map((id) => JSON.stringify({ id })).join("\n") + (ids.size ? "\n" : "");
+      writeFileSync(path, body, "utf-8");
+    } catch { /* tombstones are best-effort */ }
+  }
+
+  private markLegacyTombstone(id: string): void {
+    this.legacyTombstoned.add(id);
+  }
+
   /**
    * Cross-process freshness check — call at the top of every read path. Another
    * process (the system engine applying a user's memory edit, or a peer agent
@@ -87,7 +136,7 @@ export class MemoryStorage {
     try {
       if (this.dirty && this.hasLocalChanges) this.flushToDisk();
       const m = this.snapshotMtimes();
-      if (m.working !== this.diskMtimes.working || m.longterm !== this.diskMtimes.longterm) {
+      if (m.working !== this.diskMtimes.working || m.longterm !== this.diskMtimes.longterm || m.legacy !== this.diskMtimes.legacy) {
         this.loadAll();
         this.diskMtimes = m;
       }
@@ -187,8 +236,12 @@ export class MemoryStorage {
     for (const m of [...this.workingCache, ...this.longtermCache]) {
       if (isMine(m)) this.tombstoned.add(m.id);
     }
+    for (const m of this.legacyCache) {
+      if (isMine(m)) this.markLegacyTombstone(m.id);
+    }
     this.workingCache = this.workingCache.filter((m) => !isMine(m));
     this.longtermCache = this.longtermCache.filter((m) => !isMine(m));
+    this.legacyCache = this.legacyCache.filter((m) => !isMine(m));
 
     const fact = `会话摘要（${sessionId}）：${summary}` +
       (openTasks.length > 0 ? `\n未完成任务：${openTasks.join("；")}` : "");
@@ -201,14 +254,18 @@ export class MemoryStorage {
     });
 
     // 3) retention — keep only the newest DIGEST_ENTITY_MAX digest entities
-    const digests = [...this.workingCache, ...this.longtermCache]
+    const digests = [...this.workingCache, ...this.longtermCache, ...this.legacyCache]
       .filter((m) => m.category === "session_digest")
       .sort((a, b) => a.timestamp - b.timestamp);
     if (digests.length > MemoryStorage.DIGEST_ENTITY_MAX) {
       const drop = new Set(digests.slice(0, digests.length - MemoryStorage.DIGEST_ENTITY_MAX).map((m) => m.id));
-      for (const id of drop) this.tombstoned.add(id);
+      for (const id of drop) {
+        this.tombstoned.add(id);
+        this.markLegacyTombstone(id);
+      }
       this.workingCache = this.workingCache.filter((m) => !drop.has(m.id));
       this.longtermCache = this.longtermCache.filter((m) => !drop.has(m.id));
+      this.legacyCache = this.legacyCache.filter((m) => !drop.has(m.id));
     }
 
     this.hasLocalChanges = true;
@@ -241,8 +298,7 @@ export class MemoryStorage {
     const keywords = this.tokenize(searchText);
     if (keywords.length === 0) return [];
 
-    const allMemories = [...this.longtermCache, ...this.workingCache]
-      .filter((m) => this.visible(m))
+    const allMemories = this.allMemories()
       .filter((m) => !categories || categories.includes(m.category))
       .filter((m) => {
         if (m.ttl && Date.now() - m.timestamp > m.ttl) return false;
@@ -285,8 +341,7 @@ export class MemoryStorage {
   /** Most recent non-expired memories across both tiers, newest first. */
   recent(limit: number = 10): MemoryEntity[] {
     this.reloadIfChanged();
-    return [...this.longtermCache, ...this.workingCache]
-      .filter((m) => this.visible(m))
+    return this.allMemories()
       .filter((m) => !(m.ttl && Date.now() - m.timestamp > m.ttl))
       .sort((a, b) => b.timestamp - a.timestamp)
       .slice(0, limit);
@@ -305,6 +360,10 @@ export class MemoryStorage {
       if (regex.test(m.fact) && this.visible(m)) { removed++; this.tombstoned.add(m.id); return false; }
       return true;
     });
+    this.legacyCache = this.legacyCache.filter((m) => {
+      if (regex.test(m.fact) && this.visible(m)) { removed++; this.markLegacyTombstone(m.id); return false; }
+      return true;
+    });
 
     if (removed > 0) {
       this.flushToDisk();
@@ -316,7 +375,18 @@ export class MemoryStorage {
    *  tier it currently lives in — edits never migrate tiers (only write() re-tiers). */
   updateMemory(id: string, patch: { fact?: string; category?: MemoryCategory }): { ok: boolean; error?: string } {
     const found = this.workingCache.find((m) => m.id === id && this.visible(m)) ?? this.longtermCache.find((m) => m.id === id && this.visible(m));
-    if (!found) return { ok: false, error: "memory not found" };
+    if (!found) {
+      // Legacy fact: adopt it into this session's file so the edit persists.
+      const legacy = this.legacyCache.find((m) => m.id === id && this.visible(m));
+      if (!legacy) return { ok: false, error: "memory not found" };
+      this.legacyCache = this.legacyCache.filter((m) => m.id !== id);
+      this.markLegacyTombstone(id);
+      const adopted: MemoryEntity = { ...legacy, ...patch, timestamp: Date.now(), lastAccessed: Date.now() };
+      this.workingCache.push(adopted);
+      this.hasLocalChanges = true;
+      this.dirty = true;
+      return { ok: true };
+    }
     if (patch.fact !== undefined) found.fact = patch.fact;
     if (patch.category !== undefined) found.category = patch.category;
     this.hasLocalChanges = true;
@@ -327,10 +397,14 @@ export class MemoryStorage {
   /** Delete one memory by id. Tombstoned so the removal survives the disk-merge —
    *  deleting a memory is terminal for that fact (mirrors forget()). */
   removeMemory(id: string): { ok: boolean; error?: string } {
-    const before = this.workingCache.length + this.longtermCache.length;
+    const before = this.workingCache.length + this.longtermCache.length + this.legacyCache.length;
     this.workingCache = this.workingCache.filter((m) => m.id !== id || !this.visible(m));
     this.longtermCache = this.longtermCache.filter((m) => m.id !== id || !this.visible(m));
-    if (this.workingCache.length + this.longtermCache.length === before) {
+    this.legacyCache = this.legacyCache.filter((m) => {
+      if (m.id === id && this.visible(m)) { this.markLegacyTombstone(id); return false; }
+      return true;
+    });
+    if (this.workingCache.length + this.longtermCache.length + this.legacyCache.length === before) {
       return { ok: false, error: "memory not found" };
     }
     this.tombstoned.add(id);
@@ -397,8 +471,8 @@ export class MemoryStorage {
     let archiveCount = 0;
     try { archiveCount = readFileSync(this.archivePath, "utf-8").split("\n").filter(Boolean).length; } catch {}
     return {
-      working: this.workingCache.length,
-      longterm: this.longtermCache.length,
+      working: [...this.workingCache, ...this.legacyCache].filter((m) => this.visible(m)).length,
+      longterm: this.longtermCache.filter((m) => this.visible(m)).length,
       archive: archiveCount,
     };
   }
@@ -408,7 +482,7 @@ export class MemoryStorage {
     const merged: string[] = [];
     // Group by category
     const byCategory = new Map<string, MemoryEntity[]>();
-    for (const m of [...this.workingCache, ...this.longtermCache]) {
+    for (const m of this.allMemories()) {
       const list = byCategory.get(m.category) || [];
       list.push(m);
       byCategory.set(m.category, list);
@@ -465,6 +539,7 @@ export class MemoryStorage {
       const merged = this.mergeByEntityId(disk, this.longtermCache);
       this.longtermCache = this.writeEntities(this.longtermPath, merged);
     });
+    if (this.legacyTombstonesPath) this.writeIds(this.legacyTombstonesPath, this.legacyTombstoned);
     this.tombstoned.clear();
     this.hasLocalChanges = false;
     this.dirty = false;
@@ -497,6 +572,10 @@ export class MemoryStorage {
   private loadAll(): void {
     this.workingCache = this.loadFile(this.workingPath);
     this.longtermCache = this.loadFile(this.longtermPath);
+    this.legacyTombstoned = this.loadIds(this.legacyTombstonesPath);
+    this.legacyCache = this.legacyWorkingPath && this.legacyWorkingPath !== this.workingPath
+      ? this.loadFile(this.legacyWorkingPath).filter((m) => !this.legacyTombstoned.has(m.id))
+      : [];
   }
 
   private loadFile(path: string): MemoryEntity[] {
