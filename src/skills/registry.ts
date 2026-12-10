@@ -208,6 +208,11 @@ export class SkillRegistry {
 
     const id = `${contract.identity.source}:${contract.identity.name}:${contract.identity.version}`;
     const nameKey = `${contract.identity.source}:${contract.identity.name}`;
+    // Discovery can reach the same skill through both the project root scan and
+    // an explicit skill_import. Same id AND same source bucket is the same
+    // manifest — don't alias it into "name-2". A different source bucket still
+    // goes through resolveConflict so project > user > import > builtin holds.
+    if (this.manifests.get(id)?.source === source) return;
 
     // Check for conflicts with same name but different version
     const existing = this.findByName(nameKey);

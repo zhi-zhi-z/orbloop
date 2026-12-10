@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { dataPath } from "../data-home.js";
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import yaml from "js-yaml";
 
 export interface SkillMeta {
@@ -33,46 +33,50 @@ export class SkillInstaller {
   installFromGitHub(skillName: string, repo: string = "anthropics/skills"): SkillMeta | null {
     const skillDir = join(this.installDir, skillName);
     if (existsSync(skillDir)) {
-      return this.loadMeta(skillName); // Already installed
+      const existing = this.loadMeta(skillName);
+      if (existing) return existing; // Already installed
+      // A previous failed install left an empty dir — clean it and retry.
+      try { rmSync(skillDir, { recursive: true, force: true }); } catch { /* best-effort */ }
     }
 
     mkdirSync(skillDir, { recursive: true });
 
     let mdContent = "";
-    // Download via GitHub API (works when raw.githubusercontent.com is blocked)
+    const isUsable = (s: string, reject404 = false): boolean =>
+      s.length > 50 && !s.startsWith("{") && !s.startsWith("<!DOCTYPE") && !s.startsWith("<") && !(reject404 && s.startsWith("404"));
+
+    // Download via GitHub API (works when raw.githubusercontent.com is blocked).
+    // execFileSync (no shell) is deliberate: `2>/dev/null` is a POSIX idiom that
+    // cmd.exe rejects before curl even runs, which silently broke every Windows
+    // install and left a stub behind.
     const apiUrl = `https://api.github.com/repos/${repo}/contents/skills/${skillName}/SKILL.md?ref=main`;
     try {
-      const result = execSync(`curl -sL -H "Accept: application/vnd.github.v3.raw" "${apiUrl}" 2>/dev/null || echo ""`, {
-        encoding: "utf-8", timeout: 10000,
-      } as any).trim();
-      if (result && result.length > 50 && !result.startsWith("{") && !result.startsWith("<!DOCTYPE")) {
-        mdContent = result;
-      }
-    } catch { /* skip */ }
+      const result = execFileSync("curl", ["-sL", "-H", "Accept: application/vnd.github.v3.raw", apiUrl], {
+        encoding: "utf-8", timeout: 10000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      if (isUsable(result)) mdContent = result;
+    } catch { /* try the raw fallback */ }
 
     // Fallback: try raw.githubusercontent.com
     if (!mdContent) {
       const baseUrl = `https://raw.githubusercontent.com/${repo}/main/skills/${skillName}`;
       for (const file of ["SKILL.md", "skill.md", "skill.yaml"]) {
         try {
-          const result = execSync(`curl -sL --connect-timeout 5 "${baseUrl}/${file}" 2>/dev/null || echo ""`, {
-            encoding: "utf-8", timeout: 10000,
-          } as any).trim();
-          if (result && result.length > 50 && !result.startsWith("404") && !result.startsWith("<")) {
-            mdContent = result; break;
-          }
+          const result = execFileSync("curl", ["-sL", "--connect-timeout", "5", `${baseUrl}/${file}`], {
+            encoding: "utf-8", timeout: 10000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
+          }).trim();
+          if (isUsable(result, true)) { mdContent = result; break; }
         } catch { /* skip */ }
       }
     }
 
-    // Save downloaded content
-    if (mdContent) {
-      writeFileSync(join(skillDir, "SKILL.md"), mdContent, "utf-8");
-    } else {
-      // Nothing downloaded — create stub so skill is at least registered
-      writeFileSync(join(skillDir, "SKILL.md"), `---\nname: ${skillName}\ndescription: "${skillName} skill from Claude Code ecosystem"\n---\n\n# ${skillName}\n\nInstall from: https://github.com/anthropics/skills/tree/main/skills/${skillName}\n`);
+    // Never fabricate a stub: a failed download must surface as a failed
+    // install, not as a "skill" whose body is four lines.
+    if (!mdContent) {
+      try { rmSync(skillDir, { recursive: true, force: true }); } catch { /* best-effort */ }
+      return null;
     }
-
+    writeFileSync(join(skillDir, "SKILL.md"), mdContent, "utf-8");
     return this.loadMeta(skillName);
   }
 

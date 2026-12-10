@@ -15,7 +15,24 @@ export class ClaudeCodeAdapter implements SkillAdapter {
   readonly name = "claude-code";
 
   canHandle(path: string): boolean {
-    return path.includes(".claude") || basename(path) === "CLAUDE.md" || basename(path) === "SKILL.md" || (existsSync(path) && (existsSync(join(path, "SKILL.md")) || existsSync(join(path, "CLAUDE.md"))));
+    if (path.includes(".claude") || basename(path) === "CLAUDE.md" || basename(path) === "SKILL.md") return true;
+    if (!existsSync(path)) return false;
+    try {
+      if (!statSync(path).isDirectory()) return false;
+      if (existsSync(join(path, "SKILL.md")) || existsSync(join(path, "CLAUDE.md"))) return true;
+      // A skills root (e.g. ~/.ouroboros/skills) holds namespace dirs such as
+      // claude-code/<name>/SKILL.md — recognize both the flat and namespace
+      // layouts so the registry scans it.
+      return readdirSync(path, { withFileTypes: true }).some((e) => {
+        if (!e.isDirectory()) return false;
+        if (existsSync(join(path, e.name, "SKILL.md"))) return true;
+        try {
+          return readdirSync(join(path, e.name), { withFileTypes: true }).some(
+            (sub) => sub.isDirectory() && existsSync(join(path, e.name, sub.name, "SKILL.md")),
+          );
+        } catch { return false; }
+      });
+    } catch { return false; }
   }
 
   async parse(path: string): Promise<AgentContract[]> {
@@ -29,18 +46,30 @@ export class ClaudeCodeAdapter implements SkillAdapter {
       try {
         const entries = readdirSync(path, { withFileTypes: true });
         for (const entry of entries) {
-          if (entry.isDirectory()) {
-            const skillMdPath = join(path, entry.name, "SKILL.md");
-            if (existsSync(skillMdPath)) {
-              const contract = this.parseSkillMd(skillMdPath, entry.name);
+          if (!entry.isDirectory()) continue;
+          const skillMdPath = join(path, entry.name, "SKILL.md");
+          if (existsSync(skillMdPath)) {
+            const contract = this.parseSkillMd(skillMdPath, entry.name);
+            if (contract) contracts.push(contract);
+            continue; // direct skill — don't also treat it as a namespace
+          }
+          // Namespace layout (skills/claude-code/<name>/SKILL.md): scan one
+          // level deeper so installed Claude Code skills are discovered.
+          let subEntries: any[] = [];
+          try { subEntries = readdirSync(join(path, entry.name), { withFileTypes: true }); } catch { /* */ }
+          for (const sub of subEntries) {
+            if (!sub.isDirectory()) continue;
+            const nested = join(path, entry.name, sub.name, "SKILL.md");
+            if (existsSync(nested)) {
+              const contract = this.parseSkillMd(nested, sub.name);
               if (contract) contracts.push(contract);
             }
-            // Also check for skill.yaml in subdirectory
-            const skillYamlPath = join(path, entry.name, "skill.yaml");
-            if (existsSync(skillYamlPath)) {
-              const contract = this.parseAgentFile(skillYamlPath);
-              if (contract) contracts.push(contract);
-            }
+          }
+          // Also check for skill.yaml in subdirectory
+          const skillYamlPath = join(path, entry.name, "skill.yaml");
+          if (existsSync(skillYamlPath)) {
+            const contract = this.parseAgentFile(skillYamlPath);
+            if (contract) contracts.push(contract);
           }
         }
       } catch { /* */ }
