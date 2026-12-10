@@ -1242,6 +1242,7 @@ ${toolIndex}`;
   let finalText="",stepNum=0;
   let consecutiveEmptyTurns = 0; // Loop escape detection
   let cleanExit = false; // P2: only learn from clean task completions
+  let continuationNudges = 0; // bounded "you still have pending work" pushes
 
   const ap=renderAgentPanel();if(ap)ln(ap);
   const hasActive=todoList.some(t=>t.status!=="completed");
@@ -1399,10 +1400,23 @@ ${toolIndex}`;
       const tcForMsg=toolCalls.map((tc:any)=>({id:tc.id,type:"function"as const,function:{name:tc.name.replace(/:/g,"_"),arguments:JSON.stringify(tc.args)}}));
       messages.push(tcForMsg.length>0?{role:"assistant",content:turnText||"",toolCalls:tcForMsg,...(turnUsage?{usage:turnUsage}:{})}:{role:"assistant",content:turnText||" ",...(turnUsage?{usage:turnUsage}:{})});
 
-      // Exit Gate: no tools AND turnText is non-empty → task complete
+      // Exit Gate: no tools AND turnText is non-empty → candidate for completion.
+      // A plan with pending items is NOT complete: nudge the model back to work
+      // instead of returning a half-finished answer to the user.
       if(toolCalls.length===0){
+        const pending = todoList.filter(t => t.status !== "completed" && t.status !== "cancelled");
+        if (pending.length > 0 && continuationNudges < 3) {
+          const list = pending.map(t => `${t.id}. ${t.content}`).join("; ");
+          ln(`  ${A.y}⟳ ${pending.length} task(s) still pending — continuing...${A.R}`);
+          messages.push({ role: "user", content: `[CONTINUE] The task is not complete. Pending: ${list}. Continue with the next step; do not give the final answer until every task is completed.` });
+          continuationNudges++;
+          continue;
+        }
         if(turnText.trim().length > 0){
-          cleanExit = true; // P2: clean completion → candidate for auto-learn
+          cleanExit = pending.length === 0; // incomplete plans are not "clean"
+          if (pending.length > 0) {
+            errToChat(`模型多次停止，但仍有 ${pending.length} 个未完成任务：${pending.map(t => t.content).join("；")}`);
+          }
           break;
         } else {
           consecutiveEmptyTurns++;
@@ -1410,7 +1424,7 @@ ${toolIndex}`;
           continue;
         }
       }
-      consecutiveEmptyTurns = 0; recoveryAttempts = 0; // Reset on productive turn
+      consecutiveEmptyTurns = 0; recoveryAttempts = 0; continuationNudges = 0; // Reset on productive turn
 
       // === ACT phase ===
       recentToolFingerprints.push(toolCalls.map((tc:any)=>`${tc.name}:${JSON.stringify(tc.args)}`).join("|"));
