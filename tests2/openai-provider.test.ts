@@ -12,7 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { OpenAiProvider, mapUsage } from "../src/llm/openai-provider.js";
+import { OpenAiProvider, mapUsage, thinkingField } from "../src/llm/openai-provider.js";
 import { classifyError } from "../src/llm/retry.js";
 import type { LlmCallParams, LlmChunk } from "../src/llm/types.js";
 
@@ -324,4 +324,20 @@ test("usage: providers without cache data keep the fields absent", () => {
   const u = mapUsage({ prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 });
   assert.equal(u.cacheHitTokens, undefined);
   assert.equal(u.cacheMissTokens, undefined);
+});
+
+test("thinking: explicit disabled is honored even without tools", () => {
+  assert.deepEqual(thinkingField("disabled", false), { type: "disabled" });
+  assert.deepEqual(thinkingField("disabled", true), { type: "disabled" });
+});
+
+test("thinking: explicit enabled is honored", () => {
+  assert.deepEqual(thinkingField("enabled", false), { type: "enabled" });
+});
+
+test("thinking: auto preserves the legacy tools rule", () => {
+  assert.deepEqual(thinkingField("auto", true), { type: "disabled" });
+  assert.equal(thinkingField("auto", false), undefined);
+  assert.equal(thinkingField(undefined, false), undefined);
+  assert.deepEqual(thinkingField(undefined, true), { type: "disabled" });
 });

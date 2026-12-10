@@ -391,10 +391,11 @@ function snipOverBudget(
   currentTokens: number,
   maxTokens: number,
   compressThreshold: number,
+  targetRatio: number = 0.70,
 ): SnipResult | null {
   if (currentTokens <= maxTokens * compressThreshold) return null;
   const avgTokensPerMsg = currentTokens / Math.max(1, messages.length);
-  const targetMsgCount = Math.floor((maxTokens * 0.7) / Math.max(1, avgTokensPerMsg));
+  const targetMsgCount = Math.floor((maxTokens * targetRatio) / Math.max(1, avgTokensPerMsg));
   const snipped = compactHistory(messages, Math.max(10, targetMsgCount));
   return snipped.snippedCount > 0 ? snipped : null;
 }
@@ -470,10 +471,11 @@ export interface PipelineResult extends CompressionResult {
  * threshold, so cheap/non-destructive work always comes first:
  *
  *   L1 0.85  hard-truncate oversized tool results
- *   L2 0.85  snip oldest non-system turns
  *   L3 0.85  microcompact low-relevance tool results (placeholder keeps toolCallId)
  *   L4 0.90  collapse old user→agent→tools episodes into summary nodes
  *   L5 0.95  model-generated summary (oldest segment, archives originals)
+ *   L2 0.85  snip oldest non-system turns — LAST, because it is the most
+ *             destructive layer; target 0.80, not the old fixed 0.70
  *
  * `estimatedTokens` is the caller's system-prompt-inclusive estimate; the
  * difference is carried as fixed `overhead` so re-estimates after each layer
@@ -497,15 +499,6 @@ export async function compressContextPipeline(
     if (l1.truncated) {
       current = l1.messages;
       events.push({ layer: "L1", detail: l1.detail });
-    }
-  }
-
-  // L2: snip oldest non-system turns.
-  if (used(current) > ctxWin * 0.85) {
-    const snipped = snipOverBudget(current, used(current), ctxWin, 0.85);
-    if (snipped) {
-      current = snipped.messages;
-      events.push({ layer: "L2", detail: `Compacted ${snipped.snippedCount} old messages` });
     }
   }
 
@@ -552,6 +545,17 @@ export async function compressContextPipeline(
         layer: "L5",
         detail: `Summarized ${compacted.originalMessageCount} messages with the model (current turn kept)`,
       });
+    }
+  }
+
+  // L2 LAST: dropping old turns is the most destructive layer, so it only runs
+  // after L1/L3/L4/L5 have had a chance. Aim just below the trigger line (80%)
+  // instead of the old fixed 70%, so we do not over-delete the goal/plan.
+  if (used(current) > ctxWin * 0.85) {
+    const snipped = snipOverBudget(current, used(current), ctxWin, 0.85, 0.80);
+    if (snipped) {
+      current = snipped.messages;
+      events.push({ layer: "L2", detail: `Compacted ${snipped.snippedCount} old messages` });
     }
   }
 

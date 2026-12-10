@@ -19,6 +19,8 @@ export function getDefaults(): OuroborosConfig {
       // Real context window (prompt + completion), NOT the output cap. The token
       // ring and pre-call auto-compaction divide by this. Tune per model card.
       contextWindow: 131072,
+      // auto = legacy behavior (disable thinking only when tools are present).
+      thinking: "auto",
       apiEndpoint: "https://api.deepseek.com",
       apiKeyEnv: "DEEPSEEK_API_KEY",
     },

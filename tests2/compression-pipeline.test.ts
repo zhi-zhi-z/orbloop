@@ -74,6 +74,27 @@ test("L3: low-relevance tool results become placeholders that keep toolCallId", 
   assert.equal(cleared.toolCallId, "t-weather", "placeholder must keep the tool_call pairing");
 });
 
+test("order: low-relevance microcompact (L3) runs before the destructive snip (L2)", async () => {
+  const messages: FormattedMessage[] = [];
+  for (let i = 0; i < 24; i++) {
+    messages.push(msg("user", `旧任务 ${i}：${"a".repeat(300)}`));
+    messages.push(msg("assistant", `旧回复 ${i}：${"b".repeat(300)}`));
+  }
+  messages.push(msg("user", "检查数据库连接配置"));
+  messages.push(msg("tool", `今天天气不错，出门记得带伞。${"y".repeat(300)}`, { toolCallId: "t-weather", toolName: "ouroboros_echo" }));
+
+  const used = estimateTokenCount(messages as any);
+  const r = await compressContextPipeline(messages, {
+    ctxWin: Math.ceil(used / 0.9), // > 0.85, ≤ 0.95: L3 + L2 eligible
+    taskDescription: "检查数据库连接配置",
+  });
+
+  const layers = r.events.map((e) => e.layer);
+  assert.ok(layers.includes("L3"), `expected L3, got ${JSON.stringify(layers)}`);
+  assert.ok(layers.includes("L2"), `expected L2, got ${JSON.stringify(layers)}`);
+  assert.ok(layers.indexOf("L3") < layers.indexOf("L2"), "L3 must run before the destructive L2");
+});
+
 test("L4: old complete episodes collapse into a summary node, current user turn survives", async () => {
   const messages: FormattedMessage[] = [
     msg("user", `第一轮任务：${"a".repeat(200)}`),

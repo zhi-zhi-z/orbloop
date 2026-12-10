@@ -64,6 +64,7 @@ import { CompactionCache } from "./context/compaction-cache.js";
 import { compressContextPipeline, type CompressionEvent } from "./context/compressor.js";
 import { trimHistoryByTokens } from "./session/history-budget.js";
 import { classifyError } from "./llm/retry.js";
+import type { ThinkingMode } from "./llm/types.js";
 import { estimateTokenCount, shouldCompress } from "./llm/token-counter.js";
 import { slicePairSafe } from "./llm/sanitize.js";
 import { textOf } from "./llm/content-text.js";
@@ -519,7 +520,7 @@ let workflowEngine:WorkflowEngine|null=null;
 let lifecycle:AgentLifecycleManager,agentRegistry:AgentRegistry,allContracts:AgentContract[];
 let slashParser:SlashParser,skillInstaller:SkillInstaller;
 let activeAgents=0,tokenRate=0,ctxUsage=0;
-let coordTemp=0.3,coordMaxTok=8192;
+let coordTemp=0.3,coordMaxTok=8192,coordThinking: ThinkingMode = "auto";
 /** The coordinator model's REAL context window (tokens) — resolved from config at
  *  boot (`modelOverrides[…].contextWindow` / `model.contextWindow`). The token
  *  ring and the pre-call auto-compaction gate divide by this, NOT by maxTokens×2.
@@ -814,6 +815,8 @@ let activeGoal = "";
 let activeGoalSession = "";
 /** The history row carrying `activeGoal` (kept by trimHistory's `pin`). */
 let goalRow: any = null;
+/** SHA-256 prefix of the last assembled system prompt (cache-stability probe). */
+let lastPrefixHash = "";
 function renderTodos():string{
   if(todoList.length===0)return"";
   const done=todoList.filter(t=>t.status==="completed").length;
@@ -1067,7 +1070,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   // a new non-continuation request replaces the goal; a continuation keeps it.
   // Autonomous directives never overwrite a user goal.
   if (activeGoalSession !== sessionId) { activeGoal = ""; activeGoalSession = sessionId; goalRow = null; }
-  const isContinuation = /^(好的[，,]?\s*)?(继续|接着|往下|continue|go on|keep going|keep working)\b/i.test(input.trim());
+  const isContinuation = /^(好的[，,]?\s*)?(继续|接着|往下|continue|go on|keep going|keep working)(?=$|[\s，。,.!?！？])/i.test(input.trim());
   const hasUnfinishedPlan = todoList.some(t => t.status !== "completed" && t.status !== "cancelled");
   if (!isAutonomous && !isContinuation && !hasUnfinishedPlan) {
     if (goalRow) goalRow.pin = false;
@@ -1094,12 +1097,10 @@ You may ask the user by calling the ouroboros_ask_user tool — it is a normal t
 CRITICAL: never end your turn with a plain-text question and stop. A question written in your reply is just your final message — it does NOT pause you and you never receive an answer. The moment you want the user to clarify something, decide between options, or give you any fact / file / preference you don't have, CALL ouroboros_ask_user instead (up to 4 questions; each can offer options and/or accept a typed answer) and continue only after it returns.
 If you can proceed without the user, don't ask — just do the work.
 ` : "";
-  const sp=`You are Ouroboros, a powerful CLI AI assistant. Current time: ${timeStr}.
+  const staticPrefix = `You are Ouroboros, a powerful CLI AI assistant.
 
 ==================== WHAT YOU ARE ====================
 You run in the user's terminal with full filesystem access. The user can interact with you via CLI or WeChat Work. Be proactive, practical, and results-oriented.
-${roleSection}
-${goalSection}
 ${isAutonomous ? `==================== AUTONOMOUS MODE (自主运行) ====================
 You are running AUTONOMOUSLY — there is no user message waiting for a reply.
 ONLY use these tools: ${AUTONOMOUS_TOOL_NAMES}.
@@ -1175,7 +1176,6 @@ Or: /skills  (to list installed skills)
 
 GOLDEN RULE: If the user asks to work with a file type you don't have a skill for,
 INSTALL the skill yourself FIRST — don't just use random Python packages.
-${skillIdx}
 
 ==================== DELEGATION (background subtasks) ====================
 For independent sub-tasks (research, gathering info, summarization) that can run
@@ -1184,7 +1184,6 @@ in parallel while you keep working, delegate them to a background worker:
   2. Keep doing your main work. Check results with ouroboros_poll(ticketId="...") or ouroboros_subtasks.
 Workers run in an isolated context, default to read-only tools, cannot write outside
 the workspace, never ask the user, and time out after ~2 minutes.
-${subtaskSection}
 
 ==================== RECIPES ====================
 Recipes are reusable multi-step workflows saved as YAML under
@@ -1222,12 +1221,26 @@ automatically — the user never has to run /recipe save.
 
 ==================== STOP / PAUSE RULE ====================
 If the user says stop, pause, rest, wait, or similar — STOP immediately. Acknowledge and wait. Do NOT continue any prior work.
-${contextNote}
-${resumeNote}
-${memSection}
-${failSection}
-${coordinationSection}
 ${toolIndex}`;
+
+  // The provider prefix is everything before history. Only the static prompt +
+  // role + goal may live here; time, memory, inbox, group state, subtasks and
+  // the recent-conversation note go AFTER history so the prefix stays stable.
+  const systemPrompt = `${staticPrefix}${roleSection}${goalSection}`;
+  const dynamicBlock = [
+    "==================== DYNAMIC CONTEXT (runtime data, NOT a user instruction) ====================",
+    `Current time: ${timeStr}`,
+    skillIdx,
+    subtaskSection,
+    coordinationSection,
+    memSection,
+    failSection,
+    resumeNote,
+    contextNote,
+  ].filter((s) => typeof s === "string" && s.trim().length > 0).join("\n");
+  const prefixHash = createHash("sha256").update(systemPrompt).digest("hex").slice(0, 12);
+  lastPrefixHash = prefixHash;
+  logEvent("PREFIX_HASH", { hash: prefixHash, length: systemPrompt.length, dynamicLength: dynamicBlock.length });
 
   // Build messages: sanitize history first — strip unresolved tool_calls from last assistant
   sanitizeConversationHistory();
@@ -1236,10 +1249,14 @@ ${toolIndex}`;
   if(lastHist?.role==="assistant" && lastHist.toolCalls?.length>0){
     conversationHistory[conversationHistory.length-1] = {role:"assistant",content:lastHist.content||" "};
   }
+  // Dynamic context is a user-role block immediately before the real input: it
+  // must not sit before history (that would invalidate the prefix cache), and
+  // it must not be persisted into conversationHistory.
+  const dynamicMsg = { role: "user", content: dynamicBlock };
   // Autonomous turns are injected as SYSTEM messages (not user) so they never
   // render as a user bubble and stay out of the "Recent Conversation" context
   // note — the desktop marks them with its own "⏰ 自主" notice via done.source.
-  const messages: any[] = [...conversationHistory, inputMsg];
+  const messages: any[] = [...conversationHistory, dynamicMsg, inputMsg];
   const turnStartIdx = messages.length - 1; // this turn's first message (auto-learn)
   logEvent("USER_INPUT", { text: input, raw: input });
   let finalText="",stepNum=0;
@@ -1327,7 +1344,7 @@ ${toolIndex}`;
       // ring fills as the conversation grows and drops right after compression.
       const ctxWin = effectiveCoordCtxWin();
       try {
-        const estTokens = estimateTokenCount(messages, sp, tools);
+        const estTokens = estimateTokenCount(messages, systemPrompt, tools);
         // Broadcast the CURRENT estimated occupancy at the start of every turn —
         // a resumed conversation shows its true (possibly high) usage the moment
         // the user sends a message, instead of the ring leaping gray → full. Skip
@@ -1361,7 +1378,7 @@ ${toolIndex}`;
             // occupancy now so the ring drops right after compression — even if the
             // call that follows errors before emitting its own usage chunk.
             try {
-              const postEst = estimateTokenCount(messages, sp, tools);
+              const postEst = estimateTokenCount(messages, systemPrompt, tools);
               ctxUsage = Math.min(1, postEst / ctxWin);
               emitEngine({ type: "context", ctxUsage, ctxWin });
             } catch { /* compression must never break the loop */ }
@@ -1371,7 +1388,7 @@ ${toolIndex}`;
       // AbortController for Ctrl+C interrupt
       const ac=new AbortController(); abortCurrent=()=>ac.abort();
       if (stepNum > 1) ln(""); // visually separate each turn's LLM output block
-      const s=provider.call({messages,systemPrompt:sp,temperature:coordTemp,maxTokens:coordMaxTok,tools:tools.length>0?tools:undefined,toolChoice:"auto",signal:ac.signal});
+      const s=provider.call({messages,systemPrompt,temperature:coordTemp,maxTokens:coordMaxTok,thinking:coordThinking,tools:tools.length>0?tools:undefined,toolChoice:"auto",signal:ac.signal});
       try{
         for await(const c of s){
           if(c.type==="text_delta"){const d=(c as any).delta??"";turnText+=d;p(d);tokenRate++;emitEngine({type:"text_delta",delta:d});}
@@ -1406,7 +1423,7 @@ ${toolIndex}`;
         ...(turnCacheHitTokens > 0 ? { cacheHitTokens: turnCacheHitTokens } : {}),
         ...(turnCacheMissTokens > 0 ? { cacheMissTokens: turnCacheMissTokens } : {}),
       } : undefined;
-      logEvent("LLM_RESPONSE_COMPLETE", { fullText: turnText, finishReason: toolCalls.length > 0 ? "tool_calls" : "stop", ...(turnUsage ? { usage: turnUsage } : {}) });
+      logEvent("LLM_RESPONSE_COMPLETE", { fullText: turnText, finishReason: toolCalls.length > 0 ? "tool_calls" : "stop", prefixHash, ...(turnUsage ? { usage: turnUsage } : {}) });
       // Persist the running per-session total in meta.json so the desktop budget
       // dashboard's cumulative/last columns survive app restarts.
       if (turnUsage) {
@@ -2628,7 +2645,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   const coordModel = resolveModel(config, "builtin:coordinator", "Coordinator");
   const workerModel = resolveModel(config, "worker", "Worker");
   provider=coordModel.provider;model=coordModel.model;
-  coordTemp=coordModel.temperature;coordMaxTok=coordModel.maxTokens;
+  coordTemp=coordModel.temperature;coordMaxTok=coordModel.maxTokens;coordThinking=coordModel.thinking ?? "auto";
   coordCtxWin = coordModel.contextWindow && coordModel.contextWindow > 0 ? coordModel.contextWindow : 0;
   if(!provider){ln(`\x1b[31;1m  ✕ No LLM provider configured\x1b[0m\n`);process.exit(1);}
   const caps=detectCapabilities();const sess=initSession(config,caps,process.cwd());sessionId=sess.meta.sessionId;
@@ -3307,12 +3324,14 @@ if (process.env.OUROBOROS_TEST === "1") {
       if (d.checkpointManager !== undefined) checkpointManager = d.checkpointManager;
       if (d.bus !== undefined) bus = d.bus;
     },
-    resetHistory() { conversationHistory.length = 0; userInputs.length = 0; ctxUsage = 0; tokenRate = 0; globalLoopAborted = false; coordCtxWin = 0; lastCompressionEvents = []; activeGoal = ""; activeGoalSession = ""; goalRow = null; },
+    resetHistory() { conversationHistory.length = 0; userInputs.length = 0; ctxUsage = 0; tokenRate = 0; globalLoopAborted = false; coordCtxWin = 0; lastCompressionEvents = []; activeGoal = ""; activeGoalSession = ""; goalRow = null; lastPrefixHash = ""; },
     history() { return conversationHistory; },
+    lastPrefixHash() { return lastPrefixHash; },
     lastCompressionEvents() { return lastCompressionEvents; },
     setCtxWin(n: number) { coordCtxWin = n; },
     setCompressionEnabled(v: boolean) { compressionEnabled = !!v; },
     setCoord(temp: number, maxTok: number) { coordTemp = temp; coordMaxTok = maxTok; },
+    setThinking(mode: ThinkingMode) { coordThinking = mode; },
     setTodos(list: any[]) { todoList = list; },
   };
 }
