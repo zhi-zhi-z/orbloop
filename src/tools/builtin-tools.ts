@@ -746,6 +746,13 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
   { fqn: "ouroboros:plan_tasks", description: "BEFORE starting any multi-step task, call this to create a structured plan. Each item tracked as pending→in_progress→completed.", parameters: [{ name: "tasks", type: T, required: true, description: "JSON array: [{\"content\":\"task desc\",\"id\":1},...]" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Todo system not initialized." }) },
 
+  // ---- ouroboros:finish_task (coordinator-only; handled inline by queryLoop) ----
+  { fqn: "ouroboros:finish_task", description: "Call this when the current task is truly complete (or blocked). Provide a one-line summary; the agent loop ends the turn on this tool instead of guessing from a text-only stop.", parameters: [
+    { name: "summary", type: T, required: true, description: "One-line summary of what was done / why blocked" },
+    { name: "status", type: T, required: false, description: "done (default) or blocked" },
+  ], defaultVisibility: "all", dangerous: false, source: "builtin",
+    execute: async () => ({ success: false, output: "", error: "finish_task is coordinator-only." }) },
+
   // ---- ouroboros:update_todo (placeholder — execute set by repl.ts) ----
   { fqn: "ouroboros:update_todo", description: "Update task status. Call when starting or completing a task from the plan.", parameters: [{ name: "id", type: N, required: true, description: "Task ID from the plan" }, { name: "status", type: T, required: true, description: "in_progress, completed, or cancelled" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Todo system not initialized." }) },

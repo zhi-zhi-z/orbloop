@@ -167,12 +167,7 @@ export class OpenAiProvider implements LlmProvider {
 
       // ---- Usage ----
       if (usage) {
-        yield {
-          type: "usage",
-          promptTokens: usage.prompt_tokens,
-          completionTokens: usage.completion_tokens,
-          totalTokens: usage.total_tokens,
-        } as UsageChunk;
+        yield mapUsage(usage);
       }
     }
   }
@@ -187,6 +182,34 @@ export class OpenAiProvider implements LlmProvider {
 }
 
 // ---- Helpers ------------------------------------------------------------
+
+/**
+ * Normalize a provider usage object into our UsageChunk. DeepSeek reports
+ * `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`; OpenAI-compatible
+ * providers report `prompt_tokens_details.cached_tokens`. Missing fields stay
+ * absent so callers can distinguish "no cache" from "cache supported, zero hit".
+ */
+export function mapUsage(usage: any): UsageChunk {
+  const promptTokens = Number(usage?.prompt_tokens ?? 0) || 0;
+  const completionTokens = Number(usage?.completion_tokens ?? 0) || 0;
+  const totalTokens = Number(usage?.total_tokens ?? 0) || 0;
+  const cacheHit = Number(
+    usage?.prompt_cache_hit_tokens ??
+    usage?.prompt_tokens_details?.cached_tokens ??
+    0,
+  ) || 0;
+  const rawMiss = usage?.prompt_cache_miss_tokens;
+  const cacheMiss = rawMiss !== undefined
+    ? Number(rawMiss) || 0
+    : cacheHit > 0
+      ? Math.max(0, promptTokens - cacheHit)
+      : 0;
+
+  const out: UsageChunk = { type: "usage", promptTokens, completionTokens, totalTokens };
+  if (cacheHit > 0) out.cacheHitTokens = cacheHit;
+  if (cacheMiss > 0) out.cacheMissTokens = cacheMiss;
+  return out;
+}
 
 function convertToOpenAiMessages(
   messages: LlmMessage[],
