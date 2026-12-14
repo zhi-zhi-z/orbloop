@@ -88,9 +88,11 @@ import { readTranscriptSummary } from "./session/transcript-summary.js";
 import { GitIntegration } from "./project/git.js";
 import { DebugServer } from "./observability/debug-server.js";
 import { Blackboard, type InstanceInfo } from "./coordination/blackboard.js";
-import { Inbox } from "./coordination/inbox.js";
+import { Inbox, noteKind, noteWakes, type InboxKind } from "./coordination/inbox.js";
 import { Responder } from "./coordination/responder.js";
 import * as groups from "./coordination/groups.js";
+import { cycleDue, canWakeOnMessage, pruneHour, withinTokenBudget } from "./coordination/autonomy-gate.js";
+import { autoReplyKind, shouldCcLead } from "./coordination/group-protocol.js";
 import { withConcurrency } from "./util/concurrency.js";
 
 const A={R:"\x1b[0m",B:"\x1b[1m",D:"\x1b[2m",r:"\x1b[31m",g:"\x1b[32m",y:"\x1b[33m",bl:"\x1b[34m",m:"\x1b[35m",c:"\x1b[36m",w:"\x1b[37m",dim:"\x1b[90m"};
@@ -132,6 +134,12 @@ export type EngineEvent =
   | { type: "todo"; todos: import("./orchestration/task-tree.js").PlanItem[] }
   /** Full subtask snapshot after every delegate / poll / subtasks mutation. */
   | { type: "subtask"; subtasks: import("./orchestration/task-tree.js").SubtaskNode[] }
+  /** A group peer message (in = surfaced from my inbox, out = sent by me).
+   *  `kind` lets a group UI fold status/result into background activity instead
+   *  of interleaving every member reply into the main timeline. */
+  | { type: "peer_message"; direction: "in" | "out"; peerName: string; peerSessionId: string; text: string; kind?: InboxKind; isReply?: boolean; final?: boolean; noteId?: string }
+  /** The lead's explicit end-of-round report (only the lead can emit it). */
+  | { type: "group_report"; text: string }
   | { type: "notify"; message: string }
   | { type: "error"; message: string };
 
@@ -183,18 +191,18 @@ const AUTONOMOUS_TOOL_FQNS: ReadonlySet<string> = new Set([
   "ouroboros:search", "ouroboros:grep", "ouroboros:git", "ouroboros:memory",
   "ouroboros:websearch", "ouroboros:webfetch",
   "ouroboros:notify", "ouroboros:send_message", "ouroboros:ask", "ouroboros:ask_user",
-  "ouroboros:instances", "ouroboros:groups",
+  "ouroboros:instances", "ouroboros:groups", "ouroboros:group_report",
   "claude-code:read", "claude-code:ls", "claude-code:cat", "claude-code:find", "claude-code:view",
   "claude-code:search", "claude-code:grep", "claude-code:git", "claude-code:memory",
   "claude-code:websearch", "claude-code:webfetch",
   "claude-code:notify", "claude-code:send_message", "claude-code:ask", "claude-code:ask_user",
-  "claude-code:instances", "claude-code:groups",
+  "claude-code:instances", "claude-code:groups", "claude-code:group_report",
 ]);
 /** Canonical names shown to the agent in the autonomous-mode directive. */
 const AUTONOMOUS_TOOL_NAMES =
   "ouroboros_read, ouroboros_ls, ouroboros_cat, ouroboros_search, ouroboros_grep, " +
   "ouroboros_memory, ouroboros_websearch, ouroboros_webfetch, ouroboros_notify, " +
-  "ouroboros_send_message, ouroboros_ask, ouroboros_ask_user, ouroboros_instances, ouroboros_groups";
+  "ouroboros_send_message, ouroboros_ask, ouroboros_ask_user, ouroboros_instances, ouroboros_groups, ouroboros_group_report";
 
 // ---------------------------------------------------------------------------
 // AutonomyController — group-level autonomous running (ENGINE_MODE only).
@@ -220,6 +228,13 @@ let autonomyTimer: ReturnType<typeof setInterval> | null = null;
 let lastAutoAt = 0;   // last autonomous round (message/patrol/always) — resets on restart, acceptable
 let lastPatrolAt = 0; // last patrol round
 let lastChangeFp = ""; // last seen change fingerprint (7×24 mode)
+let lastMessageWakeAt = 0; // last on-message wake (cooldown)
+let autonomyTurnTimes: number[] = []; // rolling-hour wake timestamps (per-process cap)
+let autonomySpend: { at: number; tokens: number }[] = []; // rolling-hour autonomous token spend
+interface WakePeer { sessionId: string; name: string; kind: InboxKind }
+let pendingWakePeers: WakePeer[] = []; // peers whose message woke THIS autonomous turn
+let pendingGroupFinalize = false; // lead dispatched work but has not called group_report
+let groupReportCalledThisTurn = false;
 
 /** Start the autonomy poller. Inert in CLI mode (no runner) and on re-entry. */
 export function startAutonomyController(): void {
@@ -234,7 +249,7 @@ export function startAutonomyController(): void {
 function autonomyChangeFingerprint(): string {
   const parts: string[] = [];
   try {
-    const notes = (inbox?.readOwnInbox(false) ?? []).filter((m: any) => m.type !== "ask" && m.type !== "reply");
+    const notes = (inbox?.readOwnInbox(false) ?? []).filter((m: any) => m.type !== "ask" && m.type !== "reply" && noteWakes(m));
     if (notes.length > 0) parts.push(`notes:${notes.map((n: any) => n.id).join(",")}`);
     if (myGroupContext) {
       const memberSids = new Set(groups.getGroup(myGroupContext.groupId)?.members.map((m) => m.sessionId) ?? []);
@@ -263,6 +278,9 @@ function buildAutonomyDirective(source: "message" | "patrol" | "always", notes: 
   const reportRule = isLead
     ? "发现需要用户注意的紧急事项时，直接调用 ouroboros:notify（附简洁标题+内容）弹出桌面通知，用户会立刻看到。"
     : "向你的主代理通过 ouroboros:send_message 或 ouroboros:ask 汇报进展与发现；若情况紧急且主代理不可达，可调用 ouroboros:notify 直接提醒用户。";
+  const protocolRule = isLead
+    ? "- 组内消息分型：kind=task 派活、result 收交付、status 仅进度（不唤醒）、chat 不要发。整轮完成必须调用 ouroboros:group_report 一次，作为收口。"
+    : "- 组内消息分型：用 kind=result 回交付，status 仅进度（不唤醒）；不要发 chat。";
   return `[自主运行 ${round}]
 ${wakeNote}
 组：${groupName}。你是该组的${isLead ? "主代理 LEAD" : "成员 MEMBER"}。
@@ -272,6 +290,7 @@ ${noteLines ? `需要处理的新消息：\n${noteLines}` : "当前没有新消�
 需要用户澄清或做决定时，可调用 ouroboros_ask_user 向用户提问——若用户未立即查看，你会在其会话列表亮起小红点等待作答，最迟 10 分钟超时；超时或取消后请基于已有信息按最佳判断继续。
 若任务需要超出此范围的能力，调用 ouroboros:notify 请用户手动处理。
 ${reportRule}
+${protocolRule}
 若没有可执行的工作，简述当前现状后停止，不得空转或循环。`;
 }
 
@@ -285,23 +304,79 @@ function autonomyTick(): void {
   if (!g) return;
   const auto = groups.groupAutonomy(g);
   if (auto.mode === "off") return;
+  // Members are strictly reactive: only the lead runs patrol/always cycles.
+  if (auto.mode !== "on-message" && myGroupContext.role !== "lead") return;
 
   const now = Date.now();
+
+  // Finalize guard: the lead dispatched work and members are all idle, but the
+  // lead never called group_report. Nudge it once instead of leaving the boss
+  // with "dispatched / waiting" as the last message.
+  if (pendingGroupFinalize && myGroupContext.role === "lead") {
+    const members = g.members.filter((m) => m.sessionId !== sessionId);
+    const live = new Map((blackboard?.list() ?? []).map((o: any) => [String(o.sessionId), String(o.state ?? "idle")]));
+    const allIdle = members.length > 0 && members.every((m) => live.get(m.sessionId) !== "reasoning");
+    if (allIdle) {
+      pendingGroupFinalize = false;
+      pendingWakePeers = [];
+      groupReportCalledThisTurn = false;
+      lastAutoAt = now;
+      autonomyTurnTimes = pruneHour([...autonomyTurnTimes, now], now);
+      try { autonomyRunner("[FINALIZE] 组员都已空闲，但你还没有收口。调用 ouroboros:group_report 一次，用一段话汇报结果与交付物路径；不要发进度消息。", { source: "autonomous" }); } catch { /* never break */ }
+      return;
+    }
+  }
+
   let notes: any[] = [];
-  try { notes = (inbox?.readOwnInbox(false) ?? []).filter((m: any) => m.type !== "ask" && m.type !== "reply"); } catch { return; }
+  try { notes = (inbox?.readOwnInbox(false) ?? []).filter((m: any) => m.type !== "ask" && m.type !== "reply" && noteWakes(m)); } catch { return; }
 
   // Trigger priority: message > patrol > always-cycle. At most one round per tick.
   let source: "message" | "patrol" | "always" | null = null;
-  if (notes.length > 0) source = "message";
-  else if (auto.mode === "patrol" && now - lastPatrolAt >= auto.patrolIntervalMin * 60_000) source = "patrol";
-  else if (auto.mode === "always" && now - lastAutoAt >= auto.alwaysCooldownMin * 60_000) {
-    const fp = autonomyChangeFingerprint();
-    if (fp !== lastChangeFp) { lastChangeFp = fp; source = "always"; }
+  let fp = "";
+  if (notes.length > 0) {
+    if (!canWakeOnMessage({
+      now,
+      lastAt: lastMessageWakeAt,
+      cooldownMs: auto.onMessageCooldownSec * 1000,
+      turnTimes: autonomyTurnTimes,
+      maxTurnsPerHour: auto.maxTurnsPerHour,
+    })) return; // leave notes unread; next poll retries cheaply
+    source = "message";
+  } else if (auto.mode === "patrol") {
+    fp = autonomyChangeFingerprint();
+    if (cycleDue({ mode: "patrol", role: myGroupContext.role, now, lastAt: lastPatrolAt, intervalMs: auto.patrolIntervalMin * 60_000, currentFp: fp, lastFp: lastChangeFp })) {
+      source = "patrol";
+    }
+  } else if (auto.mode === "always") {
+    fp = autonomyChangeFingerprint();
+    if (cycleDue({ mode: "always", role: myGroupContext.role, now, lastAt: lastAutoAt, intervalMs: auto.alwaysCooldownMin * 60_000, currentFp: fp, lastFp: lastChangeFp })) {
+      source = "always";
+    }
   }
   if (!source) return;
+  if (pruneHour(autonomyTurnTimes, now).length >= auto.maxTurnsPerHour) return;
+  autonomySpend = autonomySpend.filter((s) => s.at > now - 60 * 60 * 1000);
+  if (!withinTokenBudget(autonomySpend, now, auto.maxTokensPerHour)) return;
+
+  pendingWakePeers = [];
+  if (source === "message") {
+    const bySid = new Map<string, WakePeer>();
+    for (const m of notes) {
+      bySid.set(String(m.from?.sessionId ?? ""), {
+        sessionId: String(m.from?.sessionId ?? ""),
+        name: String(m.from?.name ?? "peer"),
+        kind: noteKind(m),
+      });
+    }
+    pendingWakePeers = [...bySid.values()].filter((p) => p.sessionId);
+  }
+  groupReportCalledThisTurn = false;
 
   lastAutoAt = now;
+  if (source === "message") lastMessageWakeAt = now;
   if (source === "patrol") lastPatrolAt = now;
+  if (fp) lastChangeFp = fp;
+  autonomyTurnTimes = pruneHour([...autonomyTurnTimes, now], now);
   try { autonomyRunner(buildAutonomyDirective(source, notes), { source: "autonomous" }); } catch { /* never break */ }
 }
 
@@ -922,6 +997,9 @@ function safePushUserMsg(messages:any[], content:string){
 // ---- queryLoop: ReAct Engine (no step cap, intelligent termination) ----
 async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" }): Promise<string>{
   const isAutonomous = opts?.source === "autonomous";
+  // A user turn starts a new round: stale auto-receipt peers/finalize state must
+  // not leak into it. Autonomous turns keep the peers that woke them.
+  if (!isAutonomous) { pendingWakePeers = []; pendingGroupFinalize = false; }
   const allTools=toolRegistry?.listAll()??[];
   // Autonomous turns expose ONLY the restricted read-only + messaging set — the
   // LLM cannot even see (let alone call) write/edit/bash/delegate tools.
@@ -969,8 +1047,22 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     // `ask` messages are owned by the background Responder — exclude them here so
     // the surfacer does not stamp them read (which would silently lose the question).
     const inMsgs = (inbox?.readOwnInbox(true) ?? []).filter((m) => m.type !== "ask");
+    for (const m of inMsgs) {
+      try {
+        emitEngine({
+          type: "peer_message",
+          direction: "in",
+          peerName: m.from.name,
+          peerSessionId: m.from.sessionId,
+          text: m.text,
+          kind: noteKind(m),
+          isReply: m.type === "reply",
+          noteId: m.id,
+        });
+      } catch { /* peer event is best-effort */ }
+    }
     const inSection = inMsgs.length > 0
-      ? "\n## Incoming Messages (from other instances)\n" + inMsgs.map((m) => `- [${m.from.name}@${m.from.device}] ${slicePairSafe(m.text, 0, 200)}`).join("\n")
+      ? "\n## Incoming Messages (from other instances)\n" + inMsgs.map((m) => `- [${noteKind(m)}] [${m.from.name}@${m.from.device}] ${slicePairSafe(m.text, 0, 200)}`).join("\n")
       : "";
     // Agent-group context: the LEAD learns who its members are (this is how it
     // knows which session ids to delegate to) and its own job definition; a
@@ -999,15 +1091,15 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
               `Group purpose: ${purpose}\n` +
               `Your members (delegate with ouroboros:ask or ouroboros:send_message):\n` +
               (members.length ? members.join("\n") : "(no other members yet)") +
-              `\nRules:\n- Intra-group delegation needs NO permission. Delegate sub-tasks, collect results, consolidate, and report to the user.\n- Your own chat with the user IS your reporting channel: summarize findings in your reply. For urgent issues, call ouroboros:notify to pop a desktop notification.\n` +
+              `\nRules:\n- Intra-group delegation needs NO permission. Delegate sub-tasks, collect results, consolidate, and report to the user.\n- Use ouroboros:send_message with kind="task" to assign work; kind="status" is a non-waking progress note; kind="result" is a delivered result. Do NOT flood members with chat.\n- When the whole round is complete, call ouroboros:group_report EXACTLY ONCE with the outcome and deliverable paths. It is the round's end marker; never infer completion from plain text, and never use it for progress ("dispatched / still waiting").\n- Your own chat with the user IS your reporting channel. For urgent issues, call ouroboros:notify to pop a desktop notification.\n` +
               outRule;
           } else {
             const lead = g.members.find((m) => m.role === "lead");
             groupSection =
               `\n## Group Context\nYou are ${ownId}, a MEMBER of agent group "${g.name}" (id: ${g.id}). Your lead is ${lead ? `${lead.name} (id: ${lead.sessionId})` : "(none)"}.\n` +
-              `- Answer asks from your lead; report progress/results back via ouroboros:send_message.\n` +
+              `- Answer asks from your lead. Report delivered work back with ouroboros:send_message kind="result"; non-waking progress notes use kind="status".\n` +
               `- To alert the user about something, send the message to your lead via ouroboros:ask or ouroboros:send_message — the lead relays it to the user.\n` +
-              `- Intra-group communication needs NO permission.\n` +
+              `- Intra-group communication needs NO permission. Do not send chat-only messages.\n` +
               outRule;
           }
         }
@@ -1440,6 +1532,7 @@ ${toolIndex}`;
         persistentUsage.last = turnUsage;
         persistUsageMeta();
       }
+      if (isAutonomous && turnUsage) autonomySpend.push({ at: Date.now(), tokens: turnUsage.totalTokens });
 
       const tcForMsg=toolCalls.map((tc:any)=>({id:tc.id,type:"function"as const,function:{name:tc.name.replace(/:/g,"_"),arguments:JSON.stringify(tc.args)}}));
       messages.push(tcForMsg.length>0?{role:"assistant",content:turnText||"",toolCalls:tcForMsg,...(turnUsage?{usage:turnUsage}:{})}:{role:"assistant",content:turnText||" ",...(turnUsage?{usage:turnUsage}:{})});
@@ -1772,6 +1865,40 @@ ${toolIndex}`;
   if(todoList.length>0 && todoList.every(t=>t.status==="completed")){
     const finalTodos=renderTodos();if(finalTodos)ln(finalTodos);
     todoList=[]; // Clear for next task
+  }
+  // Auto-receipt: the model should not have to call send_message again just to
+  // tell the peer "done". Lead → member is a non-waking status; member → peer is
+  // a result; a member woken by another member also CCs the lead (structural
+  // guarantee that the lead learns downstream work finished).
+  if (isAutonomous && pendingWakePeers.length > 0) {
+    const replyText = String(finalText || finishSummary || "").trim();
+    if (replyText && inbox) {
+      const role = myGroupContext?.role;
+      const replyKind: InboxKind = autoReplyKind(role);
+      for (const p of pendingWakePeers) {
+        if (!p.sessionId || p.sessionId === sessionId) continue;
+        const r = inbox.send(p.sessionId, replyText, replyKind);
+        if (r.ok) {
+          try { emitEngine({ type: "peer_message", direction: "out", peerName: p.name, peerSessionId: p.sessionId, text: replyText, kind: replyKind }); } catch { /* best-effort */ }
+        }
+      }
+      if (role === "member" && myGroupContext) {
+        const g = groups.getGroup(myGroupContext.groupId);
+        const lead = g?.members.find((m) => m.role === "lead");
+        if (lead?.sessionId && shouldCcLead({
+          role,
+          selfSessionId: sessionId,
+          leadSessionId: lead.sessionId,
+          peerSessionIds: pendingWakePeers.map((p) => p.sessionId),
+        })) {
+          const cc = inbox.send(lead.sessionId, replyText, "result");
+          if (cc.ok) {
+            try { emitEngine({ type: "peer_message", direction: "out", peerName: String(lead.name ?? "lead"), peerSessionId: lead.sessionId, text: replyText, kind: "result" }); } catch { /* best-effort */ }
+          }
+        }
+      }
+    }
+    pendingWakePeers = [];
   }
   ln("");
   return finalText;
@@ -2849,19 +2976,26 @@ export async function bootstrap(): Promise<EngineHandle> {
     const target = String(a.target || "").trim();
     const message = String(a.message || "").trim();
     if (!target || !message) return { success: false, output: "", error: "Provide both target and message." };
-    const r = inbox.send(target, message);
-    return r.ok ? { success: true, output: `Message sent to ${target}.` } : { success: false, output: "", error: r.error || "send failed" };
+    const kind = noteKind({ kind: a.kind });
+    const r = inbox.send(target, message, kind);
+    if (r.ok) {
+      try { emitEngine({ type: "peer_message", direction: "out", peerName: target, peerSessionId: target, text: message, kind }); } catch { /* best-effort */ }
+      if (myGroupContext?.role === "lead" && kind === "task" && target !== sessionId) pendingGroupFinalize = true;
+    }
+    return r.ok ? { success: true, output: `Message sent to ${target} (${kind}).` } : { success: false, output: "", error: r.error || "send failed" };
   });
   patchT("ouroboros:ask", async (a: any) => {
     if (!inbox) return { success: false, output: "", error: "Coordination not initialized." };
     const target = String(a.target || "").trim();
     const question = String(a.question || "").trim();
     if (!target || !question) return { success: false, output: "", error: "Provide both target and question." };
-    const r = inbox.sendAsk(target, question);
+    const askedKind: InboxKind = a.kind ? noteKind({ kind: a.kind }) : "question";
+    const r = inbox.sendAsk(target, question, askedKind);
     if (!r.ok || !r.thread) return { success: false, output: "", error: r.error || "ask failed" };
+    try { emitEngine({ type: "peer_message", direction: "out", peerName: target, peerSessionId: target, text: question, kind: askedKind, isReply: false }); } catch { /* best-effort */ }
     // Block up to 120s for the target's background responder to reply. Aborts with the loop.
     const reply = await inbox.awaitReply(r.thread, 120_000, () => globalLoopAborted);
-    if (!reply) return { success: true, output: `Sent question to ${target}; no reply within 120s (they may be busy). You can retry or ask a different instance.` };
+    if (!reply) return { success: true, output: `Sent question to ${target}; no reply within 120s. Continue with what you have, or ask the user — do not retry the same instance in a loop.` };
     return { success: true, output: `Reply from ${target}: ${reply.text}` };
   });
   // ask_user: block until the human answers a modal question (desktop engine child).
@@ -2909,6 +3043,17 @@ export async function bootstrap(): Promise<EngineHandle> {
       return `${i.sessionId}: ${i.name}@${i.device} [${i.state}${task}${last}, ${age}s ago]`;
     });
     return { success: true, output: lines.join("\n") };
+  });
+  patchT("ouroboros:group_report", async (a: any) => {
+    if (!myGroupContext || myGroupContext.role !== "lead") {
+      return { success: false, output: "", error: "Only the group lead can send the final report." };
+    }
+    const text = String(a?.text ?? "").trim();
+    if (!text) return { success: false, output: "", error: "text cannot be empty." };
+    try { emitEngine({ type: "group_report", text }); } catch { /* event is best-effort */ }
+    groupReportCalledThisTurn = true;
+    pendingGroupFinalize = false;
+    return { success: true, output: `Final report sent (${text.length} chars). The round is marked complete.` };
   });
   patchT("ouroboros:groups", async () => {
     const all = groups.listGroups();

@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readFileSync, readdirSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Inbox, type InboxMessage } from "../src/coordination/inbox.js";
+import { Inbox, noteKind, noteWakes, type InboxMessage } from "../src/coordination/inbox.js";
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), "ouro-inbox-"));
@@ -72,6 +72,42 @@ test("readOwnInbox(markRead=true) stamps readAt so the message surfaces exactly 
   assert.ok(seen[0].readAt !== null, "readAt must be stamped when markRead=true");
   // second call returns nothing — exactly-once surfacing
   assert.equal(b.readOwnInbox(true).length, 0);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("kind: task/result/question wake; status/chat are non-waking; legacy defaults to task", () => {
+  const dir = tempDir();
+  const a = new Inbox({ sessionId: "aaaa1111aaaa", name: "alice", device: "test-dev" }, dir);
+  const b = new Inbox({ sessionId: "bbbb2222bbbb", name: "bob", device: "test-dev" }, dir);
+  a.send("bbbb2222bbbb", "do it", "task");
+  a.send("bbbb2222bbbb", "50% done", "status");
+  a.send("bbbb2222bbbb", "result body", "result");
+  a.send("bbbb2222bbbb", "lol", "chat");
+  const msgs = b.readOwnInbox(false);
+  assert.deepEqual(
+    msgs.map((m) => `${m.text}:${m.kind}`).sort(),
+    ["do it:task", "50% done:status", "result body:result", "lol:chat"].sort(),
+  );
+  assert.equal(msgs.filter(noteWakes).length, 2, "only task + result may wake");
+  assert.equal(msgs.filter((m) => noteWakes(m)).map((m) => m.kind).sort().join(","), "result,task");
+
+  // hand-crafted legacy note without kind
+  const inboxDir = join(dir, "bbbb2222bbbb", "inbox");
+  writeFileSync(join(inboxDir, "legacy.json"), JSON.stringify({
+    id: "legacy", from: { sessionId: "aaaa1111aaaa", name: "alice", device: "d" },
+    to: "bbbb2222bbbb", text: "old note", sentAt: Date.now(), readAt: null,
+  }), "utf-8");
+  const legacy = b.readOwnInbox(false).find((m) => m.id === "legacy")!;
+  assert.equal(noteKind(legacy), "task");
+  assert.equal(noteWakes(legacy), true);
+
+  // ask/reply default kinds are question/result
+  const ask = a.sendAsk("bbbb2222bbbb", "which?");
+  assert.ok(ask.thread);
+  const reply = b.sendReply("aaaa1111aaaa", ask.thread!, "this one");
+  assert.ok(reply.ok);
+  const askMsg = b.readOwnInbox(false).find((m) => m.type === "ask")!;
+  assert.equal(askMsg.kind, "question");
   rmSync(dir, { recursive: true, force: true });
 });
 

@@ -20,12 +20,37 @@ export interface InboxSender { sessionId: string; name: string; device: string }
 
 export type InboxMessageType = "note" | "ask" | "reply";
 
+/**
+ * Workflow kind of a group message (design v2):
+ *  - task     : asks the recipient to do work (wakes, default for legacy notes)
+ *  - question : expects an answer (wakes)
+ *  - result   : delivered work product (wakes the lead once)
+ *  - status   : progress/heartbeat (does NOT wake; shown as background activity)
+ *  - chat     : social/no-op (does NOT wake; dropped from the work timeline)
+ */
+export type InboxKind = "task" | "status" | "result" | "question" | "chat";
+
+/** Legacy messages have no kind: treat them as task so upgrades never stop work. */
+export function noteKind(m: { kind?: InboxKind | string } | null | undefined): InboxKind {
+  const k = String(m?.kind ?? "").trim().toLowerCase();
+  if (k === "status" || k === "result" || k === "question" || k === "chat" || k === "task") return k;
+  return "task";
+}
+
+/** status/chat are observability only — they must not wake another LLM turn. */
+export function noteWakes(m: { kind?: InboxKind | string } | null | undefined): boolean {
+  const k = noteKind(m);
+  return k !== "status" && k !== "chat";
+}
+
 export interface InboxMessage {
   id: string;
   from: InboxSender;
   to: string;
   /** undefined = "note" (backward compat with pre-protocol messages). */
   type?: InboxMessageType;
+  /** Workflow kind; undefined counts as task (legacy). */
+  kind?: InboxKind;
   /** ask/reply share a thread id so a response is matched to its request. */
   thread?: string;
   /** on an ask: the session id to send the reply back to. */
@@ -63,7 +88,7 @@ export class Inbox {
   private write(
     target: string,
     text: string,
-    opts: { type?: InboxMessageType; thread?: string; replyTo?: string } = {},
+    opts: { type?: InboxMessageType; kind?: InboxKind; thread?: string; replyTo?: string } = {},
   ): { ok: boolean; error?: string; id?: string } {
     const t = (target || "").trim();
     if (!TARGET_RE.test(t)) return { ok: false, error: `Invalid target session id: "${target}"` };
@@ -76,6 +101,7 @@ export class Inbox {
       readAt: null,
     };
     if (opts.type) msg.type = opts.type;
+    if (opts.kind) msg.kind = opts.kind;
     if (opts.thread) msg.thread = opts.thread;
     if (opts.replyTo) msg.replyTo = opts.replyTo;
     const targetDir = join(this.rootDir, t, "inbox");
@@ -89,20 +115,20 @@ export class Inbox {
   }
 
   /** Send a notification message to another instance. Never throws. */
-  send(target: string, text: string): { ok: boolean; error?: string; id?: string } {
-    return this.write(target, text, {});
+  send(target: string, text: string, kind: InboxKind = "task"): { ok: boolean; error?: string; id?: string } {
+    return this.write(target, text, { kind });
   }
 
   /** Ask another instance a question; returns the thread id to await a reply on. */
-  sendAsk(target: string, text: string): { ok: boolean; error?: string; thread?: string } {
+  sendAsk(target: string, text: string, kind: InboxKind = "question"): { ok: boolean; error?: string; thread?: string } {
     const thread = randomUUID();
-    const r = this.write(target, text, { type: "ask", thread, replyTo: this.sender.sessionId });
+    const r = this.write(target, text, { type: "ask", kind, thread, replyTo: this.sender.sessionId });
     return r.ok ? { ok: true, thread } : { ok: false, error: r.error };
   }
 
   /** Reply to an ask, reusing the ask's thread id so the asker can match it. */
-  sendReply(to: string, thread: string, text: string): { ok: boolean; error?: string } {
-    return this.write(to, text, { type: "reply", thread });
+  sendReply(to: string, thread: string, text: string, kind: InboxKind = "result"): { ok: boolean; error?: string } {
+    return this.write(to, text, { type: "reply", kind, thread });
   }
 
   /** Read unread messages, oldest-first. If markRead, stamp readAt and rewrite. */

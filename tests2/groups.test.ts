@@ -194,7 +194,7 @@ test("setGroupAutonomy round-trips; legacy groups default to off", () => {
   // Legacy group (no autonomy key) → off by default (current behavior preserved).
   assert.deepEqual(
     groupAutonomy(getGroup(g.id)!),
-    { mode: "off", patrolIntervalMin: 30, alwaysCooldownMin: 15 },
+    { mode: "off", patrolIntervalMin: 30, alwaysCooldownMin: 15, onMessageCooldownSec: 10, maxTurnsPerHour: 30, maxTokensPerHour: 200_000 },
   );
 
   // on-message — the plan's option 1.
@@ -202,21 +202,21 @@ test("setGroupAutonomy round-trips; legacy groups default to off", () => {
   assert.ok(a1);
   assert.deepEqual(
     groupAutonomy(getGroup(g.id)!),
-    { mode: "on-message", patrolIntervalMin: 30, alwaysCooldownMin: 15 },
+    { mode: "on-message", patrolIntervalMin: 30, alwaysCooldownMin: 15, onMessageCooldownSec: 10, maxTurnsPerHour: 30, maxTokensPerHour: 200_000 },
   );
 
   // patrol + custom interval — partial patches never clear unrelated fields.
   setGroupAutonomy(g.id, { mode: "patrol", patrolIntervalMin: 10 });
   assert.deepEqual(
     groupAutonomy(getGroup(g.id)!),
-    { mode: "patrol", patrolIntervalMin: 10, alwaysCooldownMin: 15 },
+    { mode: "patrol", patrolIntervalMin: 10, alwaysCooldownMin: 15, onMessageCooldownSec: 10, maxTurnsPerHour: 30, maxTokensPerHour: 200_000 },
   );
 
   // always + cooldown.
   setGroupAutonomy(g.id, { mode: "always", alwaysCooldownMin: 5 });
   assert.deepEqual(
     groupAutonomy(getGroup(g.id)!),
-    { mode: "always", patrolIntervalMin: 10, alwaysCooldownMin: 5 },
+    { mode: "always", patrolIntervalMin: 10, alwaysCooldownMin: 5, onMessageCooldownSec: 10, maxTurnsPerHour: 30, maxTokensPerHour: 200_000 },
   );
 
   // back to off.
