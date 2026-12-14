@@ -61,6 +61,7 @@ ourob
 | `/fork` | Fork current session |
 | `/rewind` | Show checkpoints |
 | `/diff` | Show git working tree diff |
+| `/metrics` | Show live telemetry (tokens, cache hit, tools, latency, compression) |
 | `/debug` | Show debug server status |
 | `/instances` | List other running Ouroboros instances (multi-open) |
 | `/send <id> <msg>` | Send a message to another instance's inbox |
@@ -366,6 +367,24 @@ Recipes 是可复用的多步骤工作流。三个自动学习阶段：
 4. Configure callback URL in 企业微信后台 → 应用管理 → 自建应用
 
 Messages from WeChat go through the same ReAct engine as CLI input.
+
+---
+
+## Testing, CI & Observability
+
+```bash
+npm test                 # tests/ + tests2/ (deterministic, no network)
+npm run typecheck        # tsc --noEmit
+npm run test:soak        # deterministic long-run soak (default 120 turns)
+OUROBOROS_SOAK_TURNS=500 npm run test:soak
+OUROBOROS_SOAK_REPORT=soak-report.json npm run test:soak
+```
+
+- **CI** (`.github/workflows/test.yml`): Windows runner, typecheck + legacy tests + tests2 + a 60-turn soak on every push/PR; soak report is uploaded as an artifact.
+- **Nightly soak** (`.github/workflows/soak.yml`): 500 scripted turns at 03:00 UTC, plus manual `workflow_dispatch` with a custom turn count.
+- **Runtime telemetry**: `/metrics` prints LLM calls/tokens/cache hit, tool success/latency, compression triggers, errors, heap and audit ring stats.
+- **Debug server**: `/debug` starts a local HTTP server (Bearer token printed on start); `/api/metrics`, `/api/audit`, `/api/agents`, `/api/tasks`, `/api/hooks` expose the same live data.
+- **Soak scope**: the soak drives the real ReAct loop with a scripted provider, asserting history/audit/heap bounds, compression firing, tool success, token/cache accounting and zero errors. It measures the framework, not model quality; real-provider probes stay behind `OUROBOROS_ALLOW_REAL=1`.
 
 ---
 

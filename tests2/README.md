@@ -1,7 +1,7 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-14 状态：`tests2` **303 条：291 通过 / 12 跳过 / 0 失败**；
-> `tests/` **18/18 通过**；`tsc --noEmit` 通过。
+> 2026-12-14 状态：`tests2` **307 条：295 通过 / 12 跳过 / 0 失败**；
+> `tests/` **18/18 通过**；`tsc --noEmit` 通过；`test:soak` 通过。
 
 ## 为什么这样组织
 
@@ -127,7 +127,16 @@
 > 安全相关的跨文件断言还在：`p1.test.ts`（注入守卫、工作区写/读门禁）、
 > `concurrency-sandbox.test.ts`（危险命令）、`auto-verify.test.ts`（失败输出不污染上下文）。
 
-## P0 / P1 / P1.5 回归对照
+### 9. 观测、CI 与长跑
+
+| 文件 | 层 | 钉住什么 |
+|---|---|---|
+| `telemetry.test.ts` | 🔵 | 真实 telemetry：token/缓存率/工具成功率/p50-p95/压缩/错误/审计环上限；`/api/metrics`、`/api/audit` 的 Bearer 鉴权与真实数据 |
+| `soak-loop.ts` | 🧪 | 脚本化 provider 驱动真 `queryLoop` 跑 N 轮：history/audit/heap 有界、压缩触发、工具 100%、token/cache 记账；输出 soak-report.json |
+
+> `soak-loop.ts` 不带 `.test`，不进 `run-all.ts`；由 `npm run test:soak`、CI 的 60 轮步骤和 nightly 500 轮工作流执行。
+
+## P0–P6 回归对照
 
 | 改动 | 回归测试 |
 |---|---|
@@ -151,6 +160,8 @@
 | 组消息自动回执 + CC 主管 | `group-protocol.test.ts` |
 | 组级滚动小时 turn/token 预算 | `group-budget.test.ts`、`autonomy-gate.test.ts` |
 | ask 超时重试环 | `ask-dedupe.test.ts` |
+| 真实 telemetry + `/metrics` + debug API | `telemetry.test.ts` |
+| 长跑下 history/heap/audit 有界 | `soak-loop.ts` + CI soak 步骤 |
 
 ## 测试设计约定
 
@@ -178,6 +189,10 @@ npx tsx --test tests2/prefix-stability.test.ts
 npx tsx --test tests2/bench-compression-token-ratio.test.ts
 npx tsx --test tests2/bench-fixed-task-completion.test.ts
 
+# 长跑（确定性框架 soak，不联网）
+npm run test:soak
+OUROBOROS_SOAK_TURNS=500 npm run test:soak
+
 # 真机（会启动真实 CLI/模型）
 $env:OUROBOROS_ALLOW_REAL=1
 npx tsx tests2/smoke-multi.ts
@@ -187,8 +202,9 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**303 / 291 pass / 12 skip / 0 fail**（2026-12-14）。
+- `tests2`：**307 / 295 pass / 12 skip / 0 fail**（2026-12-14）。
 - `tests`：**18 / 18 pass**。
+- `test:soak`：120 轮默认通过（20/120 轮实测；CI 60 轮、nightly 500 轮）。
 - 12 条 skip 全部是 N/A 规格，不是隐藏失败：
   - `subtask-notice.test.ts`（7）：本仓库没有 `src/orchestration/subtask-notice.ts`，通知段在 `repl.ts` 内联
   - `subtasks.test.ts`（3）、`task-tree.test.ts`（1）：没有 scout 人格 / `ouroboros:scout`
@@ -203,6 +219,7 @@ npx tsx tests2/smoke-multi.ts
 5. **finish_task 边界**：worker/autonomous 不可见、pending 计划被清空、blocked 状态回传；现在有收尾测试，worker 隔离仍缺。
 6. **真机缓存 A/B**：前缀缓存命中率是手工探针，不在 CI；用固定任务集 + 显式 `thinking` 单独跑。
 7. **未接线模块**：`assembler` / `prompt-budget` / `memory-retriever` 的测试是规格，不是 live 覆盖；接主循环后要把对应用例升级成 🟢。
+8. **P6 观测/CI**：telemetry 目前是进程内指标，没有持久化时序库；`/debug` 只有本地 Bearer API。CI 仍仅 Windows（`p1.test.ts` 依赖 Windows 路径断言）；真机长跑/真实缓存 A/B 不在 CI，soak 是脚本化 provider，不解释为模型质量。
 
 ## 隔离与安全
 

@@ -3,6 +3,14 @@ name: tests
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -23,6 +31,21 @@ jobs:
       # Safety net: even if a case forgets its own isolation, never touch the
       # runner's real %USERPROFILE%\.ouroboros. `runner` is only available in
       # step-level env, not job-level env.
-      - run: npm test
+      - run: npm run test:legacy
         env:
           OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci
+      - run: npm run test:tests2
+        env:
+          OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci
+      # Short deterministic soak on every push: catches history/memory/telemetry
+      # regressions without network or API keys. The nightly workflow runs 500.
+      - run: npm run test:soak
+        env:
+          OUROBOROS_SOAK_TURNS: "60"
+          OUROBOROS_SOAK_REPORT: soak-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soak-report
+          path: soak-report.json
+          if-no-files-found: ignore

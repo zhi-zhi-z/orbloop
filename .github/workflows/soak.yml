@@ -1,0 +1,41 @@
+name: soak
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      turns:
+        description: "Number of scripted turns"
+        required: false
+        default: "500"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: soak-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  soak:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CI: "1"
+      OUROBOROS_SOAK_TURNS: ${{ github.event.inputs.turns || '500' }}
+      OUROBOROS_SOAK_REPORT: soak-report.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run test:soak
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soak-report-nightly
+          path: soak-report.json
+          if-no-files-found: error
