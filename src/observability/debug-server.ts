@@ -39,6 +39,11 @@ export class DebugServer {
     }
   }
 
+  /** Bearer token for API clients (the dashboard prints it on startup). */
+  getAuthToken(): string {
+    return this.authToken;
+  }
+
   start(onPort?: (port: number) => void): void {
     this.server = createServer((req, res) => this.handleRequest(req, res));
     // Port fallback so the second instance's /debug doesn't crash on EADDRINUSE.
@@ -91,11 +96,14 @@ export class DebugServer {
     const m = this.ctx.telemetry?.getMetrics?.();
     if (m && typeof m === "object") return m;
     return {
-      tokens: { totalCompletion: 0 },
-      tools: { successRate: 0 },
-      llm: { p50LatencyMs: 0 },
-      memory: { heapUsedMB: 0 },
-      compression: { triggers: 0 },
+      uptimeMs: 0,
+      tokens: { prompt: 0, completion: 0, total: 0, totalCompletion: 0, cacheHit: 0, cacheMiss: 0, cacheHitRate: 0 },
+      llm: { calls: 0, p50LatencyMs: 0, p95LatencyMs: 0 },
+      tools: { calls: 0, successes: 0, failures: 0, successRate: 0, p50LatencyMs: 0 },
+      compression: { triggers: 0, layers: 0 },
+      errors: { count: 0 },
+      memory: { heapUsedMB: Math.round(process.memoryUsage().heapUsed / 1048576), rssMB: Math.round(process.memoryUsage().rss / 1048576) },
+      audit: { buffered: 0, capacity: 0 },
     };
   }
 
@@ -130,11 +138,14 @@ export class DebugServer {
 <h2>Overview</h2>
 <div>
   <div class="metric"><div class="value">${agents.length}</div><div class="label">Agents</div></div>
-  <div class="metric"><div class="value">${metrics.tokens.totalCompletion.toLocaleString()}</div><div class="label">Tokens</div></div>
-  <div class="metric"><div class="value">${(metrics.tools.successRate * 100).toFixed(1)}%</div><div class="label">Tool Success</div></div>
-  <div class="metric"><div class="value">${metrics.llm.p50LatencyMs}ms</div><div class="label">P50 Latency</div></div>
-  <div class="metric"><div class="value">${metrics.memory.heapUsedMB}MB</div><div class="label">Heap</div></div>
-  <div class="metric"><div class="value">${metrics.compression.triggers}</div><div class="label">Compactions</div></div>
+  <div class="metric"><div class="value">${(metrics.tokens?.total ?? metrics.tokens?.totalCompletion ?? 0).toLocaleString()}</div><div class="label">Tokens</div></div>
+  <div class="metric"><div class="value">${((metrics.tools?.successRate ?? 0) * 100).toFixed(1)}%</div><div class="label">Tool Success</div></div>
+  <div class="metric"><div class="value">${metrics.llm?.p50LatencyMs ?? 0}ms</div><div class="label">LLM P50</div></div>
+  <div class="metric"><div class="value">${((metrics.tokens?.cacheHitRate ?? 0) * 100).toFixed(1)}%</div><div class="label">Cache Hit</div></div>
+  <div class="metric"><div class="value">${metrics.llm?.calls ?? 0}</div><div class="label">LLM Calls</div></div>
+  <div class="metric"><div class="value">${metrics.errors?.count ?? 0}</div><div class="label">Errors</div></div>
+  <div class="metric"><div class="value">${metrics.memory?.heapUsedMB ?? 0}MB</div><div class="label">Heap</div></div>
+  <div class="metric"><div class="value">${metrics.compression?.triggers ?? 0}</div><div class="label">Compactions</div></div>
 </div>
 
 <h2>Agents (${agents.length})</h2>

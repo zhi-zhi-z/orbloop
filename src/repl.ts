@@ -87,6 +87,7 @@ import {
 import { readTranscriptSummary } from "./session/transcript-summary.js";
 import { GitIntegration } from "./project/git.js";
 import { DebugServer } from "./observability/debug-server.js";
+import { TelemetryCollector } from "./observability/telemetry.js";
 import { Blackboard, type InstanceInfo } from "./coordination/blackboard.js";
 import { Inbox, noteKind, noteWakes, type InboxKind } from "./coordination/inbox.js";
 import { Responder } from "./coordination/responder.js";
@@ -105,8 +106,12 @@ export const ENGINE_MODE = process.env.OUROBOROS_ENGINE === "1";
 function p(s:string){(ENGINE_MODE?process.stderr:process.stdout).write(s)}
 function ln(s:string){(ENGINE_MODE?process.stderr:process.stdout).write(s+"\n")}
 
+/** Process-wide real telemetry: LLM/tool/compression metrics + bounded audit ring. */
+const telemetry = new TelemetryCollector();
+
 /** Append an event to the session transcript (no-op if not initialized). Never throws. */
 function logEvent(type: string, payload: any): void {
+  try { telemetry.recordEvent(type, payload); } catch { /* telemetry must never break the loop */ }
   if (!transcript) return;
   try {
     transcript.append({ eventId: randomUUID(), type: type as any, timestamp: performance.now(), sessionId, causalChainId: randomUUID(), payload } as any);
@@ -1469,6 +1474,7 @@ ${toolIndex}`;
           lastCompressionEvents = res.events;
           if (res.compressed) {
             messages.splice(0, messages.length, ...res.messages as any[]);
+            telemetry.recordCompression(res.events.length);
             for (const ev of res.events) ln(`  ${A.dim}⧗ pre-call compressed [${ev.layer}]: ${ev.detail}${A.R}`);
             logEvent("CONTEXT_COMPRESSED", { events: res.events, description: res.description });
             // Desktop token ring = CURRENT context occupancy. Push the shrunken
@@ -1485,6 +1491,7 @@ ${toolIndex}`;
       // AbortController for Ctrl+C interrupt
       const ac=new AbortController(); abortCurrent=()=>ac.abort();
       if (stepNum > 1) ln(""); // visually separate each turn's LLM output block
+      const llmStart = Date.now();
       const s=provider.call({messages,systemPrompt,temperature:coordTemp,maxTokens:coordMaxTok,thinking:coordThinking,tools:tools.length>0?tools:undefined,toolChoice:"auto",signal:ac.signal});
       try{
         for await(const c of s){
@@ -1503,6 +1510,7 @@ ${toolIndex}`;
         }
       }catch(e2:any){if(e2.name==="AbortError"){ln(`  ${A.y}Interrupted${A.R}`);break;}throw e2;}
       p("\n");abortCurrent=null;
+      const llmMs = Date.now() - llmStart;
       finalText+=turnText;
       if (turnTokens > 0) ln(`  ${A.dim}⧗ turn: ${turnTokens} tokens${A.R}`);
       if (turnCacheHitTokens > 0) {
@@ -1520,6 +1528,14 @@ ${toolIndex}`;
         ...(turnCacheHitTokens > 0 ? { cacheHitTokens: turnCacheHitTokens } : {}),
         ...(turnCacheMissTokens > 0 ? { cacheMissTokens: turnCacheMissTokens } : {}),
       } : undefined;
+      telemetry.recordLlmCall({
+        promptTokens: turnPromptTokens,
+        completionTokens: turnCompletionTokens,
+        totalTokens: turnTokens,
+        cacheHitTokens: turnCacheHitTokens,
+        cacheMissTokens: turnCacheMissTokens,
+        durationMs: llmMs,
+      });
       logEvent("LLM_RESPONSE_COMPLETE", { fullText: turnText, finishReason: toolCalls.length > 0 ? "tool_calls" : "stop", prefixHash, ...(turnUsage ? { usage: turnUsage } : {}) });
       // Persist the running per-session total in meta.json so the desktop budget
       // dashboard's cumulative/last columns survive app restarts.
@@ -1651,6 +1667,7 @@ ${toolIndex}`;
           r = { success: true, output: `Task finished: ${finishSummary}` };
         } else {
           const taskAborts = new Set<() => void>();
+          const toolStart = Date.now();
           // A bash call may write files whose paths never appear on its command
           // line — inline code (`python -c "…img.save('x.png')"`), heredocs,
           // generators. Snapshot the tree it runs in and diff after success to
@@ -1673,6 +1690,7 @@ ${toolIndex}`;
               : { success: false, output: "", error: "no executor" };
           } catch (e: any) { r = { success: false, output: "", error: e.message }; }
           finally { for (const cb of taskAborts) abortSet.delete(cb); }
+          telemetry.recordTool({ name: item.fqn, success: !!r?.success, durationMs: Date.now() - toolStart });
           if (_bashBefore && r?.success) {
             try {
               for (const ch of diffDirTree(_bashBefore, snapshotDirTree(_bashCwd))) {
@@ -1825,6 +1843,7 @@ ${toolIndex}`;
 
 	      // Max recoveries → persist failure memory
 	      ln(`  ${A.r}✕ Failed after ${recoveryAttempts} recoveries: ${rootCause}${A.R}`);
+	      telemetry.recordError(rootCause);
 	      errToChat(`模型调用失败、重试后仍无效：${rootCause}（${errMsg.slice(0,160)}）。`);
 	      try {
 	        memoryStorage?.write({ fact: `Avoid: ${rootCause}`, category: "correction", scope: `project:${sessionId}`, source: { agentId: "coordinator", sessionId }, confidence: "auto_high" } as any);
@@ -2002,6 +2021,7 @@ async function slash(input:string):Promise<boolean>{
     ln(`  ${A.w}/fork${A.R}           ${A.D}Fork current session${A.R}`);
     ln(`  ${A.w}/rewind${A.R}         ${A.D}Show checkpoints${A.R}`);
     ln(`  ${A.w}/diff${A.R}           ${A.D}Show git working tree diff${A.R}`);
+    ln(`  ${A.w}/metrics${A.R}        ${A.D}Show live telemetry (tokens, tools, latency, compression)${A.R}`);
     ln(`  ${A.w}/debug${A.R}          ${A.D}Show debug server status${A.R}`);
     ln(`  ${A.w}/instances${A.R}      ${A.D}List other running instances${A.R}`);
     ln(`  ${A.w}/groups${A.R}         ${A.D}List agent groups + your membership${A.R}`);
@@ -2151,16 +2171,21 @@ async function slash(input:string):Promise<boolean>{
     }
     return true;
   }
+  if(parsed.command==="/metrics"){
+    const m=telemetry.getMetrics();
+    ln(`  ${A.w}Telemetry${A.R} ${A.D}(uptime ${Math.round(m.uptimeMs/1000)}s)${A.R}`);
+    ln(`  ${A.D}LLM calls: ${m.llm.calls} | tokens: ${m.tokens.total} (prompt ${m.tokens.prompt} / completion ${m.tokens.completion}) | cache hit ${(m.tokens.cacheHitRate*100).toFixed(1)}% (${m.tokens.cacheHit}/${m.tokens.cacheHit+m.tokens.cacheMiss})${A.R}`);
+    ln(`  ${A.D}LLM latency p50 ${m.llm.p50LatencyMs}ms / p95 ${m.llm.p95LatencyMs}ms | tools: ${m.tools.calls} calls, ${(m.tools.successRate*100).toFixed(1)}% ok, ${m.tools.failures} failed, p50 ${m.tools.p50LatencyMs}ms${A.R}`);
+    ln(`  ${A.D}Compression triggers: ${m.compression.triggers} (${m.compression.layers} layers) | errors: ${m.errors.count} | heap ${m.memory.heapUsedMB}MB | audit ${m.audit.buffered}/${m.audit.capacity}${A.R}`);
+    return true;
+  }
   if(parsed.command==="/debug"){
     if(!debugServer){
       try{
-        // telemetry/audit don't exist in the loop yet — adapt tokenRate + process memory
-        const telemetry={getMetrics:()=>({tokens:{totalCompletion:tokenRate},tools:{successRate:1},llm:{p50LatencyMs:0},memory:{heapUsedMB:Math.round(process.memoryUsage().heapUsed/1048576)},compression:{triggers:0}})};
-        const audit={getRecent:()=>[]};
-        debugServer=new DebugServer({agentRegistry,bus,tasks:taskRegistry,hookRegistry,telemetry,audit},9877);
+        debugServer=new DebugServer({agentRegistry,bus,tasks:taskRegistry,hookRegistry,telemetry,audit:{getRecent:(n?:number)=>telemetry.getAudit(n??50)}},9877);
         debugServer.start();
         ln(`  ${A.g}✓ Debug server started${A.R}`);
-        ln(`  ${A.D}Token printed above. /api/agents · /api/tasks · /api/metrics · /api/hooks${A.R}`);
+        ln(`  ${A.D}Token printed above. /api/agents · /api/tasks · /api/metrics · /api/audit · /api/hooks${A.R}`);
       }catch(e:any){ln(`  ${A.r}✕ Failed to start: ${e.message}${A.R}`);}
     }else{ln(`  ${A.D}Debug server already running${A.R}`);}
     return true;
@@ -3377,7 +3402,7 @@ function runRepl(): void {
     completer: (line: string) => {
       const hits: string[] = [];
       // Commands
-      const cmds = ["/help","/memory","/sessions","/resume","/skills","/install","/checkpoint","/switch","/diff","/debug","/instances","/groups","/group-sync","/send","/clear","/exit","/quit"];
+      const cmds = ["/help","/memory","/sessions","/resume","/skills","/install","/checkpoint","/switch","/diff","/metrics","/debug","/instances","/groups","/group-sync","/send","/clear","/exit","/quit"];
       if (line.startsWith("/")) {
         for (const c of cmds) if (c.startsWith(line)) hits.push(c);
       }
@@ -3543,5 +3568,6 @@ if (process.env.OUROBOROS_TEST === "1") {
     setSessionId(id: string) { sessionId = id; },
     saveSessionState() { saveSessionState(); },
     setTodos(list: any[]) { todoList = list; },
+    telemetry() { return telemetry; },
   };
 }
