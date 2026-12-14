@@ -3,13 +3,21 @@
 // =============================================================================
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { dataPath } from "../data-home.js";
 import { listenFallback } from "../coordination/listen-fallback.js";
 import type { AgentRegistry } from "../agents/registry.js";
 import type { EventBus } from "../bus/event-bus.js";
 import type { TaskRegistry } from "../orchestration/task-registry.js";
+
+/** Escape untrusted strings before interpolating into the dashboard HTML. */
+function esc(value: unknown): string {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => (
+    ch === "&" ? "&amp;" : ch === "<" ? "&lt;" : ch === ">" ? "&gt;" : ch === '"' ? "&quot;" : "&#39;"
+  ));
+}
 
 export interface DebugServerContext {
   agentRegistry?: AgentRegistry;
@@ -24,18 +32,24 @@ export class DebugServer {
   private server: ReturnType<typeof createServer> | null = null;
   private ctx: DebugServerContext;
   private port: number;
+  private actualPort: number | null = null;
   private authToken: string;
 
   constructor(ctx: DebugServerContext, port: number = 9876) {
     this.ctx = ctx;
     this.port = port;
 
-    // Auth token from file or generate
+    // Stable per-profile token: reuse debug.token when present, otherwise
+    // generate a fresh random token and persist it (0600) so a restart does not
+    // invalidate bookmarks/tooling.
     const tokenPath = dataPath("debug.token");
-    if (existsSync(tokenPath)) {
-      this.authToken = readFileSync(tokenPath, "utf-8").trim();
+    let existing = "";
+    try { if (existsSync(tokenPath)) existing = readFileSync(tokenPath, "utf-8").trim(); } catch { /* regenerate */ }
+    if (existing) {
+      this.authToken = existing;
     } else {
-      this.authToken = `debug-${Math.random().toString(36).slice(2, 10)}`;
+      this.authToken = `debug-${randomBytes(16).toString("hex")}`;
+      try { writeFileSync(tokenPath, this.authToken, { encoding: "utf-8", mode: 0o600 }); } catch { /* token is still printed */ }
     }
   }
 
@@ -44,11 +58,17 @@ export class DebugServer {
     return this.authToken;
   }
 
+  /** Actual bound port (may differ from the preferred port after EADDRINUSE fallback). */
+  getPort(): number {
+    return this.actualPort ?? this.port;
+  }
+
   start(onPort?: (port: number) => void): void {
     this.server = createServer((req, res) => this.handleRequest(req, res));
     // Port fallback so the second instance's /debug doesn't crash on EADDRINUSE.
     listenFallback(this.server, this.port, { name: "Debug", host: "127.0.0.1", onPort: (p) => {
-      process.stderr.write(`[Debug] Dashboard at http://localhost:${p}\n`);
+      this.actualPort = p;
+      process.stderr.write(`[Debug] Dashboard at http://localhost:${p}/?token=${this.authToken}\n`);
       process.stderr.write(`[Debug] Token: ${this.authToken}\n`);
       onPort?.(p);
     } });
@@ -62,31 +82,40 @@ export class DebugServer {
   }
 
   private handleRequest(req: IncomingMessage, res: ServerResponse): void {
-    // CORS
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+    // No wildcard CORS: the dashboard is same-origin, CLI/scripts use curl or
+    // explicit headers. A browser on another origin must not read this API.
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "no-store");
 
     if (req.method === "OPTIONS") { res.writeHead(204); res.end(); return; }
 
-    const url = req.url ?? "/";
+    let url: URL;
+    try { url = new URL(req.url ?? "/", "http://127.0.0.1"); }
+    catch { res.writeHead(400); res.end("Bad request"); return; }
+    const path = url.pathname;
 
-    // Auth check (skip for root HTML page)
-    if (url !== "/" && url !== "/favicon.ico") {
-      const auth = req.headers["authorization"];
-      if (!auth || auth !== `Bearer ${this.authToken}`) {
-        res.writeHead(401, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "Unauthorized. Use Authorization: Bearer <token>" }));
-        return;
-      }
+    if (path === "/favicon.ico") { res.writeHead(204); res.end(); return; }
+
+    // Every data-bearing route is authenticated. The root HTML needs a token
+    // too: browsers cannot send an Authorization header on navigation, so the
+    // dashboard URL carries ?token=...; APIs accept the Bearer header (and, for
+    // tooling/convenience, the same query token).
+    const auth = req.headers["authorization"];
+    const queryToken = url.searchParams.get("token");
+    const authorized = auth === `Bearer ${this.authToken}` || queryToken === this.authToken;
+    if (!authorized) {
+      res.writeHead(401, { "Content-Type": "application/json", "WWW-Authenticate": 'Bearer realm="ouroboros-debug"' });
+      res.end(JSON.stringify({ error: "Unauthorized. Open the tokenized Dashboard URL or send Authorization: Bearer <token>" }));
+      return;
     }
 
-    switch (url) {
+    switch (path) {
       case "/": return this.serveDashboard(res);
       case "/api/agents": return this.serveJson(res, this.getAgents());
       case "/api/tasks": return this.serveJson(res, this.getTasks());
       case "/api/metrics": return this.serveJson(res, this.getMetrics());
       case "/api/audit": return this.serveJson(res, this.ctx.audit?.getRecent?.(50) ?? []);
-      case "/api/hooks": return this.serveJson(res, this.ctx.hookRegistry?.list() ?? []);
+      case "/api/hooks": return this.serveJson(res, this.ctx.hookRegistry?.list?.() ?? []);
       default: res.writeHead(404); res.end("Not found");
     }
   }
@@ -151,15 +180,15 @@ export class DebugServer {
 <h2>Agents (${agents.length})</h2>
 ${agents.map((a: any) =>
   `<div class="card agent-${a.state === 'active' ? 'busy' : 'ok'}">
-    <strong>${a.id}</strong> [${a.state}]
-    Type: ${a.type} | Turns: ${a.turns ?? 0} | Tokens: ${a.tokens ?? 0}
+    <strong>${esc(a.id)}</strong> [${esc(a.state)}]
+    Type: ${esc(a.type)} | Turns: ${esc(a.turns ?? 0)} | Tokens: ${esc(a.tokens ?? 0)}
   </div>`
 ).join("") || "<div class='card'>No agents</div>"}
 
 <h2>Tasks (${tasks.length})</h2>
 <table><tr><th>ID</th><th>Status</th><th>Agent</th><th>Description</th></tr>
 ${tasks.map((t: any) =>
-  `<tr><td>${t.taskId}</td><td>${t.status}</td><td>${t.assignedAgentId ?? '-'}</td><td>${t.description?.slice(0, 60) ?? ''}</td></tr>`
+  `<tr><td>${esc(t.taskId)}</td><td>${esc(t.status)}</td><td>${esc(t.assignedAgentId ?? '-')}</td><td>${esc(String(t.description ?? '').slice(0, 60))}</td></tr>`
 ).join("") || "<tr><td colspan=4>No tasks</td></tr>"}</table>
 
 <p style="color:#aaa;margin-top:32px;font-size:12px">

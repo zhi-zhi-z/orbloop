@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TelemetryCollector } from "../src/observability/telemetry.js";
@@ -69,13 +69,17 @@ test("telemetry: reset clears counters and audit", () => {
   assert.equal(m.audit.buffered, 0);
 });
 
-test("debug server: /api/metrics and /api/audit require the bearer token", async () => {
+test("debug server: root and APIs are authenticated, no wildcard CORS, dashboard HTML escapes data", async () => {
   const home = mkdtempSync(join(tmpdir(), "ouro-debug-"));
   process.env.OUROBOROS_DATA_HOME = home;
   const t = new TelemetryCollector();
   t.recordLlmCall({ promptTokens: 10, completionTokens: 5, totalTokens: 15, cacheHitTokens: 5, cacheMissTokens: 5, durationMs: 7 });
   t.recordEvent("TEST_EVENT", { ok: true });
-  const server = new DebugServer({ telemetry: t, audit: { getRecent: (n?: number) => t.getAudit(n ?? 50) } }, 0);
+  const server = new DebugServer({
+    telemetry: t,
+    audit: { getRecent: (n?: number) => t.getAudit(n ?? 50) },
+    tasks: { getAllTasks: () => [{ taskId: "t1", status: "active", assignedAgentId: "a", description: "<script>alert(1)</script>" }] } as any,
+  }, 0);
 
   const port = await new Promise<number>((resolve, reject) => {
     try {
@@ -85,8 +89,30 @@ test("debug server: /api/metrics and /api/audit require the bearer token", async
   });
   try {
     const base = `http://127.0.0.1:${port}`;
+    assert.equal(server.getPort(), port);
+    // Token is persisted (0600) so restarts keep the same token.
+    assert.ok(existsSync(join(home, "debug.token")));
+    assert.equal(readFileSync(join(home, "debug.token"), "utf-8").trim(), server.getAuthToken());
+
+    // Root used to be unauthenticated and embedded real metrics/agents/tasks.
+    const rootUnauth = await fetch(`${base}/`);
+    assert.equal(rootUnauth.status, 401);
+    assert.equal(rootUnauth.headers.get("access-control-allow-origin"), null, "no wildcard CORS");
+    const rootUnauthBody = await rootUnauth.text();
+    assert.ok(!rootUnauthBody.includes("Ouroboros Debug Dashboard"), "unauthenticated root must not leak dashboard data");
+
+    const urlWithToken = `${base}/?token=${server.getAuthToken()}`;
+    const root = await fetch(urlWithToken);
+    assert.equal(root.status, 200);
+    assert.equal(root.headers.get("access-control-allow-origin"), null);
+    const html = await root.text();
+    assert.ok(html.includes("Ouroboros Debug Dashboard"));
+    assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), "task description must be HTML-escaped");
+    assert.ok(!html.includes("<script>alert(1)</script>"), "raw script must not reach the dashboard");
+
     const unauth = await fetch(`${base}/api/metrics`);
     assert.equal(unauth.status, 401);
+    assert.equal(unauth.headers.get("access-control-allow-origin"), null);
 
     const headers = { Authorization: `Bearer ${server.getAuthToken()}` };
     const metricsRes = await fetch(`${base}/api/metrics`, { headers });

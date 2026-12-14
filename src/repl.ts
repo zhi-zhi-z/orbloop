@@ -2182,11 +2182,13 @@ async function slash(input:string):Promise<boolean>{
     if(!debugServer){
       try{
         debugServer=new DebugServer({agentRegistry,bus,tasks:taskRegistry,hookRegistry,telemetry,audit:{getRecent:(n?:number)=>telemetry.getAudit(n??50)}},9877);
-        debugServer.start();
-        ln(`  ${A.g}✓ Debug server started${A.R}`);
-        ln(`  ${A.D}Token printed above. /api/agents · /api/tasks · /api/metrics · /api/audit · /api/hooks${A.R}`);
+        debugServer.start((p)=>{
+          ln(`  ${A.g}✓ Debug server started${A.R}`);
+          ln(`  ${A.D}Dashboard: http://localhost:${p}/?token=${debugServer!.getAuthToken()}${A.R}`);
+          ln(`  ${A.D}API (Authorization: Bearer <token>): /api/agents · /api/tasks · /api/metrics · /api/audit · /api/hooks${A.R}`);
+        });
       }catch(e:any){ln(`  ${A.r}✕ Failed to start: ${e.message}${A.R}`);}
-    }else{ln(`  ${A.D}Debug server already running${A.R}`);}
+    }else{ln(`  ${A.D}Debug server already running: http://localhost:${debugServer.getPort()}/?token=${debugServer.getAuthToken()}${A.R}`);}
     return true;
   }
   if(parsed.command==="/instances"){

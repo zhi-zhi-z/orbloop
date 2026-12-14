@@ -387,7 +387,7 @@ OUROBOROS_SOAK_REPORT=soak-report.json npm run test:soak
 - **CI** (`.github/workflows/test.yml`): Windows runner, typecheck + legacy tests + tests2 + a 60-turn soak on every push/PR; soak report is uploaded as an artifact.
 - **Nightly soak** (`.github/workflows/soak.yml`): 500 scripted turns at 03:00 UTC, plus manual `workflow_dispatch` with a custom turn count.
 - **Runtime telemetry**: `/metrics` prints LLM calls/tokens/cache hit, tool success/latency, compression triggers, errors, heap and audit ring stats.
-- **Debug server**: `/debug` starts a local HTTP server (Bearer token printed on start); `/api/metrics`, `/api/audit`, `/api/agents`, `/api/tasks`, `/api/hooks` expose the same live data.
+- **Debug server**: `/debug` starts a local HTTP server bound to `127.0.0.1`; the startup line prints a tokenized dashboard URL (`/?token=...`). All routes are authenticated — APIs use `Authorization: Bearer <token>` or the query token — there is no wildcard CORS, and dashboard data is HTML-escaped. `/api/metrics`, `/api/audit`, `/api/agents`, `/api/tasks`, `/api/hooks` expose live data.
 - **Soak scope**: the soak drives the real ReAct loop with a scripted provider, asserting history/audit/heap bounds, compression firing, tool success, token/cache accounting and zero errors. It measures the framework, not model quality; real-provider probes stay behind `OUROBOROS_ALLOW_REAL=1`.
 
 ---
