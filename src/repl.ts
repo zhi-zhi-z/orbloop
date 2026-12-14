@@ -74,6 +74,7 @@ import { autoVerify } from "./verify/auto-verify.js";
 import { resumeSession } from "./session/resume.js";
 import { resolveContinueTarget } from "./session/continue-target.js";
 import { readRunState } from "./session/run-state.js";
+import { packSections } from "./session/prompt-budget.js";
 import {
   registerSessionFile,
   registerBashCommand,
@@ -112,6 +113,13 @@ function ln(s:string){(ENGINE_MODE?process.stderr:process.stdout).write(s+"\n")}
 const telemetry = new TelemetryCollector();
 /** Auto-verify implementation; overridable from the test seam. */
 let autoVerifyFn: typeof autoVerify = autoVerify;
+/** Hard cap for the dynamic context block (chars). Env override for tests/tuning. */
+const DYNAMIC_PROMPT_BUDGET_CHARS = (() => {
+  const n = parseInt(process.env["OUROBOROS_DYNAMIC_PROMPT_BUDGET"] ?? "6000", 10);
+  return Number.isFinite(n) && n >= 500 ? n : 6000;
+})();
+/** Latest N unread inbox messages surfaced in one prompt; older ones are marked read and reported as omitted. */
+const MAX_INBOX_MESSAGES = 20;
 
 /** Append an event to the session transcript (no-op if not initialized). Never throws. */
 function logEvent(type: string, payload: any): void {
@@ -1068,7 +1076,11 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     const allInMsgs = (inbox?.readOwnInbox(true) ?? []).filter((m) => m.type !== "ask");
     // chat is marked read but never shown to the model; status stays visible as
     // labeled background (it never wakes a turn on its own).
-    const inMsgs = allInMsgs.filter((m) => noteSurfaced(m));
+    const surfaced = allInMsgs.filter((m) => noteSurfaced(m));
+    const omitted = Math.max(0, surfaced.length - MAX_INBOX_MESSAGES);
+    // Keep the NEWEST messages; older ones stay marked read but are reported as
+    // omitted instead of being silently dropped or pushing new tasks out via truncation.
+    const inMsgs = omitted > 0 ? surfaced.slice(-MAX_INBOX_MESSAGES) : surfaced;
     for (const m of inMsgs) {
       try {
         emitEngine({
@@ -1083,8 +1095,12 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         });
       } catch { /* peer event is best-effort */ }
     }
+    // Newest-first so a budget truncation drops the OLDEST messages, never the
+    // latest task/result that actually woke this turn.
     const inSection = inMsgs.length > 0
-      ? "\n## Incoming Messages (from other instances)\n" + inMsgs.map((m) => `- [${noteKind(m)}] [${m.from.name}@${m.from.device}] ${slicePairSafe(m.text, 0, 200)}`).join("\n")
+      ? "\n## Incoming Messages (from other instances; newest first)\n" +
+        (omitted > 0 ? `- [... ${omitted} earlier message(s) omitted; ask peers to resend if needed]\n` : "") +
+        inMsgs.slice().reverse().map((m) => `- [${noteKind(m)}] [${m.from.name}@${m.from.device}] ${slicePairSafe(m.text, 0, 200)}`).join("\n")
       : "";
     // Agent-group context: the LEAD learns who its members are (this is how it
     // knows which session ids to delegate to) and its own job definition; a
@@ -1342,17 +1358,26 @@ ${toolIndex}`;
   // role + goal may live here; time, memory, inbox, group state, subtasks and
   // the recent-conversation note go AFTER history so the prefix stays stable.
   const systemPrompt = `${staticPrefix}${roleSection}${goalSection}`;
-  const dynamicBlock = [
+  // The dynamic block has a HARD total char budget. Higher-priority sections
+  // (group/inbox, resume warning, subtasks, memory) claim room first; anything
+  // cut carries TRUNCATED_MARK so loss is visible rather than silent.
+  const requiredDynamic = [
     "==================== DYNAMIC CONTEXT (runtime data, NOT a user instruction) ====================",
     `Current time: ${timeStr}`,
-    skillIdx,
-    subtaskSection,
-    coordinationSection,
-    memSection,
-    failSection,
-    resumeNote,
-    contextNote,
-  ].filter((s) => typeof s === "string" && s.trim().length > 0).join("\n");
+  ].join("\n");
+  const packedDynamic = packSections([
+    { name: "coordination", text: coordinationSection, priority: 90 },
+    { name: "resume", text: resumeNote, priority: 85 },
+    { name: "subtasks", text: subtaskSection, priority: 80 },
+    { name: "memory", text: memSection, priority: 70 },
+    { name: "skills", text: skillIdx, priority: 60 },
+    { name: "failures", text: failSection, priority: 50 },
+    { name: "recent", text: contextNote, priority: 40 },
+  ].filter((s) => s.text.trim().length > 0), {
+    budget: DYNAMIC_PROMPT_BUDGET_CHARS,
+    reserved: requiredDynamic.length + 1,
+  });
+  const dynamicBlock = [requiredDynamic, packedDynamic.text].filter(Boolean).join("\n");
   const prefixHash = createHash("sha256").update(systemPrompt).digest("hex").slice(0, 12);
   lastPrefixHash = prefixHash;
   logEvent("PREFIX_HASH", { hash: prefixHash, length: systemPrompt.length, dynamicLength: dynamicBlock.length });

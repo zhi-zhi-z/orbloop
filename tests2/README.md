@@ -1,15 +1,15 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-14 状态：`tests2` **340 条：328 通过 / 12 跳过 / 0 失败**；
-> `tests/` **18/18 通过**；`tsc --noEmit` 通过；`test:soak` 通过。
+> 2026-12-15 状态：`tests2` **333 条：321 通过 / 12 跳过 / 0 失败**；
+> `tests/` **15/15 通过**；`tsc --noEmit` 通过；`test:soak` 通过。
 
 ## 为什么这样组织
 
 这个目录不再按“源码模块”平铺归档，而是按**接缝与不变量**组织。
 
 原因是这个仓库真实踩过的坑：模块写好了，不代表它在运行时路径上生效。
-比如 `ContextAssembler`、`prompt-budget`、`KeywordRetriever` 都有完整实现和测试，
-但主循环并没有调用它们；`history-budget` 写好了，40 条 FIFO 却还在主循环里。
+比如 `history-budget` 写好了，40 条 FIFO 却还在主循环里；旧的 `ContextAssembler` / `KeywordRetriever` 与主循环并行存在、从未被调用（已删除）。
+现在 `prompt-budget` 已接入动态上下文块，由 `prompt-budget-wire.test.ts` 证明接线。
 所以 tests2 的判断标准是：
 
 1. **能证明接线**：优先走真实 `queryLoop` / engine seam，而不是只测模块函数。
@@ -46,8 +46,8 @@
 | `context-summarize.test.ts` | 🔵/⚪ | `summarizeHistory`、digest、压缩 L1 offload；部分函数尚未接 live 管线 |
 | `compaction-summary.test.ts` | ⚪/🔵 | 摘要封顶、硬截断、只留最新一条、summarizer 失败回退 snip |
 | `context-summary-replay.test.ts` | ⚪/🔵 | 摘要行落盘/回放；恢复时只留最新一条 `SUMMARY_TAG` 行 |
-| `prompt-budget.test.ts` | ⚪ | `packSections` 的硬预算/截断标记；**尚未接主循环**，是规格测试 |
-| `assembler.test.ts` | ⚪ | `ContextAssembler` 四段式顺序/策略/缓存；**尚未接主循环**，是规格测试 |
+| `prompt-budget.test.ts` | 🔵 | `packSections` 的硬预算/优先级/reserved/截断标记/边界 |
+| `prompt-budget-wire.test.ts` | 🟢 | 真 `queryLoop` 动态块硬预算：高优先级 inbox 保留、最新消息优先、截断有标记、超量旧消息显式 omitted、chat 不进块 |
 | `loop.test.ts` | 🟢 | 真 ReAct 循环：工具执行、压缩在线、重复工具硬停、400 回滚、图片历史 |
 | `bench-compression-token-ratio.test.ts` | 🧪 | 固定语料下 L1–L5 的压缩比，验证“压得下去且没有越滚越长” |
 
@@ -75,7 +75,6 @@
 | `memory-migration.test.ts` | 🟢 | dry-run/apply 按 owner 拆分、备份、tombstone、幂等；并发迁移合并 tombstone；target 预存同 id 也 tombstone；`--rollback` 恢复 legacy/清理 session facts/tombstone |
 | `memory-storage.test.ts` | 🔵 | update/remove/reload 合并；删除是终态，peer 写入不能复活 |
 | `memory-extractor.test.ts` | 🔵 | 纠正/项目事实/偏好/代码风格提取时的 scope 与 confidence |
-| `memory-retriever.test.ts` | ⚪ | `KeywordRetriever` 的衰减/置信度/访问加权；**尚未接主循环**，是规格测试 |
 
 ### 4. 多实例协同
 
@@ -160,6 +159,7 @@
 | query 只返回关键词命中的记忆 | `memory-storage.test.ts` |
 | provider 前缀缓存字段 | `openai-provider.test.ts` |
 | 稳定前缀 + 动态块后置 | `prefix-stability.test.ts` |
+| 动态块总预算 / inbox 最新优先 | `prompt-budget-wire.test.ts` |
 | 压缩层顺序 L1→L3→L4→L5→L2 | `compression-pipeline.test.ts` |
 | 显式 `thinking: auto/disabled/enabled` | `openai-provider.test.ts`、`prefix-stability.test.ts` |
 | 目标/计划在 resume 后恢复 | `run-state.test.ts`、`run-state-write.test.ts`、`run-state-resume.test.ts` |
@@ -218,8 +218,8 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**340 / 328 pass / 12 skip / 0 fail**（2026-12-14）。
-- `tests`：**18 / 18 pass**。
+- `tests2`：**333 / 321 pass / 12 skip / 0 fail**（2026-12-15）。
+- `tests`：**15 / 15 pass**（删除 `tests/assembler.test.ts` 后）。
 - `test:soak`：默认 120 轮 + 20 group cycles 通过；实测 loop 20/60/120/500 轮、group 5/20 cycles（CI 60+20、nightly 500+50）；120 轮含 transcript 822 行/318KB 且 resume 480 msgs；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
 - 12 条 skip 全部是 N/A 规格，不是隐藏失败：
   - `subtask-notice.test.ts`（7）：本仓库没有 `src/orchestration/subtask-notice.ts`，通知段在 `repl.ts` 内联
@@ -234,7 +234,7 @@ npx tsx tests2/smoke-multi.ts
 4. **迁移回滚边界**：并发 apply 和常规 `--rollback` 已测；若迁移前 target 已有同 id、或迁移后又在 session 里编辑过该 id，rollback 仍会按 tombstone 视为迁移产物删除——需要更细的“迁移 manifest”才能区分。
 5. **blocked 状态模型**：`finish_task(blocked)` 写事件/清 plan；auto-verify 两次失败取消 step。目前没有持久的 `blocked` todo/task 状态；state 里仍是 `cancelled`/`failed`，展示依赖事件与摘要。
 6. **真机缓存 A/B**：前缀缓存命中率是手工探针，不在 CI；用固定任务集 + 显式 `thinking` 单独跑。
-7. **未接线模块**：`assembler` / `prompt-budget` / `memory-retriever` 的测试是规格，不是 live 覆盖；接主循环后要把对应用例升级成 🟢。
+7. **死代码清理已完成**：`ContextAssembler` / `KeywordRetriever` 及其 spec 测试已删除（保留 `MemoryRetriever` 接口）；`prompt-budget` 已接入动态块。后续若做 embedding，应实现新的语义 retriever，而不是恢复旧的关键词二次排序。
 8. **P6 观测/CI**：telemetry 目前是进程内指标，没有持久化时序库；`/debug` 只有本地 Bearer API。CI 仍仅 Windows（产品 Windows 优先；`subtasks-security.test.ts` 依赖 Windows 路径断言）；真机长跑/真实缓存 A/B 不在 CI，soak 是脚本化 provider + 真实磁盘 transcript/inbox，不解释为模型质量。
 9. **continue 启动端到端**：目标解析/live 保护和 `applyRunState` 有单测，但 `ourob continue` 完整拉起 pinned session 的 CLI 端到端仍靠手工；需要 fake provider 的启动 smoke。
 10. **resume/continue 语义**：`resume` 是 fork 到新 session，`continue` 是复用旧 session；两者会长期并存，需在命令帮助里保持区分。

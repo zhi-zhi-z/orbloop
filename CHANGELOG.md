@@ -2,6 +2,22 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [Unreleased]
+
+### Changed
+
+- `prompt-budget` is now wired into the dynamic context block: hard total cap (default 6000 chars, `OUROBOROS_DYNAMIC_PROMPT_BUDGET`), priority order group/inbox → resume → subtasks → memory → skills → failures → recent, visible truncation mark, and newest-20 inbox surfacing with an explicit omitted count. `prefix-stability` still holds (dynamic block stays after history).
+- Dead-code cleanup: removed `ContextAssembler` and `KeywordRetriever` (never wired; superseded by the stable-prefix prompt and `MemoryStorage.query`). `MemoryRetriever` interface remains for a future semantic implementation.
+
+### Removed
+
+- `src/context/assembler.ts`, `tests2/assembler.test.ts`, `tests/assembler.test.ts`
+- `src/memory/retriever.ts`, `tests2/memory-retriever.test.ts`
+
+### Verification
+
+- `tests2`：333 tests / 321 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过。
+
 ## [1.0.0] — 2026-12-15
 
 首个带 tag 的稳定版本（P0–P6 + 收尾批次 A2–B4）。核心方向：稳定前缀/可恢复会话、多实例组协议、记忆迁移、可观测性与长跑回归。**本次不包含桌面端**（核心-only）。
