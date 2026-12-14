@@ -48,7 +48,6 @@ ourob
 | `/help` | Show all commands |
 | `/memory` | Memory stats (working + long-term) |
 | `/sessions` | List recent sessions (💾 = resumable) |
-| `/session <id>` | Switch to another session (saves current) |
 | `/resume <id>` | Resume a paused workflow `<id>` [`[feedback]`] |
 | `/skills` | List installed Claude Code skills |
 | `/install <name>` | Install a skill from GitHub |
@@ -68,7 +67,7 @@ ourob
 | `/clear` | Clear screen |
 | `/exit` | Save and exit (or `/quit`) |
 
-> 注：`/resume <id>` 在 REPL 内恢复的是**暂停的 workflow**。恢复会话用 `/session <id>` 切换，或用 CLI 的 `ourob resume <id>`。
+> 注：`/resume <id>` 在 REPL 内恢复的是**暂停的 workflow**。进程内 `/session <id>` 切换已禁用（会混用当前会话状态）；**继续同一会话**请退出后运行 `ourob continue <id>`，**把旧历史打开到新会话**请运行 `ourob resume <id>`。`/session`（不带参数）仍可列出会话。
 
 ---
 
@@ -78,7 +77,10 @@ ourob
 # Start interactive REPL
 ourob
 
-# Resume a saved session
+# Continue the SAME session (same id/transcript/memory/goal; refuses if live elsewhere)
+ourob continue <session-id>
+
+# Open a saved session's history in a NEW session (fork; new session-id)
 ourob resume <session-id>
 
 # List sessions (no REPL startup)
@@ -313,7 +315,9 @@ Every session is auto-saved to `~/.ouroboros/sessions/<session-id>/`:
 - `session-state.json` — conversation history, memories, agent state
 - `transcript.jsonl` — full event log
 
-Resume with: `ourob resume <session-id>` (CLI) or `/session <id>` (inside REPL). `transcript.jsonl` 是完整事件日志，即使没有 `session-state.json` 也可通过 CLI 回放恢复。
+**继续同一会话**：`ourob continue <session-id>` —— 复用原 sessionId，保留 transcript、per-session memory、goal/plan、group 身份和累计用量；如果该 session 正被另一个实例打开，会拒绝启动。
+**打开旧历史到新会话**：`ourob resume <session-id>` —— 读取旧 transcript/session-state，但分配新的 sessionId；旧会话保持原样（fork 语义）。
+`transcript.jsonl` 是完整事件日志，即使没有 `session-state.json` 也可通过 CLI 回放恢复。进程内 `/session <id>` 切换已禁用。
 
 ---
 

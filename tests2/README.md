@@ -1,6 +1,6 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-14 状态：`tests2` **307 条：295 通过 / 12 跳过 / 0 失败**；
+> 2026-12-14 状态：`tests2` **312 条：300 通过 / 12 跳过 / 0 失败**；
 > `tests/` **18/18 通过**；`tsc --noEmit` 通过；`test:soak` 通过。
 
 ## 为什么这样组织
@@ -109,6 +109,9 @@
 | `session-persistence.test.ts` | 🔵 | transcript 回放、resume、checkpoint、rewind、fork、pinned 重入、usage 持久化 |
 | `run-state.test.ts` | 🔵 | 从 session-state 读取 goal/todos/tasks；坏 JSON 返回空；TaskRegistry.restore 重建父子索引 |
 | `run-state-write.test.ts` | 🟢 | `saveSessionState` 真的写入 goal + todos，供下一次 resume 恢复 |
+| `run-state-resume.test.ts` | 🟢 | `resume` 把旧历史加载进新 sessionId 后，goal 归属当前 session；首轮“继续”不替换恢复的 goal |
+| `session-continue.test.ts` | 🔵 | `ourob continue <id>` 目标解析：全 id/唯一前缀、歧义/缺失拒绝、live 实例占用拒绝、exited/stale 放行 |
+| `session-switch-disabled.test.ts` | 🟢 | `/session <id>` 拒绝切换，当前 history/goal 不被 target 覆盖 |
 
 ### 7. LLM 与配置
 
@@ -153,7 +156,9 @@
 | 稳定前缀 + 动态块后置 | `prefix-stability.test.ts` |
 | 压缩层顺序 L1→L3→L4→L5→L2 | `compression-pipeline.test.ts` |
 | 显式 `thinking: auto/disabled/enabled` | `openai-provider.test.ts`、`prefix-stability.test.ts` |
-| 目标/计划在 resume 后恢复 | `run-state.test.ts`、`run-state-write.test.ts` |
+| 目标/计划在 resume 后恢复 | `run-state.test.ts`、`run-state-write.test.ts`、`run-state-resume.test.ts` |
+| `/session` 进程内切换禁用 | `session-switch-disabled.test.ts` |
+| `ourob continue` 同 session 续写 + live 占用保护 | `session-continue.test.ts` |
 | `finish_task` 收尾 plan + task table | `completion.test.ts` |
 | auto-verify 失败限定在当前 step | `auto-verify.test.ts`（injection 侧） |
 | 组消息 kind：status/chat 不唤醒 | `inbox.test.ts`、`autonomy-gate.test.ts` |
@@ -202,7 +207,7 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**307 / 295 pass / 12 skip / 0 fail**（2026-12-14）。
+- `tests2`：**312 / 300 pass / 12 skip / 0 fail**（2026-12-14）。
 - `tests`：**18 / 18 pass**。
 - `test:soak`：默认 120 轮通过；实测 20/60/120/500 轮（CI 60 轮、nightly 500 轮）；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
 - 12 条 skip 全部是 N/A 规格，不是隐藏失败：
@@ -220,6 +225,8 @@ npx tsx tests2/smoke-multi.ts
 6. **真机缓存 A/B**：前缀缓存命中率是手工探针，不在 CI；用固定任务集 + 显式 `thinking` 单独跑。
 7. **未接线模块**：`assembler` / `prompt-budget` / `memory-retriever` 的测试是规格，不是 live 覆盖；接主循环后要把对应用例升级成 🟢。
 8. **P6 观测/CI**：telemetry 目前是进程内指标，没有持久化时序库；`/debug` 只有本地 Bearer API。CI 仍仅 Windows（`p1.test.ts` 依赖 Windows 路径断言）；真机长跑/真实缓存 A/B 不在 CI，soak 是脚本化 provider，不解释为模型质量。
+9. **continue 启动端到端**：目标解析/live 保护和 `applyRunState` 有单测，但 `ourob continue` 完整拉起 pinned session 的 CLI 端到端仍靠手工；需要 fake provider 的启动 smoke。
+10. **resume/continue 语义**：`resume` 是 fork 到新 session，`continue` 是复用旧 session；两者会长期并存，需在命令帮助里保持区分。
 
 ## 隔离与安全
 

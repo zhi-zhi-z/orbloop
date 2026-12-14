@@ -71,6 +71,7 @@ import { textOf } from "./llm/content-text.js";
 import { convertTools, desanitizeToolName } from "./llm/tool-converter.js";
 import { autoVerify } from "./verify/auto-verify.js";
 import { resumeSession } from "./session/resume.js";
+import { resolveContinueTarget } from "./session/continue-target.js";
 import { readRunState } from "./session/run-state.js";
 import {
   registerSessionFile,
@@ -1942,14 +1943,18 @@ function saveSessionState(quiet = false){
   const tasks = taskRegistry?.getAllTasks?.() ?? [];
   const state = {savedAt:new Date().toISOString(),sessionId,model,conversationHistory:conversationHistory.slice(-40),userInputs:userInputs.slice(-20),memoryCounts:memoryStorage?.counts(),activeAgentCount:activeAgents,ctxUsage,tokenRate,goal:activeGoal,todos:todoList,tasks};
   try{writeFileSync(statePath,JSON.stringify(state,null,2),"utf-8");}catch{/* */};
-  if (!quiet) ln(`${A.D}Saved · ourob resume ${sessionId}${A.R}\n`);
+  if (!quiet) ln(`${A.D}Saved · ourob continue ${sessionId}${A.R}\n`);
 }
 
 /** Restore goal/plan/task table after a transcript resume. */
 function applyRunState(sid: string): void {
   const s = readRunState(dataPath("sessions", sid));
   activeGoal = s.goal;
-  activeGoalSession = sid;
+  // The loaded history/run-state now belongs to the CURRENT session: `resume`
+  // loads it into a fresh sessionId, `continue` pins the old one. Binding to
+  // `sid` would make the first queryLoop see activeGoalSession !== sessionId
+  // and clear the restored goal.
+  activeGoalSession = sessionId;
   goalRow = null;
   todoList = s.todos.map((t) => ({ id: t.id, content: t.content, status: t.status }));
   taskRegistry?.restore(s.tasks);
@@ -2008,7 +2013,7 @@ async function slash(input:string):Promise<boolean>{
     ln(`  ${A.w}/help${A.R}           ${A.D}Show this help${A.R}`);
     ln(`  ${A.w}/memory${A.R}         ${A.D}Memory stats (working + long-term)${A.R}`);
     ln(`  ${A.w}/sessions${A.R}       ${A.D}List recent sessions (💾 = resumable)${A.R}`);
-    ln(`  ${A.w}/session <id>${A.R}    ${A.D}Switch to another session (saves current)${A.R}`);
+    ln(`  ${A.w}/session <id>${A.R}    ${A.D}Disabled — exit and run: ourob continue <id>${A.R}`);
     ln(`  ${A.w}/resume <id>${A.R}     ${A.D}Resume a paused workflow <id> [feedback]${A.R}`);
     ln(`  ${A.w}/skills${A.R}         ${A.D}List installed Claude Code skills${A.R}`);
     ln(`  ${A.w}/install <name>${A.R}  ${A.D}Install a skill from GitHub${A.R}`);
@@ -2121,20 +2126,13 @@ async function slash(input:string):Promise<boolean>{
     if(!fexists(dir)){ln(`  ${A.D}No sessions${A.R}`);return true;}
     if(parsed.args[0]){
       const target=parsed.args[0];
-      const sp=join(dir,target,"session-state.json");
-      if(fexists(sp)){
-        saveSessionState(); // save current first
-        try{const s=JSON.parse(readFileSync(sp,"utf-8"));conversationHistory.length=0;userInputs.length=0;
-          if(s.conversationHistory)conversationHistory.push(...s.conversationHistory);
-          if(s.userInputs)for(const inp of s.userInputs){userInputs.push(inp);}
-          sanitizeConversationHistory();
-          ln(`  ${A.g}✓ Switched to ${target.slice(0,20)}${A.R}`);
-        }catch{ln(`  ${A.r}✕ Failed to restore${A.R}`);}
-      }else{ln(`  ${A.r}✕ Not found: ${target}${A.R}`);}
+      ln(`  ${A.y}In-process session switching is disabled — it would mix this session's state with ${target}.${A.R}`);
+      ln(`  ${A.D}Continue the SAME session: exit, then run  ourob continue ${target}${A.R}`);
+      ln(`  ${A.D}Open its history in a NEW session: exit, then run  ourob resume ${target}${A.R}`);
       return true;
     }
     const{readdirSync:ls}=await import("node:fs");const items=ls(dir).filter((d:any)=>fexists(join(dir,d,"session-state.json"))).slice(-10).reverse();
-    ln(`  ${A.D}Sessions (/session <id> to switch):${A.R}`);
+    ln(`  ${A.D}Sessions (continue with: ourob continue <id> after exit):${A.R}`);
     for(const s of items){try{const m=JSON.parse(readFileSync(join(dir,s,"meta.json"),"utf-8"));const isCurrent=s===sessionId;ln(`  ${isCurrent?A.g+"●":A.D}  ${s.slice(0,20)} | ${m.createdAt?.slice(0,16)||"?"}${A.R}`);}catch{ln(`  ${A.D}  ${s}${A.R}`);}}
     return true;
   }
@@ -2145,8 +2143,9 @@ async function slash(input:string):Promise<boolean>{
     try {
       saveSessionState();
       const fork = forkSession(config, detectCapabilities(), process.cwd(), conversationHistory as any, {});
+      writeForkTranscript(fork.newSessionId, conversationHistory as any);
       ln(`  ${A.g}✓ Forked session: ${fork.newSessionId}${A.R} ${A.D}(${fork.messageCount} messages → ${fork.path})${A.R}`);
-      ln(`  ${A.D}Resume it with: ourob resume ${fork.newSessionId}${A.R}`);
+      ln(`  ${A.D}Continue it with: ourob continue ${fork.newSessionId}${A.R}`);
     } catch(e:any){ ln(`  ${A.r}✕ Fork failed: ${e.message}${A.R}`); }
     return true;
   }
@@ -2329,7 +2328,8 @@ async function main():Promise<void>{
     if(fexists(dir)){const{readdirSync:ls}=await import("node:fs");const items=ls(dir).filter((d:any)=>fexists(join(dir,d,"meta.json"))).sort().reverse().slice(0,20);
       console.log(`\n  Recent sessions (${items.length}):\n`);
       for(const s of items){try{const m=JSON.parse(readFileSync(join(dir,s,"meta.json"),"utf-8"));const hasState=fexists(join(dir,s,"session-state.json"));console.log(`  ${s}  │  ${m.createdAt?.slice(0,19)||"?"}  │  ${hasState?"💾 resumable":"📄 transcript"}`);}catch{console.log(`  ${s}`);}}
-      console.log(`\n  Resume: ourob resume <session-id>\n`);
+      console.log(`\n  Continue: ourob continue <session-id>   (same session: transcript + memory + goal)`);
+      console.log(`  Reopen:   ourob resume <session-id>     (history in a new session)\n`);
     }else{console.log("  No sessions found.");}
     process.exit(0);
   }
@@ -2361,6 +2361,13 @@ async function main():Promise<void>{
     if(r.ok) console.log(`  ✓ Sent to ${target}`);
     else console.log(`  ✕ ${r.error}`);
     process.exit(0);
+  }
+
+  if(cliArg==="continue"){
+    const r=resolveContinueTarget(process.argv[3]??"",dataPath("sessions"),dataPath("instances"));
+    if(!r.ok||!r.id){console.error(`  ✕ ${r.error||"Cannot continue session"}`);process.exit(1);}
+    process.env.OUROBOROS_SESSION_ID=r.id;
+    console.log(`  Continuing session ${r.id} (same id/transcript/memory/plan)`);
   }
 
   // Boot the full engine (shared wiring — the CLI and the desktop engine child
@@ -3270,8 +3277,9 @@ export async function bootstrap(): Promise<EngineHandle> {
   ln(`${A.D}Tools: ${toolCount} built-in | Skills: ${skillInstaller.listInstalled().length} installed | Project: ${projectIndex?.fileCount||0} files${A.R}`);
   // Resume mode — supports partial ID matching
   const cliArgs = process.argv.slice(2);
-  if (cliArgs[0] === "resume" && cliArgs[1]) {
-    let rid = cliArgs[1];
+  const isContinue = cliArgs[0] === "continue";
+  if ((cliArgs[0] === "resume" || isContinue) && cliArgs[1]) {
+    let rid = isContinue ? (process.env.OUROBOROS_SESSION_ID || cliArgs[1]) : cliArgs[1];
     const sessionsDir = dataPath("sessions");
     // If partial ID, find full match
     if (!fexists(join(sessionsDir, rid, "meta.json"))) {
@@ -3296,7 +3304,7 @@ export async function bootstrap(): Promise<EngineHandle> {
         applyRunState(rid);
         for (const w of rr.warnings) ln(`${A.y}⚠ ${w}${A.R}`);
         for (const f of rr.externalChanges.slice(0, 5)) ln(`  ${A.D}· ${f}${A.R}`);
-        ln(`${A.g}✓ Resumed: ${rid.slice(0, 20)} (transcript)${A.R}`);
+        ln(`${A.g}✓ ${isContinue ? "Continued" : "Resumed"}: ${rid.slice(0, 20)} (transcript)${A.R}`);
         resumed = true;
       }
     } catch { /* fall back below */ }
@@ -3316,7 +3324,7 @@ export async function bootstrap(): Promise<EngineHandle> {
           if (s.userInputs) { for (const inp of s.userInputs) { userInputs.push(inp); conversationHistory.push({ role: "user", content: inp }); } }
           sanitizeConversationHistory();
           applyRunState(rid);
-          ln(`${A.g}✓ Resumed: ${rid.slice(0, 20)}${A.R}`);
+          ln(`${A.g}✓ ${isContinue ? "Continued" : "Resumed"}: ${rid.slice(0, 20)}${A.R}`);
         } catch { ln(`${A.y}⚠ Could not restore${A.R}`); }
       } else { ln(`${A.y}⚠ Session not found${A.R}`); }
     }
@@ -3566,6 +3574,14 @@ if (process.env.OUROBOROS_TEST === "1") {
     setCoord(temp: number, maxTok: number) { coordTemp = temp; coordMaxTok = maxTok; },
     setThinking(mode: ThinkingMode) { coordThinking = mode; },
     setSessionId(id: string) { sessionId = id; },
+    applyRunState(sid: string) { applyRunState(sid); },
+    activeGoal() { return activeGoal; },
+    activeGoalSession() { return activeGoalSession; },
+    todos() { return todoList; },
+    slash(input: string) {
+      if (!slashParser) slashParser = new SlashParser({} as any); // test seam only
+      return slash(input);
+    },
     saveSessionState() { saveSessionState(); },
     setTodos(list: any[]) { todoList = list; },
     telemetry() { return telemetry; },
