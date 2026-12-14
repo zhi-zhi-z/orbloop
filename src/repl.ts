@@ -98,9 +98,18 @@ import { Inbox, noteKind, noteWakes, noteSurfaced, type InboxKind } from "./coor
 import { Responder } from "./coordination/responder.js";
 import * as groups from "./coordination/groups.js";
 import { cycleDue, canWakeOnMessage, pruneHour } from "./coordination/autonomy-gate.js";
-import { autoReplyKind, shouldCcLead } from "./coordination/group-protocol.js";
+import { autoReplyKind, shouldAutoReplyToPeer, shouldCcLead } from "./coordination/group-protocol.js";
 import { recordGroupSpend, groupSpendLastHour, compactGroupLedger } from "./coordination/group-budget.js";
-import { askKey, shouldSuppressAsk } from "./coordination/ask-dedupe.js";
+import {
+  askKey,
+  shouldSuppressAsk,
+  createAskTurnBudget,
+  resetAskTurnBudget,
+  askBudgetBlock,
+  recordAskSent,
+  MAX_ASKS_PER_TURN,
+  MAX_ASKS_PER_TARGET_PER_TURN,
+} from "./coordination/ask-dedupe.js";
 import { withConcurrency } from "./util/concurrency.js";
 
 const A={R:"\x1b[0m",B:"\x1b[1m",D:"\x1b[2m",r:"\x1b[31m",g:"\x1b[32m",y:"\x1b[33m",bl:"\x1b[34m",m:"\x1b[35m",c:"\x1b[36m",w:"\x1b[37m",dim:"\x1b[90m"};
@@ -256,6 +265,7 @@ let pendingWakePeers: WakePeer[] = []; // peers whose message woke THIS autonomo
 let pendingGroupFinalize = false; // lead dispatched work but has not called group_report
 let groupReportCalledThisTurn = false;
 const recentAsks = new Map<string, number>(); // target+question → last ask time (loop guard)
+const askBudget = createAskTurnBudget(); // per-turn ask count/target cap (reset at queryLoop start)
 
 /** Start the autonomy poller. Inert in CLI mode (no runner) and on re-entry. */
 export function startAutonomyController(): void {
@@ -1079,6 +1089,8 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   // A user turn starts a new round: stale auto-receipt peers/finalize state must
   // not leak into it. Autonomous turns keep the peers that woke them.
   if (!isAutonomous) { pendingWakePeers = []; pendingGroupFinalize = false; }
+  // Per-turn ask budget: reset for every turn (user or autonomous).
+  resetAskTurnBudget(askBudget);
   let autonomousTokens = 0;
   const allTools=toolRegistry?.listAll()??[];
   // Autonomous turns expose ONLY the restricted read-only + messaging set — the
@@ -2009,26 +2021,30 @@ ${toolIndex}`;
   // tell the peer "done". Lead → member is a non-waking status; member → peer is
   // a result; a member woken by another member also CCs the lead (structural
   // guarantee that the lead learns downstream work finished).
+  // Loop guard: a member/unaffiliated agent woken ONLY by a peer's `result` must
+  // NOT auto-ACK it (that would create a member↔member result ping-pong). Lead
+  // still replies with a non-waking status; task/question wakes keep auto-receipt.
   if (isAutonomous && pendingWakePeers.length > 0) {
     const replyText = String(finalText || finishSummary || "").trim();
     if (replyText && inbox) {
       const role = myGroupContext?.role;
       const replyKind: InboxKind = autoReplyKind(role);
-      for (const p of pendingWakePeers) {
-        if (!p.sessionId || p.sessionId === sessionId) continue;
+      const replyPeers = pendingWakePeers.filter((p) =>
+        p.sessionId && p.sessionId !== sessionId && shouldAutoReplyToPeer(role, p.kind));
+      for (const p of replyPeers) {
         const r = inbox.send(p.sessionId, replyText, replyKind);
         if (r.ok) {
           try { emitEngine({ type: "peer_message", direction: "out", peerName: p.name, peerSessionId: p.sessionId, text: replyText, kind: replyKind }); } catch { /* best-effort */ }
         }
       }
-      if (role === "member" && myGroupContext) {
+      if (role === "member" && myGroupContext && replyPeers.length > 0) {
         const g = groups.getGroup(myGroupContext.groupId);
         const lead = g?.members.find((m) => m.role === "lead");
         if (lead?.sessionId && shouldCcLead({
           role,
           selfSessionId: sessionId,
           leadSessionId: lead.sessionId,
-          peerSessionIds: pendingWakePeers.map((p) => p.sessionId),
+          peerSessionIds: replyPeers.map((p) => p.sessionId),
         })) {
           const cc = inbox.send(lead.sessionId, replyText, "result");
           if (cc.ok) {
@@ -2091,6 +2107,40 @@ function handleLoadSkill(a: any, installer: SkillInstaller | null | undefined = 
   const limit = a?.limit !== undefined ? Number(a.limit) : SKILL_CHUNK_CHARS;
   const slice = sliceSkillContent(content, offset, limit);
   return { success: true, output: slice.text };
+}
+
+/**
+ * Ask another instance a question. Shared by the tool patch and the test seam.
+ * Two loop gates:
+ *  - exact target+question within 2 minutes is suppressed (not counted);
+ *  - per LLM turn: at most MAX_ASKS_PER_TURN total and
+ *    MAX_ASKS_PER_TARGET_PER_TURN per target (reset at queryLoop start).
+ */
+async function handleAskTool(a: any) {
+  if (!inbox) return { success: false, output: "", error: "Coordination not initialized." };
+  const target = String(a.target || "").trim();
+  const question = String(a.question || "").trim();
+  if (!target || !question) return { success: false, output: "", error: "Provide both target and question." };
+  const key = askKey(target, question);
+  const askNow = Date.now();
+  if (shouldSuppressAsk(recentAsks.get(key), askNow)) {
+    return { success: true, output: `Already asked ${target} this exact question within the last 2 minutes; duplicate not sent. Wait for the reply or continue without it.` };
+  }
+  const blocked = askBudgetBlock(askBudget, target);
+  if (blocked) return { success: false, output: "", error: blocked };
+  recentAsks.set(key, askNow);
+  if (recentAsks.size > 200) {
+    for (const [k, at] of recentAsks) if (askNow - at > 120_000) recentAsks.delete(k);
+  }
+  const askedKind: InboxKind = a.kind ? noteKind({ kind: a.kind }) : "question";
+  const r = inbox.sendAsk(target, question, askedKind);
+  if (!r.ok || !r.thread) return { success: false, output: "", error: r.error || "ask failed" };
+  recordAskSent(askBudget, target);
+  try { emitEngine({ type: "peer_message", direction: "out", peerName: target, peerSessionId: target, text: question, kind: askedKind, isReply: false }); } catch { /* best-effort */ }
+  // Block up to 120s for the target's background responder to reply. Aborts with the loop.
+  const reply = await inbox.awaitReply(r.thread, 120_000, () => globalLoopAborted);
+  if (!reply) return { success: true, output: `Sent question to ${target}; no reply within 120s. Continue with what you have, or ask the user — do not retry the same instance in a loop.` };
+  return { success: true, output: `Reply from ${target}: ${reply.text}` };
 }
 
 /** Lead-only final report — shared by the tool patch and the test seam. */
@@ -3195,29 +3245,7 @@ export async function bootstrap(): Promise<EngineHandle> {
     }
     return r.ok ? { success: true, output: `Message sent to ${target} (${kind}).` } : { success: false, output: "", error: r.error || "send failed" };
   });
-  patchT("ouroboros:ask", async (a: any) => {
-    if (!inbox) return { success: false, output: "", error: "Coordination not initialized." };
-    const target = String(a.target || "").trim();
-    const question = String(a.question || "").trim();
-    if (!target || !question) return { success: false, output: "", error: "Provide both target and question." };
-    const key = askKey(target, question);
-    const askNow = Date.now();
-    if (shouldSuppressAsk(recentAsks.get(key), askNow)) {
-      return { success: true, output: `Already asked ${target} this exact question within the last 2 minutes; duplicate not sent. Wait for the reply or continue without it.` };
-    }
-    recentAsks.set(key, askNow);
-    if (recentAsks.size > 200) {
-      for (const [k, at] of recentAsks) if (askNow - at > 120_000) recentAsks.delete(k);
-    }
-    const askedKind: InboxKind = a.kind ? noteKind({ kind: a.kind }) : "question";
-    const r = inbox.sendAsk(target, question, askedKind);
-    if (!r.ok || !r.thread) return { success: false, output: "", error: r.error || "ask failed" };
-    try { emitEngine({ type: "peer_message", direction: "out", peerName: target, peerSessionId: target, text: question, kind: askedKind, isReply: false }); } catch { /* best-effort */ }
-    // Block up to 120s for the target's background responder to reply. Aborts with the loop.
-    const reply = await inbox.awaitReply(r.thread, 120_000, () => globalLoopAborted);
-    if (!reply) return { success: true, output: `Sent question to ${target}; no reply within 120s. Continue with what you have, or ask the user — do not retry the same instance in a loop.` };
-    return { success: true, output: `Reply from ${target}: ${reply.text}` };
-  });
+  patchT("ouroboros:ask", handleAskTool);
   // ask_user: block until the human answers a modal question (desktop engine child).
   // The delegate is wired by engine.ts; no delegate (plain CLI / test seam without
   // an engine) → graceful error so the model proceeds on its own instead of hanging.
@@ -3748,6 +3776,21 @@ if (process.env.OUROBOROS_TEST === "1") {
     setAutoVerify(fn: any) { autoVerifyFn = typeof fn === "function" ? fn : autoVerify; },
     workerToolNames() { return workerToolDefs().map((t: any) => String(t.name)); },
     writeMetricsNow() { writeCurrentMetrics(); },
+    askTool(a: any) { return handleAskTool(a); },
+    askBudget() {
+      return {
+        total: askBudget.total,
+        byTarget: Object.fromEntries(askBudget.byTarget),
+        max: MAX_ASKS_PER_TURN,
+        perTarget: MAX_ASKS_PER_TARGET_PER_TURN,
+      };
+    },
+    seedAskBudget(total: number, target?: string) {
+      askBudget.total = total;
+      askBudget.byTarget.clear();
+      if (target) askBudget.byTarget.set(target, 1);
+    },
+    resetAskBudget() { resetAskTurnBudget(askBudget); },
     groupReport(a: any) { return handleGroupReport(a); },
     loadSkill(a: any, installer?: any) { return handleLoadSkill(a, installer); },
     sanitizeToolOutput(output: string, fqn?: string) { return sanitizeToolOutput(output, fqn); },

@@ -162,7 +162,7 @@ ourob send <session-id> <message>
 ### 多实例协同 (Multi-instance)
 | Tool | Description |
 |---|---|
-| `ouroboros:ask` | Ask another running instance a question and block for its reply (≤120s) |
+| `ouroboros:ask` | Ask another running instance a question and block for its reply (≤120s); exact duplicate within 2 min is suppressed, and each turn is capped at 4 asks / 2 per target |
 | `ouroboros:send_message` | Send a one-way note; `kind`: task/result/question wake, status/chat do not |
 | `ouroboros:instances` | List other running instances + their state/current task |
 | `ouroboros:group_report` | Lead-only final report for a group round (end marker; emits `group_report`) |
@@ -170,7 +170,8 @@ ourob send <session-id> <message>
 **Group protocol (core-only):**
 
 - `send_message` accepts `kind`: `task` (default), `result`, `question` wake the recipient; `status` and `chat` do not wake. `chat` is marked read and dropped from prompts; `status` stays visible as labeled background.
-- A woken lead auto-replies `status`; a woken member auto-replies `result`; a member woken by another member also CCs the lead.
+- A woken lead auto-replies `status`; a woken member auto-replies `result`; a member woken by another member also CCs the lead (only when it actually auto-replies).
+- **Loop guard**: a member (or ungrouped agent) woken only by a peer's `result` does **not** auto-ACK it, breaking the member↔member result ping-pong. `task`/`question` wakes keep auto-receipt; the lead still replies with a non-waking `status`.
 - Lead `task` dispatch sets a finalize guard: when members go idle and the lead has not called `group_report`, one `[FINALIZE]` nudge asks for the report.
 - `group.yaml` `autonomy` caps: `onMessageCooldownSec` (default 10), `maxTurnsPerHour` (30), `maxTokensPerHour` (200000); `group_set_autonomy` accepts all of them. The turn/token budget is shared across members via `groups/<id>/autonomy-spend.jsonl`; records older than the rolling hour are compacted hourly and when the ledger exceeds 32KB.
 
@@ -450,13 +451,13 @@ OUROBOROS_SOAK_GROUP_CYCLES=50 npm run test:soak:groups
 OUROBOROS_SOAK_REPORT=soak-report.json OUROBOROS_SOAK_GROUP_REPORT=soak-groups-report.json npm run test:soak
 ```
 
-- **CI** (`.github/workflows/test.yml`): Windows runner, typecheck + legacy tests + tests2 + a 60-turn loop soak + 20 group cycles on every push/PR; both soak reports are uploaded as artifacts.
-- **Nightly soak** (`.github/workflows/soak.yml`): 500 scripted turns + 50 group cycles at 03:00 UTC, plus manual `workflow_dispatch` with a custom turn count.
+- **CI** (`.github/workflows/test.yml`): Windows runner, typecheck + legacy tests + tests2 + a 60-turn loop soak + 20 3-member group cycles (60 turns) on every push/PR; both soak reports are uploaded as artifacts.
+- **Nightly soak** (`.github/workflows/soak.yml`): 500 scripted turns + 50 3-member group cycles (150 turns) at 03:00 UTC, plus manual `workflow_dispatch` with a custom turn count.
 - **Runtime telemetry**: `/metrics` prints LLM calls/tokens/cache hit, tool success/latency, compression triggers, errors, heap and audit ring stats.
 - **Cross-instance metrics**: each instance publishes a small snapshot to `instances/<sessionId>/metrics.json` (every 10s, at turn end, and on exit; atomic rename, counters + bounded latency samples, never audit payloads/prompts). `/api/metrics` is now an **aggregate view**: self in-memory metrics + live instances (liveness from `instances/<id>.json` heartbeat), with stale/exited instances listed separately and excluded from the aggregate unless `?includeStale=1`. Percentiles are recomputed from merged samples; rates/cache hit from summed numerators/denominators. `?scope=self` keeps the old flat single-instance shape. Dead snapshots older than 24h are pruned; inbox files are untouched.
 - **Dynamic context budget**: the post-history dynamic block has a hard cap (default 6000 chars; `OUROBOROS_DYNAMIC_PROMPT_BUDGET`) using `packSections` priorities (group/inbox → resume → subtasks → memory → skills → failures → recent). Cuts carry a visible truncation mark; inbox shows the newest 20 messages and explicitly reports omitted older ones.
 - **Debug server**: `/debug` starts a local HTTP server bound to `127.0.0.1`; the startup line prints a tokenized dashboard URL (`/?token=...`). All routes are authenticated — APIs use `Authorization: Bearer <token>` or the query token — there is no wildcard CORS, and dashboard data is HTML-escaped. `/api/metrics` (aggregate; `?scope=self`, `?includeStale=1`), `/api/audit`, `/api/agents`, `/api/tasks`, `/api/hooks` expose live data.
-- **Soak scope**: the loop soak drives the real ReAct loop with a scripted provider and real `TranscriptWriter`/`resumeSession`, asserting history/audit/heap bounds, compression firing, tool success, token/cache accounting, zero errors, and transcript→resume fidelity. The group soak runs lead/member cycles through real inbox files: lead task → member result → lead status, asserting exactly 2 turns/cycle, no status re-wake, ledger accounting, and prune keeps only unread. Both measure the framework, not model quality; real-provider probes stay behind `OUROBOROS_ALLOW_REAL=1`.
+- **Soak scope**: the loop soak drives the real ReAct loop with a scripted provider and real `TranscriptWriter`/`resumeSession`, asserting history/audit/heap bounds, compression firing, tool success, token/cache accounting, zero errors, and transcript→resume fidelity. The 3-member group soak runs lead + member A + member B cycles through real inbox files: lead task + B task → A result → B woken on A's result (does NOT auto-ACK) → lead status; asserting exactly 3 turns/cycle, no drain turns, no result ping-pong, ledger accounting, and prune keeps only unread. Both measure the framework, not model quality; real-provider probes stay behind `OUROBOROS_ALLOW_REAL=1`.
 
 ---
 
