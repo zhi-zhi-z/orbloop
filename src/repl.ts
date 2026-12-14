@@ -91,8 +91,10 @@ import { Blackboard, type InstanceInfo } from "./coordination/blackboard.js";
 import { Inbox, noteKind, noteWakes, type InboxKind } from "./coordination/inbox.js";
 import { Responder } from "./coordination/responder.js";
 import * as groups from "./coordination/groups.js";
-import { cycleDue, canWakeOnMessage, pruneHour, withinTokenBudget } from "./coordination/autonomy-gate.js";
+import { cycleDue, canWakeOnMessage, pruneHour } from "./coordination/autonomy-gate.js";
 import { autoReplyKind, shouldCcLead } from "./coordination/group-protocol.js";
+import { recordGroupSpend, groupSpendLastHour } from "./coordination/group-budget.js";
+import { askKey, shouldSuppressAsk } from "./coordination/ask-dedupe.js";
 import { withConcurrency } from "./util/concurrency.js";
 
 const A={R:"\x1b[0m",B:"\x1b[1m",D:"\x1b[2m",r:"\x1b[31m",g:"\x1b[32m",y:"\x1b[33m",bl:"\x1b[34m",m:"\x1b[35m",c:"\x1b[36m",w:"\x1b[37m",dim:"\x1b[90m"};
@@ -230,11 +232,11 @@ let lastPatrolAt = 0; // last patrol round
 let lastChangeFp = ""; // last seen change fingerprint (7×24 mode)
 let lastMessageWakeAt = 0; // last on-message wake (cooldown)
 let autonomyTurnTimes: number[] = []; // rolling-hour wake timestamps (per-process cap)
-let autonomySpend: { at: number; tokens: number }[] = []; // rolling-hour autonomous token spend
 interface WakePeer { sessionId: string; name: string; kind: InboxKind }
 let pendingWakePeers: WakePeer[] = []; // peers whose message woke THIS autonomous turn
 let pendingGroupFinalize = false; // lead dispatched work but has not called group_report
 let groupReportCalledThisTurn = false;
+const recentAsks = new Map<string, number>(); // target+question → last ask time (loop guard)
 
 /** Start the autonomy poller. Inert in CLI mode (no runner) and on re-entry. */
 export function startAutonomyController(): void {
@@ -316,7 +318,8 @@ function autonomyTick(): void {
     const members = g.members.filter((m) => m.sessionId !== sessionId);
     const live = new Map((blackboard?.list() ?? []).map((o: any) => [String(o.sessionId), String(o.state ?? "idle")]));
     const allIdle = members.length > 0 && members.every((m) => live.get(m.sessionId) !== "reasoning");
-    if (allIdle) {
+    const budget = groupSpendLastHour(g.id, now);
+    if (allIdle && budget.turns < auto.maxTurnsPerHour && budget.tokens < auto.maxTokensPerHour) {
       pendingGroupFinalize = false;
       pendingWakePeers = [];
       groupReportCalledThisTurn = false;
@@ -355,8 +358,8 @@ function autonomyTick(): void {
   }
   if (!source) return;
   if (pruneHour(autonomyTurnTimes, now).length >= auto.maxTurnsPerHour) return;
-  autonomySpend = autonomySpend.filter((s) => s.at > now - 60 * 60 * 1000);
-  if (!withinTokenBudget(autonomySpend, now, auto.maxTokensPerHour)) return;
+  const usage = groupSpendLastHour(g.id, now);
+  if (usage.turns >= auto.maxTurnsPerHour || usage.tokens >= auto.maxTokensPerHour) return;
 
   pendingWakePeers = [];
   if (source === "message") {
@@ -1000,6 +1003,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   // A user turn starts a new round: stale auto-receipt peers/finalize state must
   // not leak into it. Autonomous turns keep the peers that woke them.
   if (!isAutonomous) { pendingWakePeers = []; pendingGroupFinalize = false; }
+  let autonomousTokens = 0;
   const allTools=toolRegistry?.listAll()??[];
   // Autonomous turns expose ONLY the restricted read-only + messaging set — the
   // LLM cannot even see (let alone call) write/edit/bash/delegate tools.
@@ -1532,7 +1536,7 @@ ${toolIndex}`;
         persistentUsage.last = turnUsage;
         persistUsageMeta();
       }
-      if (isAutonomous && turnUsage) autonomySpend.push({ at: Date.now(), tokens: turnUsage.totalTokens });
+      if (isAutonomous && turnUsage) autonomousTokens += turnUsage.totalTokens;
 
       const tcForMsg=toolCalls.map((tc:any)=>({id:tc.id,type:"function"as const,function:{name:tc.name.replace(/:/g,"_"),arguments:JSON.stringify(tc.args)}}));
       messages.push(tcForMsg.length>0?{role:"assistant",content:turnText||"",toolCalls:tcForMsg,...(turnUsage?{usage:turnUsage}:{})}:{role:"assistant",content:turnText||" ",...(turnUsage?{usage:turnUsage}:{})});
@@ -1899,6 +1903,9 @@ ${toolIndex}`;
       }
     }
     pendingWakePeers = [];
+  }
+  if (isAutonomous && myGroupContext && autonomousTokens > 0) {
+    recordGroupSpend(myGroupContext.groupId, sessionId, autonomousTokens);
   }
   ln("");
   return finalText;
@@ -2989,6 +2996,15 @@ export async function bootstrap(): Promise<EngineHandle> {
     const target = String(a.target || "").trim();
     const question = String(a.question || "").trim();
     if (!target || !question) return { success: false, output: "", error: "Provide both target and question." };
+    const key = askKey(target, question);
+    const askNow = Date.now();
+    if (shouldSuppressAsk(recentAsks.get(key), askNow)) {
+      return { success: true, output: `Already asked ${target} this exact question within the last 2 minutes; duplicate not sent. Wait for the reply or continue without it.` };
+    }
+    recentAsks.set(key, askNow);
+    if (recentAsks.size > 200) {
+      for (const [k, at] of recentAsks) if (askNow - at > 120_000) recentAsks.delete(k);
+    }
     const askedKind: InboxKind = a.kind ? noteKind({ kind: a.kind }) : "question";
     const r = inbox.sendAsk(target, question, askedKind);
     if (!r.ok || !r.thread) return { success: false, output: "", error: r.error || "ask failed" };
