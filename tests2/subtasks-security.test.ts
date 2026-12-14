@@ -1,6 +1,6 @@
 // =============================================================================
 // P1 unit tests — subtask registry, injection guard, workspace paths,
-// recipe draft generation. Run: npx tsx tests2/p1.test.ts
+// recipe draft generation. Run: npx tsx tests2/subtasks-security.test.ts
 // (withConcurrency / bash classification live in concurrency-sandbox.test.ts)
 // =============================================================================
 

@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   test:
-    # Windows-only for now: p1.test.ts asserts Windows system paths, and
+    # Windows-only for now: subtasks-security.test.ts asserts Windows system paths, and
     # src/security/paths.ts resolves "C:/..." relative to cwd on POSIX.
     runs-on: windows-latest
     timeout-minutes: 30

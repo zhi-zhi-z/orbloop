@@ -62,7 +62,7 @@
 | `subtask-cancel.test.ts` | 🔵 | 取消/超时/杀工具进程；取消后新任务仍可跑 |
 | `subtask-notice.test.ts` | ⏭ | 快照特性（subtask-notice 模块）在本仓库不存在，7 条显式 N/A |
 | `workflow-engine.test.ts` | 🔵 | 顺序/并行 DAG、交互暂停/恢复、重试、取消、死锁、终态只触发一次 |
-| `p1.test.ts` | 🔵 | SubtaskRegistry 真循环、注入守卫、工作区写/读门禁；名字里的“P1”是历史阶段，不是现在的 P1 前缀工作 |
+| `subtasks-security.test.ts` | 🔵 | SubtaskRegistry 真循环、注入守卫、工作区写/读门禁 |
 | `concurrency-sandbox.test.ts` | 🔵 | `withConcurrency` 不重复领取/不拒绝；bash 危险命令分级 |
 | `auto-verify.test.ts` | 🔵 | tsc/lint 探测、失败输出截断、防抖、超时按失败处理 |
 | `bench-fixed-task-completion.test.ts` | 🧪 | 6 个固定任务的框架完成率（脚本化 provider；测框架，不测模型） |
@@ -132,7 +132,7 @@
 |---|---|---|
 | `tool-execution.test.ts` | 🔵 | executor 的 schema/预算/可见性门禁、输出截断、bash 接线、shell 环境构造 |
 
-> 安全相关的跨文件断言还在：`p1.test.ts`（注入守卫、工作区写/读门禁）、
+> 安全相关的跨文件断言还在：`subtasks-security.test.ts`（注入守卫、工作区写/读门禁）、
 > `concurrency-sandbox.test.ts`（危险命令）、`auto-verify.test.ts`（失败输出不污染上下文）。
 
 ### 9. 观测、CI 与长跑
@@ -235,7 +235,7 @@ npx tsx tests2/smoke-multi.ts
 5. **blocked 状态模型**：`finish_task(blocked)` 写事件/清 plan；auto-verify 两次失败取消 step。目前没有持久的 `blocked` todo/task 状态；state 里仍是 `cancelled`/`failed`，展示依赖事件与摘要。
 6. **真机缓存 A/B**：前缀缓存命中率是手工探针，不在 CI；用固定任务集 + 显式 `thinking` 单独跑。
 7. **未接线模块**：`assembler` / `prompt-budget` / `memory-retriever` 的测试是规格，不是 live 覆盖；接主循环后要把对应用例升级成 🟢。
-8. **P6 观测/CI**：telemetry 目前是进程内指标，没有持久化时序库；`/debug` 只有本地 Bearer API。CI 仍仅 Windows（产品 Windows 优先；`p1.test.ts` 依赖 Windows 路径断言）；真机长跑/真实缓存 A/B 不在 CI，soak 是脚本化 provider + 真实磁盘 transcript/inbox，不解释为模型质量。
+8. **P6 观测/CI**：telemetry 目前是进程内指标，没有持久化时序库；`/debug` 只有本地 Bearer API。CI 仍仅 Windows（产品 Windows 优先；`subtasks-security.test.ts` 依赖 Windows 路径断言）；真机长跑/真实缓存 A/B 不在 CI，soak 是脚本化 provider + 真实磁盘 transcript/inbox，不解释为模型质量。
 9. **continue 启动端到端**：目标解析/live 保护和 `applyRunState` 有单测，但 `ourob continue` 完整拉起 pinned session 的 CLI 端到端仍靠手工；需要 fake provider 的启动 smoke。
 10. **resume/continue 语义**：`resume` 是 fork 到新 session，`continue` 是复用旧 session；两者会长期并存，需在命令帮助里保持区分。
 
@@ -250,5 +250,5 @@ npx tsx tests2/smoke-multi.ts
 
 - 文件**保持平铺**：`run-all.ts` 只发现一层，平铺让 import 路径和 runner 都简单；分组靠文件名前缀 + 本文表格，不做物理目录拆分。
 - 命名：`<area>-<invariant>.test.ts`；基准 `bench-*`；真机脚本 `smoke-*`（不带 `.test`，不会进自动套件）。
-- `p1.test.ts` 是历史阶段名（子任务/注入/工作区），不是当前 P1 前缀工作；下一批可改名为 `subtasks-security.test.ts`。
+- `subtasks-security.test.ts` 取代了历史名 `p1.test.ts`（P1 是历史阶段，不是当前 P1 前缀工作）。
 - `helpers/` 由 tests2 自带，不从 `tests/helpers/` 复制。

@@ -2,7 +2,7 @@
 // Bounded concurrency + Bash sandbox classification
 // Run: npx tsx --test tests2/concurrency-sandbox.test.ts
 //
-// These two modules were previously copied into p1.test.ts (withConcurrency) or
+// These two modules were previously copied into subtasks-security.test.ts (withConcurrency) or
 // only imported-but-unused (setBashClassifier). They live here so they import
 // the real source and can run independently of p1's other (legacy) fixtures.
 // =============================================================================
