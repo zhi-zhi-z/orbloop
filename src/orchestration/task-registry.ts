@@ -83,6 +83,25 @@ export class TaskRegistry {
   }
 
   /**
+   * Restore a persisted task table (session resume). Rebuilds the parent/child
+   * index so `getTaskTree()` and `/tasks` reflect the restored plan.
+   */
+  restore(tasks: TaskEntry[]): void {
+    this.tasks.clear();
+    this.taskTree.clear();
+    for (const task of tasks) {
+      if (!task || typeof task.taskId !== "string") continue;
+      this.tasks.set(task.taskId, { ...task });
+    }
+    for (const task of this.tasks.values()) {
+      if (!task.parentTaskId) continue;
+      const children = this.taskTree.get(task.parentTaskId) ?? [];
+      children.push(task.taskId);
+      this.taskTree.set(task.parentTaskId, children);
+    }
+  }
+
+  /**
    * Get a task by ID.
    */
   getTask(taskId: string): TaskEntry | undefined {

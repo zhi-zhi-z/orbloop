@@ -71,6 +71,7 @@ import { textOf } from "./llm/content-text.js";
 import { convertTools, desanitizeToolName } from "./llm/tool-converter.js";
 import { autoVerify } from "./verify/auto-verify.js";
 import { resumeSession } from "./session/resume.js";
+import { readRunState } from "./session/run-state.js";
 import {
   registerSessionFile,
   registerBashCommand,
@@ -1538,7 +1539,17 @@ ${toolIndex}`;
           finishSummary = String((item.tc.args as any)?.summary ?? "").slice(0, 1000);
           // An explicit finish ends the plan: stale pending rows must not
           // trigger the continuation guard on the next turn.
+          for (const t of todoList) {
+            taskRegistry?.updateStatus(
+              String(t.id),
+              t.status === "completed" ? "completed" : "failed",
+              undefined,
+              t.status === "completed" ? undefined : "finish_task",
+            );
+          }
           todoList = [];
+          activeGoal = "";
+          goalRow = null;
           try { emitEngine({ type: "todo", todos: [] }); } catch { /* desktop event is best-effort */ }
           r = { success: true, output: `Task finished: ${finishSummary}` };
         } else {
@@ -1629,7 +1640,11 @@ ${toolIndex}`;
           if (vres.ran && !vres.pass) {
             ln(`  ${A.r}⚠ ${vres.summary}${A.R}`);
             vres.errors.slice(0, 6).forEach((e) => ln(`  ${A.D}${e.slice(0, 140)}${A.R}`));
-            messages.push({ role: "system", content: `${vres.summary}\n${vres.errors.join("\n")}\nFix these errors before proceeding.` });
+            const currentStep = todoList.find(t => t.status === "in_progress") ?? todoList.find(t => t.status === "pending");
+            const stepNote = currentStep
+              ? ` This is step ${currentStep.id}: ${currentStep.content}. Fix it, or mark that step cancelled and return to the plan.`
+              : " Fix these errors, then continue the current task (do not replace the goal).";
+            messages.push({ role: "system", content: `${vres.summary}\n${vres.errors.join("\n")}\nThis step failed verification.${stepNote}` });
           } else if (vres.ran) {
             ln(`  ${A.g}✓ ${vres.summary}${A.R}`);
           }
@@ -1771,9 +1786,24 @@ function saveSessionState(){
   if(!fexists(dir)) { try { mkdirSyncFS(dir, { recursive: true }); } catch { return; } }
   const statePath = join(dir,"session-state.json");
   const recentConversation = userInputs.slice(-10).map((inp,i)=>({role:"user",content:inp}));
-  const state = {savedAt:new Date().toISOString(),sessionId,model,conversationHistory:conversationHistory.slice(-40),userInputs:userInputs.slice(-20),memoryCounts:memoryStorage?.counts(),activeAgentCount:activeAgents,ctxUsage,tokenRate};
+  const tasks = taskRegistry?.getAllTasks?.() ?? [];
+  const state = {savedAt:new Date().toISOString(),sessionId,model,conversationHistory:conversationHistory.slice(-40),userInputs:userInputs.slice(-20),memoryCounts:memoryStorage?.counts(),activeAgentCount:activeAgents,ctxUsage,tokenRate,goal:activeGoal,todos:todoList,tasks};
   try{writeFileSync(statePath,JSON.stringify(state,null,2),"utf-8");}catch{/* */};
   ln(`${A.D}Saved · ourob resume ${sessionId}${A.R}\n`);
+}
+
+/** Restore goal/plan/task table after a transcript resume. */
+function applyRunState(sid: string): void {
+  const s = readRunState(dataPath("sessions", sid));
+  activeGoal = s.goal;
+  activeGoalSession = sid;
+  goalRow = null;
+  todoList = s.todos.map((t) => ({ id: t.id, content: t.content, status: t.status }));
+  taskRegistry?.restore(s.tasks);
+  if (todoList.length > 0) {
+    const td = renderTodos();
+    if (td) ln(td);
+  }
 }
 /** Best-effort session-end summary (P3): ask the LLM to extract reusable workflows from the whole conversation. */
 async function summarizeSessionForRecipes(): Promise<void> {
@@ -3077,6 +3107,7 @@ export async function bootstrap(): Promise<EngineHandle> {
         conversationHistory.length = 0;
         conversationHistory.push(...rr.messages);
         sanitizeConversationHistory();
+        applyRunState(rid);
         for (const w of rr.warnings) ln(`${A.y}⚠ ${w}${A.R}`);
         for (const f of rr.externalChanges.slice(0, 5)) ln(`  ${A.D}· ${f}${A.R}`);
         ln(`${A.g}✓ Resumed: ${rid.slice(0, 20)} (transcript)${A.R}`);
@@ -3098,6 +3129,7 @@ export async function bootstrap(): Promise<EngineHandle> {
           }
           if (s.userInputs) { for (const inp of s.userInputs) { userInputs.push(inp); conversationHistory.push({ role: "user", content: inp }); } }
           sanitizeConversationHistory();
+          applyRunState(rid);
           ln(`${A.g}✓ Resumed: ${rid.slice(0, 20)}${A.R}`);
         } catch { ln(`${A.y}⚠ Could not restore${A.R}`); }
       } else { ln(`${A.y}⚠ Session not found${A.R}`); }
@@ -3347,6 +3379,8 @@ if (process.env.OUROBOROS_TEST === "1") {
     setCompressionEnabled(v: boolean) { compressionEnabled = !!v; },
     setCoord(temp: number, maxTok: number) { coordTemp = temp; coordMaxTok = maxTok; },
     setThinking(mode: ThinkingMode) { coordThinking = mode; },
+    setSessionId(id: string) { sessionId = id; },
+    saveSessionState() { saveSessionState(); },
     setTodos(list: any[]) { todoList = list; },
   };
 }
