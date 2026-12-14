@@ -17,16 +17,42 @@ export interface SkillMeta {
   fullPromptPath?: string;  // Path to full SKILL.md content
 }
 
+/** One HTTP fetch. Injectable so installer failure/retry paths are testable without network. */
+export type SkillFetcher = (url: string, opts?: { accept?: string; timeoutMs?: number }) => string | null;
+
+/** Default fetcher: curl via execFileSync (no shell; works on Windows without 2>/dev/null). */
+function defaultSkillFetcher(url: string, opts: { accept?: string; timeoutMs?: number } = {}): string | null {
+  const args = ["-sL", ...(opts.accept ? ["-H", `Accept: ${opts.accept}`] : []), "--connect-timeout", "5", url];
+  try {
+    const result = execFileSync("curl", args, {
+      encoding: "utf-8",
+      timeout: opts.timeoutMs ?? 10000,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return result || null;
+  } catch {
+    return null;
+  }
+}
+
+export interface SkillLoadReport {
+  installed: SkillMeta[];
+  invalid: Array<{ name: string; path: string; reason: string }>;
+}
+
 export class SkillInstaller {
   private installDir: string;
+  private fetcher: SkillFetcher;
 
-  constructor(customDir?: string) {
+  constructor(customDir?: string, fetcher?: SkillFetcher) {
     // Install to both locations: user-level cache + project-level .claude/skills/
     this.installDir = customDir ?? dataPath("skills", "claude-code");
     // Also ensure .claude/skills/ exists for ClaudeCodeAdapter auto-discovery
     const projectSkillsDir = join(process.cwd(), ".claude", "skills");
     if (!existsSync(projectSkillsDir)) mkdirSync(projectSkillsDir, { recursive: true });
     if (!existsSync(this.installDir)) mkdirSync(this.installDir, { recursive: true });
+    this.fetcher = fetcher ?? defaultSkillFetcher;
   }
 
   /** Install a skill from a GitHub repo path */
@@ -46,27 +72,18 @@ export class SkillInstaller {
       s.length > 50 && !s.startsWith("{") && !s.startsWith("<!DOCTYPE") && !s.startsWith("<") && !(reject404 && s.startsWith("404"));
 
     // Download via GitHub API (works when raw.githubusercontent.com is blocked).
-    // execFileSync (no shell) is deliberate: `2>/dev/null` is a POSIX idiom that
-    // cmd.exe rejects before curl even runs, which silently broke every Windows
-    // install and left a stub behind.
+    // The default fetcher uses execFileSync(curl, args) with no shell: `2>/dev/null`
+    // is a POSIX idiom cmd.exe rejects, which silently broke Windows installs.
     const apiUrl = `https://api.github.com/repos/${repo}/contents/skills/${skillName}/SKILL.md?ref=main`;
-    try {
-      const result = execFileSync("curl", ["-sL", "-H", "Accept: application/vnd.github.v3.raw", apiUrl], {
-        encoding: "utf-8", timeout: 10000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
-      }).trim();
-      if (isUsable(result)) mdContent = result;
-    } catch { /* try the raw fallback */ }
+    const apiResult = this.fetcher(apiUrl, { accept: "application/vnd.github.v3.raw", timeoutMs: 10000 });
+    if (apiResult && isUsable(apiResult)) mdContent = apiResult;
 
     // Fallback: try raw.githubusercontent.com
     if (!mdContent) {
       const baseUrl = `https://raw.githubusercontent.com/${repo}/main/skills/${skillName}`;
       for (const file of ["SKILL.md", "skill.md", "skill.yaml"]) {
-        try {
-          const result = execFileSync("curl", ["-sL", "--connect-timeout", "5", `${baseUrl}/${file}`], {
-            encoding: "utf-8", timeout: 10000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
-          }).trim();
-          if (isUsable(result, true)) { mdContent = result; break; }
-        } catch { /* skip */ }
+        const result = this.fetcher(`${baseUrl}/${file}`, { timeoutMs: 10000 });
+        if (result && isUsable(result, true)) { mdContent = result; break; }
       }
     }
 
@@ -203,21 +220,36 @@ export class SkillInstaller {
     return meta ? { ok: true } : { ok: false, error: `安装失败：${skillName}` };
   }
 
-  /** List all installed skills (metadata only). Checks home + project dirs. */
-  listInstalled(): SkillMeta[] {
-    const seen = new Set<string>();
-    const results: SkillMeta[] = [];
+  /** Load report: valid installed skills plus directories that exist but cannot be loaded.
+   *  `/skills` shows both, so a broken install is visible instead of silently absent. */
+  loadReport(): SkillLoadReport {
+    const installed: SkillMeta[] = [];
+    const invalid: Array<{ name: string; path: string; reason: string }> = [];
+    const loaded = new Set<string>();
+    const bad = new Map<string, { name: string; path: string; reason: string }>();
     for (const dir of this._skillDirs()) {
       if (!existsSync(dir)) continue;
-      const entries = readdirSync(dir, { withFileTypes: true });
+      let entries: any[] = [];
+      try { entries = readdirSync(dir, { withFileTypes: true }) as any[]; } catch { continue; }
       for (const d of entries) {
-        if (!d.isDirectory() || seen.has(d.name)) continue;
-        seen.add(d.name);
-        const meta = this.loadMeta(d.name);
-        if (meta) results.push(meta);
+        if (!d.isDirectory()) continue;
+        const name = String(d.name);
+        const meta = this.loadMeta(name);
+        if (meta) {
+          if (!loaded.has(name)) { loaded.add(name); installed.push(meta); }
+          bad.delete(name);
+        } else if (!loaded.has(name) && !bad.has(name)) {
+          bad.set(name, { name, path: join(dir, name), reason: "missing or unreadable SKILL.md / skill.yaml" });
+        }
       }
     }
-    return results;
+    invalid.push(...bad.values());
+    return { installed, invalid };
+  }
+
+  /** List all installed skills (metadata only). Checks home + project dirs. */
+  listInstalled(): SkillMeta[] {
+    return this.loadReport().installed;
   }
 
   /** Build lightweight skill index for system prompt (~200 tokens) */

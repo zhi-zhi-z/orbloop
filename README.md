@@ -350,6 +350,11 @@ Claude Code-compatible skill ecosystem. Install skills from GitHub:
 
 Skills are loaded via `ouroboros:load_skill` tool. SKILL.md frontmatter is parsed for tools, instructions, and capabilities.
 
+- Short skills return in full; long SKILL.md is returned in 20k-char chunks with a `next offset` the model can pass back via `load_skill(offset=...)` / `limit=...`. The `load_skill` tool output cap is 30k (other tools stay at 8k), so the old 12k/8k double truncation no longer cuts the middle.
+- A failed install never writes a stub; an empty leftover directory is cleaned and retried.
+- `/skills` lists valid skills and explicitly reports invalid installed directories.
+- Registry conflicts: project > user > import > builtin; same-priority versions compare numerically (`v10 > v2`); equal versions alias (`name-2`).
+
 ---
 
 ## Recipes — 自动化工作流（自动学习）

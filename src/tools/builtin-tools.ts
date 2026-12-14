@@ -736,7 +736,11 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
     execute: async () => ({ success: false, output: "", error: "Coordination system not initialized." }) },
 
   // ---- ouroboros:load_skill (placeholder — execute set by repl.ts) ----
-  { fqn: "ouroboros:load_skill", description: "Load full skill instructions. Call with skill_name before processing documents.", parameters: [{ name: "skill_name", type: T, required: true, description: "Skill: docx, pdf, xlsx, pptx" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+  { fqn: "ouroboros:load_skill", description: "Load skill instructions. Short skills return in full; long SKILL.md returns in 20k-char chunks and the output tells you the next offset to request.", parameters: [
+    { name: "skill_name", type: T, required: true, description: "Skill: docx, pdf, xlsx, pptx" },
+    { name: "offset", type: N, required: false, description: "Character offset for long skills (from the previous chunk's next offset)" },
+    { name: "limit", type: N, required: false, description: "Max chars for this chunk (default 20000, max 20000)" },
+  ], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Skill system not initialized." }) },
 
   // ---- ouroboros:memory (placeholder — execute set by repl.ts) ----

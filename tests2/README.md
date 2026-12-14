@@ -1,6 +1,6 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-14 状态：`tests2` **319 条：307 通过 / 12 跳过 / 0 失败**；
+> 2026-12-14 状态：`tests2` **331 条：319 通过 / 12 跳过 / 0 失败**；
 > `tests/` **18/18 通过**；`tsc --noEmit` 通过；`test:soak` 通过。
 
 ## 为什么这样组织
@@ -100,9 +100,11 @@
 | 文件 | 层 | 钉住什么 |
 |---|---|---|
 | `skill-discovery.test.ts` | 🔵 | `skills/claude-code/<name>/SKILL.md` 两层布局可被发现；根目录 `canHandle` 正确 |
+| `skill-installer.test.ts` | 🔵 | 注入 fetcher：失败不写 stub/清空目录、坏响应拒绝、API 失败回退 raw、空目录重试、`loadReport` 报无效目录、完整内容不截 12k |
+| `skill-registry-conflict.test.ts` | 🔵 | 优先级 project > user > import > builtin、版本 `v10 > v2`、同级同版本 alias 决策、project 覆盖 user、project+import 去重 |
+| `skill-content.test.ts` | 🟢 | `load_skill` 20k 分页 + offset 回调；load_skill 30k 上限不被 8k 截断，其他工具仍 8k |
 
-> 缺口：`SkillInstaller` 的 Windows `curl`/失败不写 stub、`SkillRegistry` 的版本冲突/别名、
-> 以及 `load_skill` 的完整内容加载，目前没有专门测试。见「已知缺口」。
+> 缺口：完整 `SkillCatalog` 统一（installer/registry 仍是两套扫描）未做；`addManifest` 的 `name-2` 实际别名落盘路径只由冲突决策覆盖，尚未用两个真实 adapter 触发端到端。
 
 ### 6. 会话与持久化
 
@@ -149,7 +151,7 @@
 | 目标锚 + 替换 40 条 FIFO | `goal.test.ts`、`history-budget.test.ts` |
 | 计划未完成时继续，`finish_task` 显式收尾 | `completion.test.ts` |
 | 记忆按 session 读/改/删 | `memory-scope.test.ts` |
-| 技能安装不写 stub、两层布局可发现 | `skill-discovery.test.ts`（安装侧仍缺测试） |
+| 技能安装不写 stub、冲突优先级、load_skill 分页 | `skill-installer.test.ts`、`skill-registry-conflict.test.ts`、`skill-content.test.ts` |
 | 按 token 裁剪历史 | `history-budget.test.ts` |
 | 按 session 分文件 + 旧文件回退 | `memory-scope.test.ts` |
 | legacy 共享记忆迁移 | `memory-migration.test.ts` |
@@ -211,7 +213,7 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**319 / 307 pass / 12 skip / 0 fail**（2026-12-14）。
+- `tests2`：**331 / 319 pass / 12 skip / 0 fail**（2026-12-14）。
 - `tests`：**18 / 18 pass**。
 - `test:soak`：默认 120 轮通过；实测 20/60/120/500 轮（CI 60 轮、nightly 500 轮）；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
 - 12 条 skip 全部是 N/A 规格，不是隐藏失败：
@@ -221,8 +223,8 @@ npx tsx tests2/smoke-multi.ts
 
 ## 已知缺口（下一批要补）
 
-1. **SkillInstaller 回归**：Windows 无 `2>/dev/null`、下载失败不写 stub、空目录重试；需要可注入的下载函数，不能真联网。
-2. **SkillRegistry 冲突**：同 id 同 source 去重、project > user > import > builtin 优先级、别名 `name-2` 的边界。
+1. **完整 SkillCatalog**：installer 与 registry 仍是两套扫描；P5-lite 已修 `load_skill` 分页、失败不写 stub、安装重试、冲突决策与 load report。
+2. **`name-2` 端到端**：冲突决策的 alias 分支有单测，但两个真实 adapter 产出同 source/name/version 触发实际落盘别名的路径尚未端到端覆盖。
 3. **多实例协议（P2）**：kind 分型、status/chat 不唤醒、chat 不进 prompt、on-message 冷却、滚动小时 turn/token 上限（跨实例共享 ledger）、自动回执/CC、group_report、finalize 只催一次、ask 去重均已做并有集成测试；**thread 深度、桌面端折叠 UI 还没有**（桌面端按核心-only 决定不接）；ask 去重仍是 2 分钟时间窗，不是链深限制。
 4. **记忆迁移并发**：`/memory migrate --apply` 已有 dry-run/备份/tombstone，但多进程同时迁移、回滚脚本还没测。
 5. **finish_task 边界**：worker/autonomous 不可见、pending 计划被清空、blocked 状态回传；现在有收尾测试，worker 隔离仍缺。

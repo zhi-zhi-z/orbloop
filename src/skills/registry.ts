@@ -53,6 +53,30 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+/** Conflict decision for same source:name skills (exported for unit tests). */
+export type SkillConflictResolution = "keep-existing" | "replace" | "alias";
+
+export function resolveSkillConflict(
+  existing: { source: SkillSource; version: string },
+  incoming: { source: SkillSource; version: string },
+): SkillConflictResolution {
+  // Higher priority wins
+  const priorityOrder: SkillSource[] = ["project", "user", "import", "builtin"];
+  const existingPrio = priorityOrder.indexOf(existing.source);
+  const incomingPrio = priorityOrder.indexOf(incoming.source);
+
+  if (incomingPrio < existingPrio) return "replace";
+  if (incomingPrio > existingPrio) return "keep-existing";
+
+  // Same priority: compare versions segment-wise (v10 beats v2)
+  const cmp = compareVersions(incoming.version, existing.version);
+  if (cmp > 0) return "replace";
+  if (cmp < 0) return "keep-existing";
+
+  // Same version, same priority: alias
+  return "alias";
+}
+
 export class SkillRegistry {
   private adapters: SkillAdapter[] = [];
   private manifests = new Map<string, SkillManifest>(); // key = agentId string
@@ -60,6 +84,7 @@ export class SkillRegistry {
   private sessionId: string;
   private builtinAdapter: BuiltinAdapter;
   private mcpAdapter: McpAdapter;
+  private watchClosers: Array<() => void> = [];
 
   constructor(bus: EventBus, sessionId: string) {
     this.bus = bus;
@@ -173,7 +198,7 @@ export class SkillRegistry {
       }
 
       // Set up file watching for hot-reload
-      adapter.watch(imp.path, (newContracts) => {
+      const stopWatch = adapter.watch(imp.path, (newContracts) => {
         for (const contract of newContracts) {
           if (imp.namespace) {
             contract.identity.source = imp.namespace;
@@ -181,7 +206,7 @@ export class SkillRegistry {
           this.reloadContract(contract, adapter.name, "import");
         }
       });
-    } catch (err) {
+      this.watchClosers.push(stopWatch);    } catch (err) {
       this.emitLoadFailed(imp.path, imp.adapter, err);
     }
   }
@@ -281,22 +306,11 @@ export class SkillRegistry {
   private resolveConflict(
     existing: SkillManifest,
     incoming: SkillManifest,
-  ): "keep-existing" | "replace" | "alias" {
-    // Higher priority wins
-    const priorityOrder: SkillSource[] = ["project", "user", "import", "builtin"];
-    const existingPrio = priorityOrder.indexOf(existing.source);
-    const incomingPrio = priorityOrder.indexOf(incoming.source);
-
-    if (incomingPrio < existingPrio) return "replace";
-    if (incomingPrio > existingPrio) return "keep-existing";
-
-    // Same priority: compare versions segment-wise (v10 beats v2)
-    const cmp = compareVersions(incoming.contract.identity.version, existing.contract.identity.version);
-    if (cmp > 0) return "replace";
-    if (cmp < 0) return "keep-existing";
-
-    // Same version, same priority: alias
-    return "alias";
+  ): SkillConflictResolution {
+    return resolveSkillConflict(
+      { source: existing.source, version: existing.contract.identity.version },
+      { source: incoming.source, version: incoming.contract.identity.version },
+    );
   }
 
   /**
@@ -316,6 +330,15 @@ export class SkillRegistry {
       existing.loadedAt = Date.now();
     } else {
       this.addManifest(contract, adapterName, source, []);
+    }
+  }
+
+  /**
+   * Stop import watchers (tests / shutdown). Safe to call more than once.
+   */
+  close(): void {
+    for (const stop of this.watchClosers.splice(0)) {
+      try { stop(); } catch { /* best-effort */ }
     }
   }
 

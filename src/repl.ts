@@ -28,6 +28,7 @@ import { ProjectIndexer } from "./project/indexer.js";
 import { CheckpointManager } from "./session/checkpoint.js";
 import { SlashParser } from "./cli/slash-parser.js";
 import { SkillInstaller } from "./cli/skill-installer.js";
+import { sliceSkillContent, SKILL_CHUNK_CHARS, SKILL_TOOL_MAX_OUTPUT } from "./skills/skill-content.js";
 import { WorkflowEngine } from "./orchestration/workflow-engine.js";
 import { SubtaskRegistry } from "./orchestration/subtasks.js";
 import { saveRecipeFromTrace, writeRecipeTemplate, saveUserWorkflow, slugify } from "./recipes/recipe-save.js";
@@ -924,7 +925,7 @@ function status(state:string):void{
 }
 
 // Sanitize tool output: strip binary garbage that corrupts API messages
-function sanitizeToolOutput(output: string): string {
+function sanitizeToolOutput(output: string, fqn?: string): string {
   if(!output) return "";
   // Strip null bytes and other control characters (except \n, \r, \t)
   let clean = output.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "");
@@ -933,8 +934,14 @@ function sanitizeToolOutput(output: string): string {
   if(clean.length > 0 && highByteCount / clean.length > 0.3){
     return `[Binary content detected — ${output.length} bytes, not displayed]`;
   }
-  // Truncate to 8000 chars max for API safety
-  if(clean.length > 8000) clean = clean.slice(0,4000) + `\n[... ${clean.length-8000} chars truncated ...]\n` + clean.slice(-2000);
+  // Truncate for API safety. load_skill gets a larger cap because its paging
+  // helper returns 20k chunks; other tools stay at 8k.
+  const max = fqn?.endsWith(":load_skill") ? SKILL_TOOL_MAX_OUTPUT : 8000;
+  if(clean.length > max) {
+    const head = Math.floor(max / 2);
+    const tail = Math.floor(max / 4);
+    clean = clean.slice(0, head) + `\n[... ${clean.length - max} chars truncated ...]\n` + clean.slice(-tail);
+  }
   return clean;
 }
 
@@ -1714,7 +1721,7 @@ ${toolIndex}`;
       for (let i = 0; i < plan.length; i++) {
         const tc = plan[i].tc;
         const r = results[i] || { success: false, output: "", error: "no result" };
-        const cleanOutput = r.success ? sanitizeToolOutput(r.output) : `${r.error}\n\nFull output:\n${sanitizeToolOutput(r.output || "")}`;
+        const cleanOutput = r.success ? sanitizeToolOutput(r.output, plan[i].fqn) : `${r.error}\n\nFull output:\n${sanitizeToolOutput(r.output || "", plan[i].fqn)}`;
         messages.push({ role: "tool", content: cleanOutput, toolCallId: tc.id, toolName: plan[i].fqn, fqn: plan[i].fqn, name: plan[i].fqn });
         logEvent("TOOL_RESULT", { toolCallId: tc.id, success: !!r.success, output: slicePairSafe(String(r.output || r.error || ""), 0, 500), fqn: plan[i].fqn, name: tc.name });
         emitEngine({ type: "tool_result", toolCallId: tc.id, fqn: plan[i].fqn, name: tc.name, success: !!r.success, output: String(r.output || r.error || ""), error: r.error });
@@ -1967,6 +1974,20 @@ function applyRunState(sid: string): void {
   }
 }
 
+/** Load a skill's full instructions, paging long content instead of cutting it. */
+function handleLoadSkill(a: any, installer: SkillInstaller | null | undefined = skillInstaller) {
+  const name = String(a?.skill_name ?? "").trim();
+  if (!name) return { success: false, output: "", error: "skill_name is required." };
+  const content = installer?.loadFullContent(name);
+  if (content === null || content === undefined) {
+    return { success: false, output: "", error: `Skill '${name}' not installed.` };
+  }
+  const offset = Number(a?.offset ?? 0);
+  const limit = a?.limit !== undefined ? Number(a.limit) : SKILL_CHUNK_CHARS;
+  const slice = sliceSkillContent(content, offset, limit);
+  return { success: true, output: slice.text };
+}
+
 /** Lead-only final report — shared by the tool patch and the test seam. */
 function handleGroupReport(a: any) {
   if (!myGroupContext || myGroupContext.role !== "lead") {
@@ -2108,7 +2129,7 @@ async function slash(input:string):Promise<boolean>{
   if(parsed.command==="/checkpoint"){const c=checkpointManager.create({messages:conversationHistory.slice(),sharedState:{},budgets:{},label:`REPL-${Date.now()}`});ln(`  ${A.g}✓ Checkpoint: ${c.checkpointId}${A.R} ${A.D}(${conversationHistory.length} messages)${A.R}`);return true;}
   if(parsed.command==="/install"&&parsed.args[0]){const name=parsed.args[0];ln(`  ${A.y}Installing: ${name}...${A.R}`);
     const meta=skillInstaller.installFromGitHub(name);if(meta){ln(`  ${A.g}✓ ${meta.name} — ${meta.description.slice(0,60)}${A.R}`);}else{ln(`  ${A.r}✕ Failed. Check: https://github.com/anthropics/skills${A.R}`);}return true;}
-  if(parsed.command==="/skills"){const skills=skillInstaller.listInstalled();ln(`  ${A.D}Skills (${skills.length}):${A.R}`);for(const s of skills)ln(`  ${A.D}  - ${s.name}: ${s.description.slice(0,60)}${A.R}`);return true;}
+  if(parsed.command==="/skills"){const report=skillInstaller.loadReport();ln(`  ${A.D}Skills (${report.installed.length}):${A.R}`);for(const s of report.installed)ln(`  ${A.D}  - ${s.name}: ${s.description.slice(0,60)}${A.R}`);if(report.invalid.length>0){ln(`  ${A.y}⚠ ${report.invalid.length} invalid skill director${report.invalid.length===1?"y":"ies"}:${A.R}`);for(const b of report.invalid)ln(`  ${A.r}  - ${b.name}: ${b.reason}${A.R} ${A.D}${b.path}${A.R}`);}return true;}
   if(parsed.command==="/sessions"){const dir=dataPath("sessions");if(fexists(dir)){const{readdirSync:ls}=await import("node:fs");const items=ls(dir).filter((d:any)=>fexists(join(dir,d,"meta.json"))).slice(-10).reverse();ln(`  ${A.D}Recent sessions:${A.R}`);for(const s of items){try{const m=JSON.parse(readFileSync(join(dir,s,"meta.json"),"utf-8"));const hasState=fexists(join(dir,s,"session-state.json"));ln(`  ${A.D}  ${s.slice(0,20)} | ${m.createdAt?.slice(0,16)||"?"} | ${hasState?"💾 resumable":"📄 transcript-only"}${A.R}`);}catch{ln(`  ${A.D}  ${s}${A.R}`);}}}else{ln(`  ${A.D}No sessions found${A.R}`);}return true;}
   if(parsed.command==="/resume"&&parsed.args[0]){
     // Interactive workflow resume takes priority over session resume
@@ -2922,7 +2943,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   }
   // Patch placeholder tools (defined in builtin-tools.ts) with REPL state
   const patchT=(fqn:string,fn:any)=>{const t=toolRegistry.resolve(fqn);if(t)(t as any).execute=fn;};
-  patchT("ouroboros:load_skill",async(a:any)=>{const n=a.skill_name as string;const c=skillInstaller?.loadFullContent(n);return c?{success:true,output:c.slice(0,12000)}:{success:false,output:"",error:`Skill '${n}' not installed.`};});
+  patchT("ouroboros:load_skill",async(a:any)=>handleLoadSkill(a));
   patchT("ouroboros:memory",async(a:any)=>{const op=a.operation as string||"search";const r:string[]=[];if(op==="search"||op==="recall"){const m=memoryStorage?.query((a.query as string)||"",(a.limit as number)||5)||[];r.push(...m.map((x:any)=>`[${x.confidence.replace(/_/g," ")}] ${x.fact}`));}if(op==="list"){const c=memoryStorage?.counts();r.push(`Working: ${c?.working||0}, Long-term: ${c?.longterm||0}`);}return{success:true,output:r.length>0?r.join("\n"):"No memories found."};});
   patchT("ouroboros:plan_tasks",async(a:any)=>{const items=JSON.parse(a.tasks as string);todoList=items.map((t:any,i:number)=>({id:i+1,content:t.content||t,status:"pending"as const}));items.forEach((t:any,i:number)=>taskRegistry.createTask({taskId:String(i+1),description:t.content||t,expectedDeliverable:"summary" as any})); try{saveSessionState(true);}catch{}; try{emitEngine({type:"todo",todos:todoList.map(t=>({id:t.id,content:t.content,status:t.status}))});}catch{} return{success:true,output:`Plan: ${todoList.length} tasks.\n`+todoList.map(t=>`  ${t.id}. [ ] ${t.content}`).join("\n")};});
   patchT("ouroboros:update_todo",async(a:any)=>{const id=a.id as number,st=a.status as string,t=todoList.find(x=>x.id===id);if(!t)return{success:false,output:"",error:`Task #${id} not found`};t.status=st as any;taskRegistry.updateStatus(String(id),st as any); try{saveSessionState(true);}catch{}; try{emitEngine({type:"todo",todos:todoList.map(tt=>({id:tt.id,content:tt.content,status:tt.status}))});}catch{} return{success:true,output:`${st==="completed"?"✓":"◉"} Task #${id}: ${t.content} → ${st}`};});
@@ -3593,6 +3614,8 @@ if (process.env.OUROBOROS_TEST === "1") {
     setAutonomyRunner(r: any) { autonomyRunner = r; },
     autonomyTick() { autonomyTick(); },
     groupReport(a: any) { return handleGroupReport(a); },
+    loadSkill(a: any, installer?: any) { return handleLoadSkill(a, installer); },
+    sanitizeToolOutput(output: string, fqn?: string) { return sanitizeToolOutput(output, fqn); },
     applyRunState(sid: string) { applyRunState(sid); },
     activeGoal() { return activeGoal; },
     activeGoalSession() { return activeGoalSession; },
