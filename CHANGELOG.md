@@ -1,0 +1,76 @@
+# Changelog
+
+All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
+
+## [1.0.0] — 2026-12-15
+
+首个带 tag 的稳定版本（P0–P6 + 收尾批次 A2–B4）。核心方向：稳定前缀/可恢复会话、多实例组协议、记忆迁移、可观测性与长跑回归。**本次不包含桌面端**（核心-only）。
+
+### Added
+
+- **P2 多实例组协议**
+  - 消息 `kind`：`task` / `result` / `question` 唤醒；`status` / `chat` 不唤醒；`chat` 进 prompt 前丢弃；旧消息默认 `task`。
+  - 自动回执：lead 回 `status`、member 回 `result`；member 被非 lead 的 peer 叫醒时自动 CC lead。
+  - `ouroboros:group_report`（仅 lead）作为轮次收口；成员空闲但未汇报时只发一次 `[FINALIZE]` 提醒。
+  - 组级预算：`onMessageCooldownSec`、`maxTurnsPerHour`、`maxTokensPerHour`；跨实例共享 `groups/<id>/autonomy-spend.jsonl`；ask 同问题 2 分钟去重。
+- **P3 记忆**
+  - `/memory migrate` 默认 dry-run，`--apply` 拆分 legacy 共享事实并写 tombstone；`--rollback [backup]` 恢复旧文件、清理已迁移 session 事实与 tombstone。
+  - 并发迁移合并磁盘 tombstone，target 预存同 id 也会 tombstone；写 target 与正常 flush 共用锁。
+  - `query()` 只返回关键词命中的记忆，不再用 recency/confidence 填 top-K。
+- **P4 任务状态**
+  - `session-state.json` 持久化 goal / todos / tasks；`plan_tasks`、`update_todo` 每次变更静默保存。
+  - `ourob resume` 后 goal 归属当前 session；`finish_task` 清 plan/task table/active goal；`status="blocked"` 记录 `TASK_BLOCKED`。
+  - auto-verify 连续两次失败取消当前 step 并记录 `AUTO_VERIFY_BLOCKED`。
+- **P5-lite 技能**
+  - `load_skill` 20k 分页 + `offset`/`limit`；load_skill 专用 30k 输出上限（其他工具仍 8k）。
+  - `SkillInstaller` 可注入 fetcher；失败不写 stub、空目录重试、API 失败回退 raw；`/skills` 报告无效目录。
+  - `SkillRegistry` 冲突决策可测试，import watcher 提供 `close()`。
+- **P6 观测 / 长跑**
+  - 真实 `TelemetryCollector`：LLM/token/cache、工具成功率/延迟、压缩、错误、audit ring；`/metrics` 与 `/debug` API。
+  - `tests2/soak-loop.ts`：真 `queryLoop` + 真实 `TranscriptWriter` + `resumeSession`；`tests2/soak-groups.ts`：lead/member 多轮组协议。
+  - `npm run test:soak` 同时跑两者；CI 60 turns + 20 cycles，nightly 500 turns + 50 cycles。
+- **会话**
+  - `ourob continue <id>`：重启后复用同一 sessionId（transcript / per-session memory / goal / group / usage），live 实例占用时拒绝。
+  - `ourob resume <id>` 保留“旧历史进新 session（fork）”语义；`/fork` 补写 transcript。
+  - `subtasks-security.test.ts`（原 `p1.test.ts`）与新 `continue`/disable 回归。
+- **发布工程**
+  - `src/version.ts` 统一运行时版本；`CHANGELOG.md`；`v1.0.0` tag。
+
+### Changed
+
+- **BREAKING**：`/session <id>` 进程内切换禁用（旧实现会把 target 历史写进当前 session 并污染保存）；改用 `ourob continue <id>`（同 session）或 `ourob resume <id>`（新 session）。`/session` 无参仍列会话。
+- **BREAKING**：`load_skill` 超长内容改为分页；需要按输出中的 `offset` 继续读取，而不是一次拿全。
+- `/memory migrate --apply` 迁移后 legacy 事实由 tombstone 隐藏；global/裸 project 仍共享。
+- debug dashboard 根路径也需 token（`/?token=...`），不再有 wildcard CORS。
+- 组预算默认值：10s 冷却 / 30 turns/h / 200k tokens/h；账本每小时或超 32KB 自动压缩。
+- 消息、记忆与审计文件加入保留策略：已读 inbox 7 天清理；组账本保留滚动一小时。
+
+### Fixed
+
+- P0：每轮历史重复写入、目标被 40 条 FIFO 冲掉、任务未完成就停止、记忆跨 session 串台、技能安装静默写 stub/发现失败。
+- P1：压缩层顺序 L1→L3→L4→L5→L2；触发线为窗口 85%；pinned 摘要/目标在裁剪后保留。
+- P1.5：`thinking` 显式 `auto/disabled/enabled`，tool-less 调用也能真正关闭思考（宿主/模型支持范围内）。
+- P4 resume 后 goal 被首轮清空（`activeGoalSession` 归属旧 session）。
+- 迁移并发时旧 tombstone 被覆盖；target 预存 id 未 tombstone 导致 legacy 复活。
+- 500 轮 soak 中 L5 摘要器复用脚本化 provider 导致相位错乱（测试夹具问题，已隔离）。
+- debug dashboard 未鉴权/未转义数据（见 Security）。
+- `/fork` 未写 transcript 且指向 `resume`，重开为空聊天。
+
+### Security
+
+- debug server：全路由 bearer/query token 鉴权；根页面数据转义；无 wildcard CORS；token 使用 `crypto.randomBytes` 并 0600 持久化。
+- 工作区写门禁、系统路径硬阻断、注入守卫、subtask worker 工具授权继续由既有测试覆盖；本次新增 worker/autonomous 对 `finish_task` 等控制工具的排除测试。
+
+### Upgrade notes
+
+1. `/session <id>` → 退出后 `ourob continue <id>`；需要 fork 时用 `ourob resume <id>`。
+2. 旧 debug 书签请改为启动时打印的 `/?token=...`。
+3. 长技能请按 `load_skill` 返回的下一 offset 继续读。
+4. 若曾手改 `group.yaml` 的 `autonomy`，新字段会被保留，patch 不会清除未提供字段。
+5. 迁移回滚无法区分“迁移前 target 已有同 id”与“迁移后编辑过该 id”；复杂场景请先备份。
+
+### Verification
+
+- `tests2`：340 tests / 328 pass / 12 skip / 0 fail；`tests/`：18/18；`tsc --noEmit` 通过。
+- soak：120 turns + 20 group cycles 通过；500 turns 本地通过（transcript 3,588 行 / 1.39MB → resume 2,000 msgs，heap +14.4MB，0 错误）。
+- CI：Windows runner（产品 Windows 优先），typecheck + legacy + tests2 + 60 turns/20 cycles soak；nightly 500/50；两份 soak 报告上传 artifact。

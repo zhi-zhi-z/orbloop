@@ -4,6 +4,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { VERSION } from "../version.js";
 import type {
   McpServerConfig, McpToolDefinition, CallToolRequest, CallToolResult,
   McpServerInfo, McpConnectionState,
@@ -69,7 +70,7 @@ export class McpClient {
     const info = await this.sendRequest("initialize", {
       protocolVersion: "2024-11-05",
       capabilities: { tools: {} },
-      clientInfo: { name: "ouroboros-agent", version: "0.5.0" },
+      clientInfo: { name: "ouroboros-agent", version: VERSION },
     }) as McpServerInfo;
 
     this.serverInfo = info;

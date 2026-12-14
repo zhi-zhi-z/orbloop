@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { dataPath } from "../data-home.js";
 import { listenFallback } from "../coordination/listen-fallback.js";
+import { VERSION } from "../version.js";
 import type { AgentRegistry } from "../agents/registry.js";
 import type { EventBus } from "../bus/event-bus.js";
 import type { TaskRegistry } from "../orchestration/task-registry.js";
@@ -162,7 +163,7 @@ export class DebugServer {
   th{color:#00d4ff}
   .refresh{color:#aaa;font-size:12px;float:right}
 </style></head><body>
-<h1>Ouroboros Debug Dashboard <span class="refresh">v0.5.0</span></h1>
+<h1>Ouroboros Debug Dashboard <span class="refresh">v${esc(VERSION)}</span></h1>
 
 <h2>Overview</h2>
 <div>
