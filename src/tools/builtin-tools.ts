@@ -704,16 +704,17 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
     } },
 
   // ---- ouroboros:ask (placeholder — execute set by repl.ts) ----
-  { fqn: "ouroboros:ask", description: "Ask another running Ouroboros instance a question and BLOCK until it replies (up to 120s). Get session ids from ouroboros:instances. Use when another agent likely already has the data or answer you need (e.g. it worked on the same file or just ran the computation) — ask instead of re-doing the work. If no reply arrives in time you may retry or ask a different instance.", parameters: [
+  { fqn: "ouroboros:ask", description: "Ask another running Ouroboros instance a question and BLOCK until it replies (up to 120s). Get session ids from ouroboros:instances. Use when another agent likely already has the data or answer you need — ask instead of re-doing the work. On timeout, continue with what you have or ask the user; do NOT retry the same instance in a loop.", parameters: [
     { name: "target", type: T, required: true, description: "Target instance session id (from ouroboros:instances)" },
     { name: "question", type: T, required: true, description: "The question to ask" },
   ], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Coordination system not initialized." }) },
 
   // ---- ouroboros:send_message (placeholder — execute set by repl.ts) ----
-  { fqn: "ouroboros:send_message", description: "Send a message to another running Ouroboros instance by session id. Use ouroboros:instances or /instances to see who is online and get their session ids. Useful to hand off context or ask another agent for status.", parameters: [
+  { fqn: "ouroboros:send_message", description: "Send a message to another running Ouroboros instance by session id. kind: task (assign work, wakes), result (delivered work, wakes), question (wakes), status (progress, does NOT wake), chat (social, does NOT wake). Default task. Get ids from ouroboros:instances.", parameters: [
     { name: "target", type: T, required: true, description: "Target instance session id (from ouroboros:instances)" },
     { name: "message", type: T, required: true, description: "Message text" },
+    { name: "kind", type: T, required: false, description: "task (default), result, question, status, or chat" },
   ], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Coordination system not initialized." }) },
 
@@ -752,6 +753,12 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
     { name: "status", type: T, required: false, description: "done (default) or blocked" },
   ], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "finish_task is coordinator-only." }) },
+
+  // ---- ouroboros:group_report (LEAD only; execute set by repl.ts) ----
+  { fqn: "ouroboros:group_report", description: "【LEAD only】Send the final report for the current group round: one paragraph with the outcome and deliverable paths. Call it exactly once when the whole task is complete. It is the round's end marker, not a progress/status message.", parameters: [
+    { name: "text", type: T, required: true, description: "One-paragraph final report for the boss (user)" },
+  ], defaultVisibility: "all", dangerous: false, source: "builtin",
+    execute: async () => ({ success: false, output: "", error: "group_report is lead-only." }) },
 
   // ---- ouroboros:update_todo (placeholder — execute set by repl.ts) ----
   { fqn: "ouroboros:update_todo", description: "Update task status. Call when starting or completing a task from the plan.", parameters: [{ name: "id", type: N, required: true, description: "Task ID from the plan" }, { name: "status", type: T, required: true, description: "in_progress, completed, or cancelled" }], defaultVisibility: "all", dangerous: false, source: "builtin",
