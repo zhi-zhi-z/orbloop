@@ -1,6 +1,6 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-14 状态：`tests2` **287 条：275 通过 / 12 跳过 / 0 失败**；
+> 2026-12-14 状态：`tests2` **291 条：279 通过 / 12 跳过 / 0 失败**；
 > `tests/` **18/18 通过**；`tsc --noEmit` 通过。
 
 ## 为什么这样组织
@@ -103,6 +103,8 @@
 | 文件 | 层 | 钉住什么 |
 |---|---|---|
 | `session-persistence.test.ts` | 🔵 | transcript 回放、resume、checkpoint、rewind、fork、pinned 重入、usage 持久化 |
+| `run-state.test.ts` | 🔵 | 从 session-state 读取 goal/todos/tasks；坏 JSON 返回空；TaskRegistry.restore 重建父子索引 |
+| `run-state-write.test.ts` | 🟢 | `saveSessionState` 真的写入 goal + todos，供下一次 resume 恢复 |
 
 ### 7. LLM 与配置
 
@@ -138,6 +140,9 @@
 | 稳定前缀 + 动态块后置 | `prefix-stability.test.ts` |
 | 压缩层顺序 L1→L3→L4→L5→L2 | `compression-pipeline.test.ts` |
 | 显式 `thinking: auto/disabled/enabled` | `openai-provider.test.ts`、`prefix-stability.test.ts` |
+| 目标/计划在 resume 后恢复 | `run-state.test.ts`、`run-state-write.test.ts` |
+| `finish_task` 收尾 plan + task table | `completion.test.ts` |
+| auto-verify 失败限定在当前 step | `auto-verify.test.ts`（injection 侧） |
 
 ## 测试设计约定
 
@@ -174,7 +179,7 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**287 / 275 pass / 12 skip / 0 fail**（2026-12-14）。
+- `tests2`：**291 / 279 pass / 12 skip / 0 fail**（2026-12-14）。
 - `tests`：**18 / 18 pass**。
 - 12 条 skip 全部是 N/A 规格，不是隐藏失败：
   - `subtask-notice.test.ts`（7）：本仓库没有 `src/orchestration/subtask-notice.ts`，通知段在 `repl.ts` 内联
@@ -187,7 +192,7 @@ npx tsx tests2/smoke-multi.ts
 2. **SkillRegistry 冲突**：同 id 同 source 去重、project > user > import > builtin 优先级、别名 `name-2` 的边界。
 3. **多实例配额（P2）**：`on-message` 冷却、per-group token/round 预算、`fyi/request/response`、ask 去重。
 4. **记忆迁移并发**：`/memory migrate --apply` 已有 dry-run/备份/tombstone，但多进程同时迁移、回滚脚本还没测。
-5. **finish_task 边界**：worker/autonomous 不可见、pending 计划被清空、blocked 状态回传。
+5. **finish_task 边界**：worker/autonomous 不可见、pending 计划被清空、blocked 状态回传；现在有收尾测试，worker 隔离仍缺。
 6. **真机缓存 A/B**：前缀缓存命中率是手工探针，不在 CI；用固定任务集 + 显式 `thinking` 单独跑。
 7. **未接线模块**：`assembler` / `prompt-budget` / `memory-retriever` 的测试是规格，不是 live 覆盖；接主循环后要把对应用例升级成 🟢。
 
