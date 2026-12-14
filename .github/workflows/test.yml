@@ -1,4 +1,4 @@
-﻿name: tests
+name: tests
 
 on:
   push:
@@ -42,10 +42,14 @@ jobs:
       - run: npm run test:soak
         env:
           OUROBOROS_SOAK_TURNS: "60"
+          OUROBOROS_SOAK_GROUP_CYCLES: "20"
           OUROBOROS_SOAK_REPORT: soak-report.json
+          OUROBOROS_SOAK_GROUP_REPORT: soak-groups-report.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: soak-report
-          path: soak-report.json
+          path: |
+            soak-report.json
+            soak-groups-report.json
           if-no-files-found: ignore

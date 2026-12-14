@@ -23,7 +23,8 @@
     "test": "npm run test:legacy && npm run test:tests2",
     "test:legacy": "tsx tests/run.ts",
     "test:tests2": "tsx tests2/run-all.ts",
-    "test:soak": "tsx tests2/soak-loop.ts",
+    "test:soak": "tsx tests2/soak-loop.ts && tsx tests2/soak-groups.ts",
+    "test:soak:groups": "tsx tests2/soak-groups.ts",
     "test:smoke": "tsx tests2/smoke-multi.ts && tsx tests2/smoke-groups.ts"
   },
   "repository": {

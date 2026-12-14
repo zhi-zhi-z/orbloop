@@ -392,16 +392,17 @@ Messages from WeChat go through the same ReAct engine as CLI input.
 ```bash
 npm test                 # tests/ + tests2/ (deterministic, no network)
 npm run typecheck        # tsc --noEmit
-npm run test:soak        # deterministic long-run soak (default 120 turns)
+npm run test:soak        # loop + group soak (default 120 turns / 20 cycles)
 OUROBOROS_SOAK_TURNS=500 npm run test:soak
-OUROBOROS_SOAK_REPORT=soak-report.json npm run test:soak
+OUROBOROS_SOAK_GROUP_CYCLES=50 npm run test:soak:groups
+OUROBOROS_SOAK_REPORT=soak-report.json OUROBOROS_SOAK_GROUP_REPORT=soak-groups-report.json npm run test:soak
 ```
 
-- **CI** (`.github/workflows/test.yml`): Windows runner, typecheck + legacy tests + tests2 + a 60-turn soak on every push/PR; soak report is uploaded as an artifact.
-- **Nightly soak** (`.github/workflows/soak.yml`): 500 scripted turns at 03:00 UTC, plus manual `workflow_dispatch` with a custom turn count.
+- **CI** (`.github/workflows/test.yml`): Windows runner, typecheck + legacy tests + tests2 + a 60-turn loop soak + 20 group cycles on every push/PR; both soak reports are uploaded as artifacts.
+- **Nightly soak** (`.github/workflows/soak.yml`): 500 scripted turns + 50 group cycles at 03:00 UTC, plus manual `workflow_dispatch` with a custom turn count.
 - **Runtime telemetry**: `/metrics` prints LLM calls/tokens/cache hit, tool success/latency, compression triggers, errors, heap and audit ring stats.
 - **Debug server**: `/debug` starts a local HTTP server bound to `127.0.0.1`; the startup line prints a tokenized dashboard URL (`/?token=...`). All routes are authenticated — APIs use `Authorization: Bearer <token>` or the query token — there is no wildcard CORS, and dashboard data is HTML-escaped. `/api/metrics`, `/api/audit`, `/api/agents`, `/api/tasks`, `/api/hooks` expose live data.
-- **Soak scope**: the soak drives the real ReAct loop with a scripted provider, asserting history/audit/heap bounds, compression firing, tool success, token/cache accounting and zero errors. It measures the framework, not model quality; real-provider probes stay behind `OUROBOROS_ALLOW_REAL=1`.
+- **Soak scope**: the loop soak drives the real ReAct loop with a scripted provider and real `TranscriptWriter`/`resumeSession`, asserting history/audit/heap bounds, compression firing, tool success, token/cache accounting, zero errors, and transcript→resume fidelity. The group soak runs lead/member cycles through real inbox files: lead task → member result → lead status, asserting exactly 2 turns/cycle, no status re-wake, ledger accounting, and prune keeps only unread. Both measure the framework, not model quality; real-provider probes stay behind `OUROBOROS_ALLOW_REAL=1`.
 
 ---
 

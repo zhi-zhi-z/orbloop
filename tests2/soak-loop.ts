@@ -14,10 +14,12 @@
 
 process.env.OUROBOROS_TEST = "1";
 
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { getHeapStatistics } from "node:v8";
+import { TranscriptWriter } from "../src/session/transcript.js";
+import { resumeSession } from "../src/session/resume.js";
 
 const TURNS = Math.max(1, Math.min(2000, parseInt(process.env.OUROBOROS_SOAK_TURNS ?? "120", 10) || 120));
 const CTX_WIN = Math.max(4_000, parseInt(process.env.OUROBOROS_SOAK_CTX_WIN ?? "12000", 10) || 12_000);
@@ -37,6 +39,14 @@ seam.setSessionId("soak-session");
 seam.setCtxWin(CTX_WIN);
 seam.setCompressionEnabled(true);
 seam.setTodos([]);
+// Disk/transcript coverage: logEvent writes through a real TranscriptWriter;
+// afterwards resumeSession() must rebuild the conversation from the file.
+const SESSION_ID = "soak-session";
+const SESSIONS_DIR = join(HOME, "sessions");
+const SESSION_DIR = join(SESSIONS_DIR, SESSION_ID);
+mkdirSync(SESSION_DIR, { recursive: true });
+const transcript = new TranscriptWriter(join(SESSION_DIR, "transcript.jsonl"));
+seam.setTranscript(transcript);
 
 const tools = ["ouroboros:read"];
 const registry = {
@@ -123,6 +133,15 @@ const heapEnd = getHeapStatistics().used_heap_size;
 const heapGrowthMB = Math.round(((heapEnd - heapAtWarmup) / 1048576) * 10) / 10;
 const metrics = telemetry.getMetrics();
 
+// Disk transcript: every logEvent was appended through TranscriptWriter; resume
+// must rebuild conversation messages from the file (not just keep them in RAM).
+transcript.close();
+const transcriptPath = join(SESSION_DIR, "transcript.jsonl");
+const transcriptLines = readFileSync(transcriptPath, "utf-8").split("\n").filter(Boolean).length;
+const transcriptBytes = statSync(transcriptPath).size;
+const resumed = resumeSession(SESSION_ID, SESSIONS_DIR, process.cwd());
+const resumedMessages = resumed.messages.length;
+
 check("turns-completed", toolExecutions === TURNS, `expected ${TURNS}, got ${toolExecutions}`);
 check("llm-calls", metrics.llm.calls >= TURNS * 2, `llm.calls=${metrics.llm.calls}, expected >= ${TURNS * 2}`);
 check("tool-success", metrics.tools.calls === TURNS && metrics.tools.successRate === 1, `${metrics.tools.calls} calls, rate ${metrics.tools.successRate}`);
@@ -133,6 +152,8 @@ check("compression-fired", metrics.compression.triggers > 0, `triggers=${metrics
 check("audit-bounded", metrics.audit.buffered <= metrics.audit.capacity, `${metrics.audit.buffered}/${metrics.audit.capacity}`);
 check("no-errors", metrics.errors.count === 0, JSON.stringify(metrics.errors));
 check("heap-growth", heapGrowthMB < 256, `${heapGrowthMB} MB growth after ${TURNS} turns`);
+check("transcript-persisted", transcriptLines === transcript.count && transcriptBytes > 0, `${transcriptLines} lines, ${transcriptBytes} bytes`);
+check("transcript-resume", resumed.success && resumedMessages >= TURNS, `resume=${resumed.success}, messages=${resumedMessages}`);
 
 const report = {
   turns: TURNS,
@@ -141,13 +162,16 @@ const report = {
   historyMessages: history.length,
   historyChars,
   heapGrowthMB,
+  transcriptLines,
+  transcriptBytes,
+  resumedMessages,
   checks,
   metrics,
 };
 const reportPath = process.env.OUROBOROS_SOAK_REPORT ? resolve(process.env.OUROBOROS_SOAK_REPORT) : join(HOME, "soak-report.json");
 try { writeFileSync(reportPath, JSON.stringify(report, null, 2), "utf-8"); } catch { /* report is best-effort */ }
 
-console.log(`\nsoak: ${TURNS} turns, ${report.durationMs}ms, heap ${report.heapGrowthMB}MB growth, history ${history.length} msgs/${historyChars} chars`);
+console.log(`\nsoak: ${TURNS} turns, ${report.durationMs}ms, heap ${report.heapGrowthMB}MB growth, history ${history.length} msgs/${historyChars} chars, transcript ${transcriptLines} lines/${transcriptBytes}B, resume ${resumedMessages} msgs`);
 console.log(`metrics: llm=${metrics.llm.calls} tools=${metrics.tools.calls} tokens=${metrics.tokens.total} cache=${(metrics.tokens.cacheHitRate * 100).toFixed(1)}% compression=${metrics.compression.triggers} audit=${metrics.audit.buffered}/${metrics.audit.capacity}`);
 for (const c of checks) console.log(`${c.ok ? "PASS" : "FAIL"} ${c.name}: ${c.detail}`);
 console.log(`report: ${reportPath}`);

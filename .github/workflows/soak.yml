@@ -1,4 +1,4 @@
-﻿name: soak
+name: soak
 
 on:
   schedule:
@@ -24,7 +24,9 @@ jobs:
     env:
       CI: "1"
       OUROBOROS_SOAK_TURNS: ${{ github.event.inputs.turns || '500' }}
+      OUROBOROS_SOAK_GROUP_CYCLES: "50"
       OUROBOROS_SOAK_REPORT: soak-report.json
+      OUROBOROS_SOAK_GROUP_REPORT: soak-groups-report.json
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -37,5 +39,7 @@ jobs:
         if: always()
         with:
           name: soak-report-nightly
-          path: soak-report.json
+          path: |
+            soak-report.json
+            soak-groups-report.json
           if-no-files-found: error

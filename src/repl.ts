@@ -3611,6 +3611,7 @@ if (process.env.OUROBOROS_TEST === "1") {
     setThinking(mode: ThinkingMode) { coordThinking = mode; },
     setSessionId(id: string) { sessionId = id; },
     setInbox(ib: any) { inbox = ib; },
+    setTranscript(t: any) { transcript = t; },
     setBlackboard(bb: any) { blackboard = bb; },
     setGroupContext(ctx: any) { myGroupContext = ctx; },
     setPendingWakePeers(peers: any[]) { pendingWakePeers = peers; },
