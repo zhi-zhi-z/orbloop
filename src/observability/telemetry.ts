@@ -60,7 +60,7 @@ export interface TelemetryMetrics {
 
 const LATENCY_SAMPLE_CAP = 1000;
 
-function percentile(values: number[], p: number): number {
+export function percentile(values: number[], p: number): number {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
@@ -129,6 +129,15 @@ export class TelemetryCollector {
   getAudit(limit: number = 50): TelemetryEvent[] {
     const n = Math.max(0, Math.floor(limit));
     return n === 0 ? [] : this.events.slice(-n);
+  }
+
+  /**
+   * Recent latency samples (bounded by LATENCY_SAMPLE_CAP) so cross-instance
+   * aggregation can recompute true p50/p95 over the union instead of averaging
+   * per-instance percentiles (which is statistically wrong).
+   */
+  getLatencySamples(): { llm: number[]; tools: number[] } {
+    return { llm: [...this.llmLatencies], tools: [...this.toolLatencies] };
   }
 
   reset(): void {

@@ -89,9 +89,12 @@ export function getDefaults(): OuroborosConfig {
     toolAliases: {},
     contextMerge: { strategy: "append" },
     garbageCollection: {
-      terminatedRetentionMinutes: 5,
-      archivedRetentionDays: 7,
-      sweepIntervalMinutes: 10,
+      sweepIntervalMinutes: 60,
+      sessionRetentionDays: 30,
+      keepRecentSessions: 20,
+      maxTotalSessionBytes: 2 * 1024 * 1024 * 1024,
+      pruneCheckpointsKeep: 10,
+      trashRetentionHours: 24,
     },
     // Phase 5
     mcpServers: [],

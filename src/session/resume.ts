@@ -46,9 +46,11 @@ export function resumeSession(
     meta = JSON.parse(readFileSync(metaPath, "utf-8"));
   } catch { /* continue */ }
 
-  // Replay transcript to rebuild messages
+  // Replay transcript to rebuild messages (bounded to the tail window for huge
+  // transcripts; truncation is surfaced below instead of pretending it is full).
   const reader = new TranscriptReader(transcriptPath);
-  const events = reader.readAll();
+  const transcriptRead = reader.readBounded();
+  const events = transcriptRead.events;
   const messages: FormattedMessage[] = [];
   const sharedState: Record<string, unknown> = {};
   // Tool calls the current LLM turn emitted, collected from TOOL_CALL events.
@@ -140,6 +142,17 @@ export function resumeSession(
   // Check for external file changes since last session
   const externalChanges: string[] = [];
   const warnings: string[] = [];
+
+  if (transcriptRead.truncated) {
+    const fmtBytes = (n: number): string => n >= 1048576 ? `${(n / 1048576).toFixed(2)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`;
+    warnings.push(
+      `Transcript truncated: replayed the last ${fmtBytes(transcriptRead.readBytes)} of ${fmtBytes(transcriptRead.totalBytes)} (${fmtBytes(transcriptRead.omittedBytes)} omitted).`,
+    );
+    messages.unshift({
+      role: "system",
+      content: `[Transcript truncated: only the last ${fmtBytes(transcriptRead.readBytes)} of ${fmtBytes(transcriptRead.totalBytes)} was replayed; earlier history was omitted.]`,
+    });
+  }
 
   try {
     const diffOutput = execSync("git diff --name-only", {

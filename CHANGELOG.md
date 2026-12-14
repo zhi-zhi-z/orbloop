@@ -4,8 +4,15 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 ## [Unreleased]
 
+### Added
+
+- **Bounded transcript replay**: large `transcript.jsonl` files are replayed from a line-aligned tail window (default 4MB, `OUROBOROS_TRANSCRIPT_TAIL_BYTES`) instead of loading the whole file. `resume` reports `Transcript truncated: …` and prepends a `[Transcript truncated: …]` system marker; task-tree rebuilds set `transcriptTruncated`/`transcriptOmittedBytes`. `readTranscriptSummary` shares the 2MB/128KB threshold constants from `src/session/transcript-io.ts`.
+- **Session GC / checkpoint retention**: new `garbageCollection` policy (sweep interval, `sessionRetentionDays`, `keepRecentSessions`, `maxTotalSessionBytes`, `pruneCheckpointsKeep`, `trashRetentionHours`). Inactive sessions beyond the keep-recent floor move to `sessions/.trash` (age or total-size), trash expires after TTL, checkpoints beyond the keep count are pruned for inactive/oversized sessions, and `storage.maxSessionSizeBytes` triggers checkpoint pruning + `SESSION_GC` oversized warnings (never active-transcript truncation). Current/live/recently-exited sessions are protected.
+- **Cross-instance telemetry**: each instance writes `instances/<sessionId>/metrics.json` (atomic, counters + bounded latency samples; no audit payloads) every 10s, at turn end, and on exit. `/api/metrics` now returns an aggregate view: self in-memory + live instances, stale/exited listed separately, `?includeStale=1`, and `?scope=self` for the legacy flat shape. Percentiles are recomputed from merged samples; rates from summed numerators/denominators. Dead snapshots are pruned after 24h without touching inbox files.
+
 ### Changed
 
+- `garbageCollection` config now describes the real session/metrics maintenance sweep; the previously dead agent-lifecycle placeholder fields (`terminatedRetentionMinutes`, `archivedRetentionDays`) were removed (extra keys in old YAML are ignored).
 - `prompt-budget` is now wired into the dynamic context block: hard total cap (default 6000 chars, `OUROBOROS_DYNAMIC_PROMPT_BUDGET`), priority order group/inbox → resume → subtasks → memory → skills → failures → recent, visible truncation mark, and newest-20 inbox surfacing with an explicit omitted count. `prefix-stability` still holds (dynamic block stays after history).
 - Dead-code cleanup: removed `ContextAssembler` and `KeywordRetriever` (never wired; superseded by the stable-prefix prompt and `MemoryStorage.query`). `MemoryRetriever` interface remains for a future semantic implementation.
 
@@ -16,7 +23,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 ### Verification
 
-- `tests2`：333 tests / 321 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过。
+- `tests2`：349 tests / 337 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过。
 
 ## [1.0.0] — 2026-12-15
 

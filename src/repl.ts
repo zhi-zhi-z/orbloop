@@ -74,6 +74,7 @@ import { autoVerify } from "./verify/auto-verify.js";
 import { resumeSession } from "./session/resume.js";
 import { resolveContinueTarget } from "./session/continue-target.js";
 import { readRunState } from "./session/run-state.js";
+import { runSessionGc } from "./session/session-gc.js";
 import { packSections } from "./session/prompt-budget.js";
 import {
   registerSessionFile,
@@ -91,6 +92,7 @@ import { readTranscriptSummary } from "./session/transcript-summary.js";
 import { GitIntegration } from "./project/git.js";
 import { DebugServer } from "./observability/debug-server.js";
 import { TelemetryCollector } from "./observability/telemetry.js";
+import { makeMetricsSnapshot, pruneStaleMetrics, writeMetricsSnapshot } from "./observability/metrics-registry.js";
 import { Blackboard, type InstanceInfo } from "./coordination/blackboard.js";
 import { Inbox, noteKind, noteWakes, noteSurfaced, type InboxKind } from "./coordination/inbox.js";
 import { Responder } from "./coordination/responder.js";
@@ -590,6 +592,56 @@ function setInstanceName(name: string): void {
   stampOwnerMeta();
 }
 
+/** Publish this instance's telemetry snapshot for the cross-instance /api/metrics view. */
+function writeCurrentMetrics(stateOverride?: string): void {
+  if (!sessionId) return;
+  try {
+    const me = blackboard?.me();
+    writeMetricsSnapshot(dataPath("instances"), makeMetricsSnapshot({
+      sessionId,
+      name: instanceName || me?.name || sessionId.slice(0, 8),
+      device: me?.device || "",
+      state: stateOverride ?? me?.state ?? "idle",
+      metrics: telemetry.getMetrics(),
+      latency: telemetry.getLatencySamples(),
+    }));
+  } catch { /* observability is best-effort */ }
+}
+
+/**
+ * Session/checkpoint retention + size warning. Never touches the current or live
+ * sessions; never truncates an active transcript (see session-gc.ts policy).
+ */
+function sessionGcTick(reason: string): void {
+  try {
+    const gc = config.garbageCollection;
+    const r = runSessionGc({
+      sessionsDir: dataPath("sessions"),
+      instancesDir: dataPath("instances"),
+      protectedSessionIds: [sessionId],
+      maxSessionSizeBytes: config.storage.maxSessionSizeBytes,
+      sessionRetentionDays: gc.sessionRetentionDays,
+      keepRecentSessions: gc.keepRecentSessions,
+      maxTotalSessionBytes: gc.maxTotalSessionBytes,
+      pruneCheckpointsKeep: gc.pruneCheckpointsKeep,
+      trashRetentionHours: gc.trashRetentionHours,
+      dryRun: false,
+    });
+    if (r.entries.length > 0 || r.warnings.length > 0) {
+      logEvent("SESSION_GC", {
+        reason,
+        trashed: r.trashedSessionIds.length,
+        checkpoints: r.prunedCheckpointIds.length,
+        trashRemoved: r.removedTrash.length,
+        bytesBefore: r.totalBytesBefore,
+        bytesAfter: r.totalBytesAfter,
+        warnings: r.warnings.slice(0, 5),
+      });
+      for (const w of r.warnings.slice(0, 3)) ln(`  ${A.y}⚠ GC: ${w}${A.R}`);
+    }
+  } catch { /* GC must never break startup or the loop */ }
+}
+
 /** Post-query finalization shared by CLI + engine: memory extraction, session
  *  state save, and blackboard idle sync. The CLI REPL handler additionally runs
  *  its auto git-commit; the desktop handles VCS explicitly via its Git/Diff panel. */
@@ -603,6 +655,7 @@ export async function finalizeQuery(input: string, loopResult: string): Promise<
   saveSessionState();
   blackboard?.sync({ state: "idle", currentTask: "", lastTask: input.slice(0, 120), lastResult: String(loopResult ?? "").slice(0, 300) } as any);
   syncSubtasks();
+  writeCurrentMetrics("idle");
 }
 
 // ---- State ----
@@ -2282,7 +2335,7 @@ async function slash(input:string):Promise<boolean>{
   if(parsed.command==="/debug"){
     if(!debugServer){
       try{
-        debugServer=new DebugServer({agentRegistry,bus,tasks:taskRegistry,hookRegistry,telemetry,audit:{getRecent:(n?:number)=>telemetry.getAudit(n??50)}},9877);
+        debugServer=new DebugServer({agentRegistry,bus,tasks:taskRegistry,hookRegistry,telemetry,audit:{getRecent:(n?:number)=>telemetry.getAudit(n??50)},sessionId,instanceName,device:blackboard?.me()?.device,instancesDir:dataPath("instances")},9877);
         debugServer.start((p)=>{
           ln(`  ${A.g}✓ Debug server started${A.R}`);
           ln(`  ${A.D}Dashboard: http://localhost:${p}/?token=${debugServer!.getAuthToken()}${A.R}`);
@@ -2988,8 +3041,8 @@ export async function bootstrap(): Promise<EngineHandle> {
   // Agent-group membership: derive from group.yaml (by this sessionId) so the
   // system prompt can inject Group Context and the cross-group gate can apply.
   syncGroupContext();
-  // Exit hook: mark this instance exited so peers stop treating it as live.
-  process.on("exit", () => { try { blackboard?.markExited(); } catch {} try { responder?.stop(); } catch {} });
+  // Exit hook: publish final metrics, then mark exited so peers stop treating us as live.
+  process.on("exit", () => { try { writeCurrentMetrics("exited"); } catch {} try { blackboard?.markExited(); } catch {} try { responder?.stop(); } catch {} });
   transcript=new TranscriptWriter(sess.paths.transcriptPath);bus=new EventBus(sessionId);
   memoryStorage=new MemoryStorage(process.cwd(), sessionId);memoryExtractor=new MemoryExtractor(memoryStorage,sessionId);
   // Periodically consolidate similar working memories into long-term
@@ -3000,6 +3053,15 @@ export async function bootstrap(): Promise<EngineHandle> {
   setInterval(() => { try { if (myGroupContext) compactGroupLedger(myGroupContext.groupId); } catch {} }, 60 * 60 * 1000).unref?.();
   // Heartbeat: keep the blackboard record fresh so other instances see us alive
   setInterval(() => blackboard?.touch(), 30_000);
+  // Metrics snapshot for the cross-instance /api/metrics view: periodic, turn-end
+  // (finalizeQuery) and exit; stale/dead snapshots are pruned hourly.
+  try { pruneStaleMetrics(dataPath("instances")); } catch { /* retention is best-effort */ }
+  writeCurrentMetrics();
+  setInterval(() => writeCurrentMetrics(), 10_000).unref?.();
+  setInterval(() => { try { pruneStaleMetrics(dataPath("instances")); } catch {} }, 60 * 60 * 1000).unref?.();
+  // Session retention/checkpoint pruning/size warnings: startup + configurable sweep.
+  sessionGcTick("startup");
+  setInterval(() => sessionGcTick("interval"), Math.max(1, config.garbageCollection.sweepIntervalMinutes || 60) * 60_000).unref?.();
   projectIndexer=new ProjectIndexer(process.cwd());projectIndex=projectIndexer.scan();
   checkpointManager=new CheckpointManager(sess.paths.sessionDir);
 
@@ -3685,6 +3747,7 @@ if (process.env.OUROBOROS_TEST === "1") {
     autonomyTick() { autonomyTick(); },
     setAutoVerify(fn: any) { autoVerifyFn = typeof fn === "function" ? fn : autoVerify; },
     workerToolNames() { return workerToolDefs().map((t: any) => String(t.name)); },
+    writeMetricsNow() { writeCurrentMetrics(); },
     groupReport(a: any) { return handleGroupReport(a); },
     loadSkill(a: any, installer?: any) { return handleLoadSkill(a, installer); },
     sanitizeToolOutput(output: string, fqn?: string) { return sanitizeToolOutput(output, fqn); },

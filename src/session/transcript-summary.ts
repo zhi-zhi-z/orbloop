@@ -9,6 +9,7 @@
 // =============================================================================
 
 import { existsSync, statSync, openSync, readSync, closeSync, readFileSync } from "node:fs";
+import { TRANSCRIPT_LARGE_BYTES, TRANSCRIPT_SUMMARY_EDGE_BYTES } from "./transcript-io.js";
 
 export interface TranscriptSummary {
   /** First user message, truncated — what the conversation is about. */
@@ -26,15 +27,15 @@ export function readTranscriptSummary(tPath: string): TranscriptSummary {
     const size = statSync(tPath).size;
     let head = "";
     let tail = "";
-    if (size <= 2 * 1024 * 1024) {
+    if (size <= TRANSCRIPT_LARGE_BYTES) {
       head = readFileSync(tPath, "utf-8");
       tail = head;
     } else {
       const fd = openSync(tPath, "r");
-      const hLen = Math.min(128 * 1024, size);
+      const hLen = Math.min(TRANSCRIPT_SUMMARY_EDGE_BYTES, size);
       const hBuf = Buffer.alloc(hLen);
       readSync(fd, hBuf, 0, hLen, 0);
-      const tLen = Math.min(128 * 1024, size);
+      const tLen = Math.min(TRANSCRIPT_SUMMARY_EDGE_BYTES, size);
       const tBuf = Buffer.alloc(tLen);
       readSync(fd, tBuf, 0, tLen, size - tLen);
       closeSync(fd);

@@ -105,7 +105,7 @@ function parsePollResult(output: string): {
 export function rebuildTaskTreeFromTranscript(
   transcriptPath: string,
   sessionId: string,
-): { plan: PlanItem[]; subtasks: SubtaskNode[] } {
+): { plan: PlanItem[]; subtasks: SubtaskNode[]; transcriptTruncated?: boolean; transcriptOmittedBytes?: number } {
   const plan: PlanItem[] = [];
   const subtasks = new Map<string, SubtaskNode>();
   // toolCallId → { args, output, timestamp } for pairing TOOL_CALL with TOOL_RESULT.
@@ -114,12 +114,19 @@ export function rebuildTaskTreeFromTranscript(
   // Tool-call ids in TRANSCRIPT ORDER — used below to tell which update_todo
   // lines belong to the last task's plan (positional ids collide across tasks).
   const order: string[] = [];
+  let transcriptTruncated = false;
+  let transcriptOmittedBytes = 0;
 
   try {
     const reader = new TranscriptReader(transcriptPath);
-    reader.replay((ev) => {
+    // Bounded tail read: a huge transcript may omit older plans; the flag is
+    // surfaced on the returned tree so callers do not present it as complete.
+    const read = reader.readBounded();
+    transcriptTruncated = read.truncated;
+    transcriptOmittedBytes = read.omittedBytes;
+    for (const ev of read.events) {
       const e = ev as unknown as RawToolEvent;
-      if (e.type !== "TOOL_CALL" && e.type !== "TOOL_RESULT") return;
+      if (e.type !== "TOOL_CALL" && e.type !== "TOOL_RESULT") continue;
       const p = e.payload ?? {};
       if (e.type === "TOOL_CALL" && p.id && p.name) {
         calls.set(p.id, { name: p.name, args: p.args ?? {}, timestamp: e.timestamp });
@@ -127,7 +134,7 @@ export function rebuildTaskTreeFromTranscript(
       } else if (e.type === "TOOL_RESULT" && p.toolCallId) {
         results.set(p.toolCallId, { output: String(p.output ?? ""), success: !!p.success });
       }
-    });
+    }
   } catch {
     return { plan, subtasks: [...subtasks.values()] };
   }
@@ -210,7 +217,11 @@ export function rebuildTaskTreeFromTranscript(
     if (body && node.status === "completed") node.result = body.slice(0, 4000);
   }
 
-  return { plan, subtasks: [...subtasks.values()] };
+  return {
+    plan,
+    subtasks: [...subtasks.values()],
+    ...(transcriptTruncated ? { transcriptTruncated: true, transcriptOmittedBytes } : {}),
+  };
 }
 
 /** Map a live SubtaskState into the panel's SubtaskNode shape. */

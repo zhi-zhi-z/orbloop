@@ -9,6 +9,14 @@ import { join } from "node:path";
 import { dataPath } from "../data-home.js";
 import { listenFallback } from "../coordination/listen-fallback.js";
 import { VERSION } from "../version.js";
+import {
+  buildMetricsAggregateView,
+  makeMetricsSnapshot,
+  readInstanceRecords,
+  readMetricsSnapshots,
+  type MetricsAggregateView,
+} from "./metrics-registry.js";
+import type { TelemetryMetrics } from "./telemetry.js";
 import type { AgentRegistry } from "../agents/registry.js";
 import type { EventBus } from "../bus/event-bus.js";
 import type { TaskRegistry } from "../orchestration/task-registry.js";
@@ -27,6 +35,12 @@ export interface DebugServerContext {
   telemetry?: any;
   audit?: any;
   hookRegistry?: { list: () => Array<{ anchor: string; source: string; priority: number }> };
+  /** Identity of THIS instance for the cross-instance metrics view. */
+  sessionId?: string;
+  instanceName?: string;
+  device?: string;
+  /** Directory holding per-instance snapshots (defaults to <dataHome>/instances). */
+  instancesDir?: string;
 }
 
 export class DebugServer {
@@ -114,7 +128,12 @@ export class DebugServer {
       case "/": return this.serveDashboard(res);
       case "/api/agents": return this.serveJson(res, this.getAgents());
       case "/api/tasks": return this.serveJson(res, this.getTasks());
-      case "/api/metrics": return this.serveJson(res, this.getMetrics());
+      case "/api/metrics": {
+        // Default: cross-instance aggregate view. `?scope=self` keeps the old
+        // flat single-instance shape for scripts/back-compat.
+        if (url.searchParams.get("scope") === "self") return this.serveJson(res, this.getMetrics());
+        return this.serveJson(res, this.getAggregateMetrics(url.searchParams.get("includeStale") === "1"));
+      }
       case "/api/audit": return this.serveJson(res, this.ctx.audit?.getRecent?.(50) ?? []);
       case "/api/hooks": return this.serveJson(res, this.ctx.hookRegistry?.list?.() ?? []);
       default: res.writeHead(404); res.end("Not found");
@@ -137,13 +156,35 @@ export class DebugServer {
     };
   }
 
+  /** Cross-instance metrics view: self in-memory + live/stale disk snapshots. */
+  private getAggregateMetrics(includeStale: boolean): MetricsAggregateView {
+    const dir = this.ctx.instancesDir ?? dataPath("instances");
+    const metrics = this.getMetrics() as TelemetryMetrics;
+    const self = makeMetricsSnapshot({
+      sessionId: this.ctx.sessionId ?? "self",
+      name: this.ctx.instanceName ?? "this-instance",
+      device: this.ctx.device ?? "",
+      state: "live",
+      metrics,
+      latency: this.ctx.telemetry?.getLatencySamples?.() ?? { llm: [], tools: [] },
+    });
+    return buildMetricsAggregateView({
+      self,
+      snapshots: readMetricsSnapshots(dir),
+      records: readInstanceRecords(dir),
+      includeStale,
+    });
+  }
+
   private serveJson(res: ServerResponse, data: unknown): void {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify(data, null, 2));
   }
 
   private serveDashboard(res: ServerResponse): void {
-    const metrics = this.getMetrics();
+    const view = this.getAggregateMetrics(false);
+    const metrics = view.aggregate;
+    const instances = view.instances;
     const agents = this.getAgents();
     const tasks = this.getTasks();
 
@@ -165,20 +206,26 @@ export class DebugServer {
 </style></head><body>
 <h1>Ouroboros Debug Dashboard <span class="refresh">v${esc(VERSION)}</span></h1>
 
-<h2>Overview</h2>
+<h2>Overview (live instances: ${view.aggregate.liveInstances}, stale: ${view.aggregate.staleInstances})</h2>
 <div>
-  <div class="metric"><div class="value">${agents.length}</div><div class="label">Agents</div></div>
-  <div class="metric"><div class="value">${(metrics.tokens?.total ?? metrics.tokens?.totalCompletion ?? 0).toLocaleString()}</div><div class="label">Tokens</div></div>
+  <div class="metric"><div class="value">${agents.length}</div><div class="label">Agents (this instance)</div></div>
+  <div class="metric"><div class="value">${(metrics.tokens?.total ?? metrics.tokens?.totalCompletion ?? 0).toLocaleString()}</div><div class="label">Tokens (live)</div></div>
   <div class="metric"><div class="value">${((metrics.tools?.successRate ?? 0) * 100).toFixed(1)}%</div><div class="label">Tool Success</div></div>
   <div class="metric"><div class="value">${metrics.llm?.p50LatencyMs ?? 0}ms</div><div class="label">LLM P50</div></div>
   <div class="metric"><div class="value">${((metrics.tokens?.cacheHitRate ?? 0) * 100).toFixed(1)}%</div><div class="label">Cache Hit</div></div>
   <div class="metric"><div class="value">${metrics.llm?.calls ?? 0}</div><div class="label">LLM Calls</div></div>
   <div class="metric"><div class="value">${metrics.errors?.count ?? 0}</div><div class="label">Errors</div></div>
-  <div class="metric"><div class="value">${metrics.memory?.heapUsedMB ?? 0}MB</div><div class="label">Heap</div></div>
+  <div class="metric"><div class="value">${metrics.memory?.heapUsedMB ?? 0}MB</div><div class="label">Heap (sum)</div></div>
   <div class="metric"><div class="value">${metrics.compression?.triggers ?? 0}</div><div class="label">Compactions</div></div>
 </div>
 
-<h2>Agents (${agents.length})</h2>
+<h2>Instances (${instances.length})</h2>
+<table><tr><th>Session</th><th>Name</th><th>State</th><th>Live</th><th>Tokens</th><th>LLM</th><th>Errors</th><th>Updated</th></tr>
+${instances.map((i: any) =>
+  `<tr><td>${esc(i.sessionId)}</td><td>${esc(i.name)}</td><td>${esc(i.state)}</td><td>${i.live ? "yes" : "stale"}</td><td>${Number(i.metrics?.tokens?.total ?? 0).toLocaleString()}</td><td>${Number(i.metrics?.llm?.calls ?? 0)}</td><td>${Number(i.metrics?.errors?.count ?? 0)}</td><td>${i.updatedAt ? new Date(i.updatedAt).toISOString() : "-"}</td></tr>`
+).join("") || "<tr><td colspan=8>No instances</td></tr>"}</table>
+
+<h2>Agents (${agents.length}, this instance)</h2>
 ${agents.map((a: any) =>
   `<div class="card agent-${a.state === 'active' ? 'busy' : 'ok'}">
     <strong>${esc(a.id)}</strong> [${esc(a.state)}]
@@ -193,7 +240,7 @@ ${tasks.map((t: any) =>
 ).join("") || "<tr><td colspan=4>No tasks</td></tr>"}</table>
 
 <p style="color:#aaa;margin-top:32px;font-size:12px">
-  API: /api/agents | /api/tasks | /api/metrics | /api/audit | /api/hooks
+  API: /api/agents | /api/tasks | /api/metrics (aggregate; ?scope=self | ?includeStale=1) | /api/audit | /api/hooks
 </p>
 </body></html>`;
 

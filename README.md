@@ -357,6 +357,26 @@ Every session is auto-saved to `~/.ouroboros/sessions/<session-id>/`:
 **打开旧历史到新会话**：`ourob resume <session-id>` —— 读取旧 transcript/session-state，但分配新的 sessionId；旧会话保持原样（fork 语义）。
 `transcript.jsonl` 是完整事件日志，即使没有 `session-state.json` 也可通过 CLI 回放恢复。进程内 `/session <id>` 切换已禁用。
 
+### Transcript bounds & session GC
+
+- **Bounded replay**: `TranscriptReader.readAll()` / `readBounded()` replay a huge transcript from a line-aligned **tail window** (default 4MB, override with `OUROBOROS_TRANSCRIPT_TAIL_BYTES`) instead of loading the whole file. `resume` surfaces a warning and prepends a `[Transcript truncated: …]` system marker; task-tree rebuilds flag `transcriptTruncated`. `readTranscriptSummary()` keeps its display-only strategy (files >2MB: head 128KB + tail 128KB); all thresholds live in `src/session/transcript-io.ts`.
+- **Checkpoint retention**: inactive or oversized sessions keep the newest `garbageCollection.pruneCheckpointsKeep` checkpoints (default 10); active sessions under cap keep all their checkpoints.
+- **Session GC**: run at startup and every `garbageCollection.sweepIntervalMinutes` (default 60). Live/current/recently-exited sessions and the newest `keepRecentSessions` (20) are never trashed; older inactive sessions beyond that floor move to `sessions/.trash` when older than `sessionRetentionDays` (30) or when sessions exceed `maxTotalSessionBytes` (2GB, oldest first). Trash is deleted after `trashRetentionHours` (24).
+- **`storage.maxSessionSizeBytes`** (100MB): a safety threshold, not a delete/truncate trigger. It causes checkpoint pruning plus a visible `GC: session … above maxSessionSizeBytes` warning (`SESSION_GC` audit event); the active transcript is never cut. Full transcript segment rotation is intentionally deferred until real long sessions need it — `continue`/`resume` semantics stay intact.
+- Immediate deletion remains explicit: desktop `session_delete`; `clear_history` still archives transcript/state to dated `.bak` files.
+
+```yaml
+storage:
+  maxSessionSizeBytes: 104857600   # 100MB safety threshold (warn + prune checkpoints)
+garbageCollection:
+  sweepIntervalMinutes: 60
+  sessionRetentionDays: 30
+  keepRecentSessions: 20
+  maxTotalSessionBytes: 2147483648
+  pruneCheckpointsKeep: 10
+  trashRetentionHours: 24
+```
+
 ---
 
 ## Memory System
@@ -433,8 +453,9 @@ OUROBOROS_SOAK_REPORT=soak-report.json OUROBOROS_SOAK_GROUP_REPORT=soak-groups-r
 - **CI** (`.github/workflows/test.yml`): Windows runner, typecheck + legacy tests + tests2 + a 60-turn loop soak + 20 group cycles on every push/PR; both soak reports are uploaded as artifacts.
 - **Nightly soak** (`.github/workflows/soak.yml`): 500 scripted turns + 50 group cycles at 03:00 UTC, plus manual `workflow_dispatch` with a custom turn count.
 - **Runtime telemetry**: `/metrics` prints LLM calls/tokens/cache hit, tool success/latency, compression triggers, errors, heap and audit ring stats.
+- **Cross-instance metrics**: each instance publishes a small snapshot to `instances/<sessionId>/metrics.json` (every 10s, at turn end, and on exit; atomic rename, counters + bounded latency samples, never audit payloads/prompts). `/api/metrics` is now an **aggregate view**: self in-memory metrics + live instances (liveness from `instances/<id>.json` heartbeat), with stale/exited instances listed separately and excluded from the aggregate unless `?includeStale=1`. Percentiles are recomputed from merged samples; rates/cache hit from summed numerators/denominators. `?scope=self` keeps the old flat single-instance shape. Dead snapshots older than 24h are pruned; inbox files are untouched.
 - **Dynamic context budget**: the post-history dynamic block has a hard cap (default 6000 chars; `OUROBOROS_DYNAMIC_PROMPT_BUDGET`) using `packSections` priorities (group/inbox → resume → subtasks → memory → skills → failures → recent). Cuts carry a visible truncation mark; inbox shows the newest 20 messages and explicitly reports omitted older ones.
-- **Debug server**: `/debug` starts a local HTTP server bound to `127.0.0.1`; the startup line prints a tokenized dashboard URL (`/?token=...`). All routes are authenticated — APIs use `Authorization: Bearer <token>` or the query token — there is no wildcard CORS, and dashboard data is HTML-escaped. `/api/metrics`, `/api/audit`, `/api/agents`, `/api/tasks`, `/api/hooks` expose live data.
+- **Debug server**: `/debug` starts a local HTTP server bound to `127.0.0.1`; the startup line prints a tokenized dashboard URL (`/?token=...`). All routes are authenticated — APIs use `Authorization: Bearer <token>` or the query token — there is no wildcard CORS, and dashboard data is HTML-escaped. `/api/metrics` (aggregate; `?scope=self`, `?includeStale=1`), `/api/audit`, `/api/agents`, `/api/tasks`, `/api/hooks` expose live data.
 - **Soak scope**: the loop soak drives the real ReAct loop with a scripted provider and real `TranscriptWriter`/`resumeSession`, asserting history/audit/heap bounds, compression firing, tool success, token/cache accounting, zero errors, and transcript→resume fidelity. The group soak runs lead/member cycles through real inbox files: lead task → member result → lead status, asserting exactly 2 turns/cycle, no status re-wake, ledger accounting, and prune keeps only unread. Both measure the framework, not model quality; real-provider probes stay behind `OUROBOROS_ALLOW_REAL=1`.
 
 ---

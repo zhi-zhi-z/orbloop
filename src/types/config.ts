@@ -86,9 +86,18 @@ export interface StorageConfig {
 }
 
 export interface GcConfig {
-  terminatedRetentionMinutes: number;
-  archivedRetentionDays: number;
+  /** How often the session/metrics maintenance sweep runs. */
   sweepIntervalMinutes: number;
+  /** Inactive sessions older than this (beyond the newest keepRecentSessions) are moved to trash. 0 disables age GC. */
+  sessionRetentionDays: number;
+  /** Always keep at least the newest N sessions (from both age and size GC). */
+  keepRecentSessions: number;
+  /** Total sessions-dir budget; oldest eligible inactive sessions are trashed until under it. 0 disables size GC. */
+  maxTotalSessionBytes: number;
+  /** Keep the newest N checkpoints for inactive or oversized sessions (older ones are pruned). */
+  pruneCheckpointsKeep: number;
+  /** Soft-deleted sessions stay in sessions/.trash for this many hours before deletion. */
+  trashRetentionHours: number;
 }
 
 export interface ContextMergeConfig {

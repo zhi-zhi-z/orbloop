@@ -117,9 +117,22 @@ test("debug server: root and APIs are authenticated, no wildcard CORS, dashboard
     const headers = { Authorization: `Bearer ${server.getAuthToken()}` };
     const metricsRes = await fetch(`${base}/api/metrics`, { headers });
     assert.equal(metricsRes.status, 200);
-    const metrics = await metricsRes.json() as any;
-    assert.equal(metrics.tokens.total, 15);
-    assert.equal(metrics.llm.calls, 1);
+    const view = await metricsRes.json() as any;
+    assert.equal(view.schema, 1);
+    assert.equal(view.aggregate.tokens.total, 15);
+    assert.equal(view.aggregate.llm.calls, 1);
+    assert.equal(view.aggregate.instanceCount, 1);
+    assert.equal(view.aggregate.liveInstances, 1);
+    assert.equal(view.self.metrics.tokens.total, 15);
+    assert.equal(view.instances.length, 1);
+    assert.equal(view.instances[0].live, true);
+
+    // Back-compat: the old flat single-instance shape stays available explicitly.
+    const selfRes = await fetch(`${base}/api/metrics?scope=self`, { headers });
+    assert.equal(selfRes.status, 200);
+    const selfMetrics = await selfRes.json() as any;
+    assert.equal(selfMetrics.tokens.total, 15);
+    assert.equal(selfMetrics.llm.calls, 1);
 
     const auditRes = await fetch(`${base}/api/audit`, { headers });
     assert.equal(auditRes.status, 200);
