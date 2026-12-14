@@ -228,6 +228,37 @@ test("setGroupAutonomy round-trips; legacy groups default to off", () => {
   cleanup(home);
 });
 
+test("setGroupAutonomy exposes on-message cooldown and rolling-hour turn/token caps", () => {
+  const home = tempHome();
+  const g = createGroup({ name: "预算组", description: "d" });
+
+  setGroupAutonomy(g.id, { mode: "on-message", onMessageCooldownSec: 0, maxTurnsPerHour: 5, maxTokensPerHour: 12_000 });
+  assert.deepEqual(groupAutonomy(getGroup(g.id)!), {
+    mode: "on-message",
+    patrolIntervalMin: 30,
+    alwaysCooldownMin: 15,
+    onMessageCooldownSec: 0,
+    maxTurnsPerHour: 5,
+    maxTokensPerHour: 12_000,
+  });
+
+  // A later mode-only patch must preserve the caps.
+  setGroupAutonomy(g.id, { mode: "patrol" });
+  const a = groupAutonomy(getGroup(g.id)!);
+  assert.equal(a.mode, "patrol");
+  assert.equal(a.onMessageCooldownSec, 0);
+  assert.equal(a.maxTurnsPerHour, 5);
+  assert.equal(a.maxTokensPerHour, 12_000);
+
+  // Invalid values are ignored (never write zero/negative caps).
+  setGroupAutonomy(g.id, { maxTurnsPerHour: 0, maxTokensPerHour: -1, onMessageCooldownSec: -3 });
+  const b = groupAutonomy(getGroup(g.id)!);
+  assert.equal(b.maxTurnsPerHour, 5);
+  assert.equal(b.maxTokensPerHour, 12_000);
+  assert.equal(b.onMessageCooldownSec, 0);
+  cleanup(home);
+});
+
 test("addMember auto-promotes the first member to lead", () => {
   const home = tempHome();
   const g = createGroup({ name: "测试组", description: "d" });

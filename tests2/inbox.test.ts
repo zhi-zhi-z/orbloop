@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readFileSync, readdirSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Inbox, noteKind, noteWakes, type InboxMessage } from "../src/coordination/inbox.js";
+import { Inbox, noteKind, noteWakes, noteSurfaced, type InboxMessage } from "../src/coordination/inbox.js";
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), "ouro-inbox-"));
@@ -90,6 +90,9 @@ test("kind: task/result/question wake; status/chat are non-waking; legacy defaul
   );
   assert.equal(msgs.filter(noteWakes).length, 2, "only task + result may wake");
   assert.equal(msgs.filter((m) => noteWakes(m)).map((m) => m.kind).sort().join(","), "result,task");
+  assert.equal(noteSurfaced({ kind: "chat" }), false, "chat is dropped even from a waking prompt");
+  assert.equal(noteSurfaced({ kind: "status" }), true, "status stays visible as labeled background");
+  assert.equal(noteSurfaced({ kind: "task" }), true);
 
   // hand-crafted legacy note without kind
   const inboxDir = join(dir, "bbbb2222bbbb", "inbox");

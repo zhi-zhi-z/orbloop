@@ -160,6 +160,14 @@ ourob send <session-id> <message>
 | `ouroboros:ask` | Ask another running instance a question and block for its reply (≤120s) |
 | `ouroboros:send_message` | Send a one-way note to another instance's inbox |
 | `ouroboros:instances` | List other running instances + their state/current task |
+| `ouroboros:group_report` | Lead-only final report for a group round (end marker; emits `group_report`) |
+
+**Group protocol (core-only):**
+
+- `send_message` accepts `kind`: `task` (default), `result`, `question` wake the recipient; `status` and `chat` do not wake. `chat` is marked read and dropped from prompts; `status` stays visible as labeled background.
+- A woken lead auto-replies `status`; a woken member auto-replies `result`; a member woken by another member also CCs the lead.
+- Lead `task` dispatch sets a finalize guard: when members go idle and the lead has not called `group_report`, one `[FINALIZE]` nudge asks for the report.
+- `group.yaml` `autonomy` caps: `onMessageCooldownSec` (default 10), `maxTurnsPerHour` (30), `maxTokensPerHour` (200000); `group_set_autonomy` accepts all of them. The turn/token budget is shared across members via `groups/<id>/autonomy-spend.jsonl`.
 
 ---
 

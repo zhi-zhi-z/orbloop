@@ -96,7 +96,7 @@ type EngineCommand =
   | { cmd: "group_set_member_session"; groupId: string; oldSessionId: string; newSessionId: string; role?: "lead" | "member"; name?: string; agentId?: string }
   | { cmd: "group_set_workspace"; groupId: string; dir: string }
   | { cmd: "group_set_policy"; groupId: string; allowViewOthers?: boolean; allowMessageOthers?: boolean; allowAutonomousDangerous?: boolean; allowAutonomousCreate?: boolean }
-  | { cmd: "group_set_autonomy"; groupId: string; mode?: "off" | "on-message" | "patrol" | "always"; patrolIntervalMin?: number; alwaysCooldownMin?: number }
+  | { cmd: "group_set_autonomy"; groupId: string; mode?: "off" | "on-message" | "patrol" | "always"; patrolIntervalMin?: number; alwaysCooldownMin?: number; onMessageCooldownSec?: number; maxTurnsPerHour?: number; maxTokensPerHour?: number }
   | { cmd: "group_sync" }
   | { cmd: "set_instance_name"; name: string }
   | { cmd: "archive_rebuild" }
@@ -590,6 +590,9 @@ async function serve(handle: EngineHandle): Promise<void> {
           mode: cmd.mode,
           patrolIntervalMin: cmd.patrolIntervalMin,
           alwaysCooldownMin: cmd.alwaysCooldownMin,
+          onMessageCooldownSec: cmd.onMessageCooldownSec,
+          maxTurnsPerHour: cmd.maxTurnsPerHour,
+          maxTokensPerHour: cmd.maxTokensPerHour,
         });
         if (!g) { emit({ type: "error", message: "group_set_autonomy: group not found" }); break; }
         emit({ type: "groups_list", groups: groups.listGroups().map(groupSummary) });

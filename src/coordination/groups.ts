@@ -455,7 +455,14 @@ export function groupAllowsAutoDangerous(
 /** Per-group autonomy policy — undefined fields are left unchanged. */
 export function setGroupAutonomy(
   id: string,
-  patch: { mode?: "off" | "on-message" | "patrol" | "always"; patrolIntervalMin?: number; alwaysCooldownMin?: number },
+  patch: {
+    mode?: "off" | "on-message" | "patrol" | "always";
+    patrolIntervalMin?: number;
+    alwaysCooldownMin?: number;
+    onMessageCooldownSec?: number;
+    maxTurnsPerHour?: number;
+    maxTokensPerHour?: number;
+  },
 ): AgentGroup | null {
   const g = readGroup(id);
   if (!g) return null;
@@ -463,6 +470,9 @@ export function setGroupAutonomy(
   if (patch.mode) cur.mode = patch.mode;
   if (typeof patch.patrolIntervalMin === "number" && patch.patrolIntervalMin > 0) cur.patrolIntervalMin = patch.patrolIntervalMin;
   if (typeof patch.alwaysCooldownMin === "number" && patch.alwaysCooldownMin > 0) cur.alwaysCooldownMin = patch.alwaysCooldownMin;
+  if (typeof patch.onMessageCooldownSec === "number" && patch.onMessageCooldownSec >= 0) cur.onMessageCooldownSec = patch.onMessageCooldownSec;
+  if (typeof patch.maxTurnsPerHour === "number" && patch.maxTurnsPerHour > 0) cur.maxTurnsPerHour = patch.maxTurnsPerHour;
+  if (typeof patch.maxTokensPerHour === "number" && patch.maxTokensPerHour > 0) cur.maxTokensPerHour = patch.maxTokensPerHour;
   g.autonomy = cur;
   return touch(g);
 }

@@ -90,7 +90,7 @@ import { GitIntegration } from "./project/git.js";
 import { DebugServer } from "./observability/debug-server.js";
 import { TelemetryCollector } from "./observability/telemetry.js";
 import { Blackboard, type InstanceInfo } from "./coordination/blackboard.js";
-import { Inbox, noteKind, noteWakes, type InboxKind } from "./coordination/inbox.js";
+import { Inbox, noteKind, noteWakes, noteSurfaced, type InboxKind } from "./coordination/inbox.js";
 import { Responder } from "./coordination/responder.js";
 import * as groups from "./coordination/groups.js";
 import { cycleDue, canWakeOnMessage, pruneHour } from "./coordination/autonomy-gate.js";
@@ -1056,7 +1056,10 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   try {
     // `ask` messages are owned by the background Responder — exclude them here so
     // the surfacer does not stamp them read (which would silently lose the question).
-    const inMsgs = (inbox?.readOwnInbox(true) ?? []).filter((m) => m.type !== "ask");
+    const allInMsgs = (inbox?.readOwnInbox(true) ?? []).filter((m) => m.type !== "ask");
+    // chat is marked read but never shown to the model; status stays visible as
+    // labeled background (it never wakes a turn on its own).
+    const inMsgs = allInMsgs.filter((m) => noteSurfaced(m));
     for (const m of inMsgs) {
       try {
         emitEngine({
@@ -1963,6 +1966,19 @@ function applyRunState(sid: string): void {
     if (td) ln(td);
   }
 }
+
+/** Lead-only final report — shared by the tool patch and the test seam. */
+function handleGroupReport(a: any) {
+  if (!myGroupContext || myGroupContext.role !== "lead") {
+    return { success: false, output: "", error: "Only the group lead can send the final report." };
+  }
+  const text = String(a?.text ?? "").trim();
+  if (!text) return { success: false, output: "", error: "text cannot be empty." };
+  try { emitEngine({ type: "group_report", text }); } catch { /* event is best-effort */ }
+  groupReportCalledThisTurn = true;
+  pendingGroupFinalize = false;
+  return { success: true, output: `Final report sent (${text.length} chars). The round is marked complete.` };
+}
 /** Best-effort session-end summary (P3): ask the LLM to extract reusable workflows from the whole conversation. */
 async function summarizeSessionForRecipes(): Promise<void> {
   if (!provider || !workflowRegistry) return;
@@ -2219,6 +2235,8 @@ async function slash(input:string):Promise<boolean>{
       for(const m of g.members){
         ln(`    ${A.D}${m.role === "lead" ? "◎" : "○"}${A.R} ${A.w}${m.name}${A.R} ${A.D}${m.sessionId.slice(0,8)}${A.R}`);
       }
+      const auto=groups.groupAutonomy(g);
+      ln(`    ${A.D}autonomy: ${auto.mode} · cooldown ${auto.onMessageCooldownSec}s · ${auto.maxTurnsPerHour} turns/h · ${auto.maxTokensPerHour} tokens/h${A.R}`);
     }
     ln(`  ${A.D}Manage groups in the desktop app — 代理组管理请使用桌面 App${A.R}`);
     return true;
@@ -3094,24 +3112,14 @@ export async function bootstrap(): Promise<EngineHandle> {
     });
     return { success: true, output: lines.join("\n") };
   });
-  patchT("ouroboros:group_report", async (a: any) => {
-    if (!myGroupContext || myGroupContext.role !== "lead") {
-      return { success: false, output: "", error: "Only the group lead can send the final report." };
-    }
-    const text = String(a?.text ?? "").trim();
-    if (!text) return { success: false, output: "", error: "text cannot be empty." };
-    try { emitEngine({ type: "group_report", text }); } catch { /* event is best-effort */ }
-    groupReportCalledThisTurn = true;
-    pendingGroupFinalize = false;
-    return { success: true, output: `Final report sent (${text.length} chars). The round is marked complete.` };
-  });
+  patchT("ouroboros:group_report", async (a: any) => handleGroupReport(a));
   patchT("ouroboros:groups", async () => {
     const all = groups.listGroups();
     if (all.length === 0) return { success: true, output: "No agent groups exist yet." };
     const me = myGroupContext;
     const lines = all.map((g) => {
       const role = me && me.groupId === g.id ? ` (you: ${me.role})` : "";
-      return `- ${g.name} (id: ${g.id})${role}: ${g.members.length} members`;
+      return `- ${g.name} (id: ${g.id})${role}: ${g.members.length} members, autonomy ${groups.groupAutonomy(g).mode}`;
     });
     return { success: true, output: lines.join("\n") };
   });
@@ -3576,6 +3584,15 @@ if (process.env.OUROBOROS_TEST === "1") {
     setCoord(temp: number, maxTok: number) { coordTemp = temp; coordMaxTok = maxTok; },
     setThinking(mode: ThinkingMode) { coordThinking = mode; },
     setSessionId(id: string) { sessionId = id; },
+    setInbox(ib: any) { inbox = ib; },
+    setBlackboard(bb: any) { blackboard = bb; },
+    setGroupContext(ctx: any) { myGroupContext = ctx; },
+    setPendingWakePeers(peers: any[]) { pendingWakePeers = peers; },
+    setPendingGroupFinalize(v: boolean) { pendingGroupFinalize = !!v; },
+    pendingGroupFinalize() { return pendingGroupFinalize; },
+    setAutonomyRunner(r: any) { autonomyRunner = r; },
+    autonomyTick() { autonomyTick(); },
+    groupReport(a: any) { return handleGroupReport(a); },
     applyRunState(sid: string) { applyRunState(sid); },
     activeGoal() { return activeGoal; },
     activeGoalSession() { return activeGoalSession; },

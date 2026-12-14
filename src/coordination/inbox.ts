@@ -43,6 +43,12 @@ export function noteWakes(m: { kind?: InboxKind | string } | null | undefined): 
   return k !== "status" && k !== "chat";
 }
 
+/** chat is conversation-only noise: even a waking turn drops it from the prompt.
+ *  status/result/task/question stay visible (with a [kind] label). */
+export function noteSurfaced(m: { kind?: InboxKind | string } | null | undefined): boolean {
+  return noteKind(m) !== "chat";
+}
+
 export interface InboxMessage {
   id: string;
   from: InboxSender;

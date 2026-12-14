@@ -1,6 +1,6 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-14 状态：`tests2` **312 条：300 通过 / 12 跳过 / 0 失败**；
+> 2026-12-14 状态：`tests2` **319 条：307 通过 / 12 跳过 / 0 失败**；
 > `tests/` **18/18 通过**；`tsc --noEmit` 通过；`test:soak` 通过。
 
 ## 为什么这样组织
@@ -80,13 +80,15 @@
 
 | 文件 | 层 | 钉住什么 |
 |---|---|---|
-| `groups.test.ts` | 🔵 | 组是 roster 不是频道；单 lead、一实例一组、会话轮换、策略门禁 |
+| `groups.test.ts` | 🔵 | 组是 roster 不是频道；单 lead、一实例一组、会话轮换、策略门禁；autonomy 冷却/轮次/token 预算可配置且 patch 保留 |
 | `group-workspace.test.ts` | 🟢 | 真 engine 子进程：组工作区写进 group.yaml 和每个成员的 meta |
-| `inbox.test.ts` | 🔵 | note/ask/reply、kind=task/status/result/question/chat、thread 配对、read-once、路径穿越拒绝 |
+| `inbox.test.ts` | 🔵 | note/ask/reply、kind=task/status/result/question/chat、thread 配对、read-once、路径穿越拒绝；chat 进 prompt 前被丢弃 |
 | `autonomy-gate.test.ts` | 🔵 | patrol/always 仅 lead、interval+fingerprint 双门禁、on-message 冷却、滚动小时轮次/token 上限 |
 | `group-protocol.test.ts` | 🔵 | 自动回执分型（lead=status / member=result）、member 被 peer 叫醒时 CC 主管 |
 | `group-budget.test.ts` | 🔵 | groups/<id>/autonomy-spend.jsonl 的跨实例滚动小时 turn/token 账本；坏行/过期记录忽略 |
 | `ask-dedupe.test.ts` | 🔵 | 同一 target+question 2 分钟内不重复发送，打断 ask 超时重试环 |
+| `p2-group-integration.test.ts` | 🟢 | 真 `queryLoop`：lead 自动回 status、member 自动回 result + CC lead、chat 标记已读但不进 prompt |
+| `p2-finalize.test.ts` | 🟢 | `[FINALIZE]` 只催一次；reasoning 成员抑制；`group_report` 仅 lead、发事件、清 pending |
 | `responder.test.ts` | 🔵 | 后台应答器：只读工具、busy 跳过、at-most-once、不自动回 note |
 | `blackboard.test.ts` | 🔵 | 跨实例状态持久化、过期清理、原子写 |
 | `file-lock.test.ts` | 🔵 | 跨进程互斥、stale lock 回收、读-合并-写不丢更新 |
@@ -162,9 +164,11 @@
 | `finish_task` 收尾 plan + task table | `completion.test.ts` |
 | auto-verify 失败限定在当前 step | `auto-verify.test.ts`（injection 侧） |
 | 组消息 kind：status/chat 不唤醒 | `inbox.test.ts`、`autonomy-gate.test.ts` |
-| 组消息自动回执 + CC 主管 | `group-protocol.test.ts` |
-| 组级滚动小时 turn/token 预算 | `group-budget.test.ts`、`autonomy-gate.test.ts` |
+| 组消息自动回执 + CC 主管 | `group-protocol.test.ts`、`p2-group-integration.test.ts` |
+| 组级滚动小时 turn/token 预算 | `group-budget.test.ts`、`autonomy-gate.test.ts`、`groups.test.ts` |
 | ask 超时重试环 | `ask-dedupe.test.ts` |
+| chat 不唤醒也不进 prompt | `inbox.test.ts`、`p2-group-integration.test.ts` |
+| `group_report` / finalize 只催一次 | `p2-finalize.test.ts` |
 | 真实 telemetry + `/metrics` + debug API | `telemetry.test.ts` |
 | 长跑下 history/heap/audit 有界 | `soak-loop.ts` + CI soak 步骤 |
 
@@ -207,7 +211,7 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**312 / 300 pass / 12 skip / 0 fail**（2026-12-14）。
+- `tests2`：**319 / 307 pass / 12 skip / 0 fail**（2026-12-14）。
 - `tests`：**18 / 18 pass**。
 - `test:soak`：默认 120 轮通过；实测 20/60/120/500 轮（CI 60 轮、nightly 500 轮）；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
 - 12 条 skip 全部是 N/A 规格，不是隐藏失败：
@@ -219,7 +223,7 @@ npx tsx tests2/smoke-multi.ts
 
 1. **SkillInstaller 回归**：Windows 无 `2>/dev/null`、下载失败不写 stub、空目录重试；需要可注入的下载函数，不能真联网。
 2. **SkillRegistry 冲突**：同 id 同 source 去重、project > user > import > builtin 优先级、别名 `name-2` 的边界。
-3. **多实例协议（P2）**：kind 分型、status/chat 不唤醒、on-message 冷却、滚动小时 turn/token 上限（跨实例共享 ledger）、自动回执/CC、group_report、ask 去重已做；**thread 深度、桌面端折叠 UI 还没有**（桌面端按核心-only 决定不接）。
+3. **多实例协议（P2）**：kind 分型、status/chat 不唤醒、chat 不进 prompt、on-message 冷却、滚动小时 turn/token 上限（跨实例共享 ledger）、自动回执/CC、group_report、finalize 只催一次、ask 去重均已做并有集成测试；**thread 深度、桌面端折叠 UI 还没有**（桌面端按核心-only 决定不接）；ask 去重仍是 2 分钟时间窗，不是链深限制。
 4. **记忆迁移并发**：`/memory migrate --apply` 已有 dry-run/备份/tombstone，但多进程同时迁移、回滚脚本还没测。
 5. **finish_task 边界**：worker/autonomous 不可见、pending 计划被清空、blocked 状态回传；现在有收尾测试，worker 隔离仍缺。
 6. **真机缓存 A/B**：前缀缓存命中率是手工探针，不在 CI；用固定任务集 + 显式 `thinking` 单独跑。
