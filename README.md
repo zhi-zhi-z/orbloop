@@ -161,7 +161,7 @@ ourob send <session-id> <message>
 | Tool | Description |
 |---|---|
 | `ouroboros:ask` | Ask another running instance a question and block for its reply (≤120s) |
-| `ouroboros:send_message` | Send a one-way note to another instance's inbox |
+| `ouroboros:send_message` | Send a one-way note; `kind`: task/result/question wake, status/chat do not |
 | `ouroboros:instances` | List other running instances + their state/current task |
 | `ouroboros:group_report` | Lead-only final report for a group round (end marker; emits `group_report`) |
 
@@ -308,6 +308,30 @@ modelOverrides:
     provider: deepseek
     model: deepseek-v4-flash
 ```
+
+### Thinking / reasoning control
+
+`modelOverrides` entries (and the legacy `model.thinking`) accept `thinking`:
+
+| Value | Behavior |
+|---|---|
+| `auto` (default) | Legacy behavior: when tools are present, request `thinking: {type: "disabled"}`; for tool-less chat leave the provider default alone. |
+| `disabled` | Explicitly request `thinking: {type: "disabled"}` even when no tools are present (important for cache/A-B probes and tool-less reasoning-heavy models). |
+| `enabled` | Explicitly request thinking/reasoning. |
+
+```yaml
+modelOverrides:
+  "builtin:coordinator":
+    provider: deepseek
+    model: deepseek-v4-pro
+    thinking: auto
+  "Worker":
+    provider: deepseek
+    model: deepseek-v4-flash
+    thinking: disabled
+```
+
+Precedence: `modelOverrides[agent].thinking` → `model.thinking` → `auto`. The flag maps to the OpenAI-compatible `thinking` request field (`thinkingField()`); providers may ignore it — DeepSeek/SiliconFlow honor it, while some models (e.g. GLM-5.3-Flash) cannot truly disable thinking and should be excluded from controlled cache comparisons.
 
 ### 模型角色说明
 
