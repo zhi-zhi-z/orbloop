@@ -48,7 +48,15 @@ const registry = {
 
 let call = 0;
 const provider = {
-  call: () => {
+  call: (params: any) => {
+    // L5 compression calls the same provider with a one-message summarizer
+    // prompt. It must NOT consume the tool/answer script phase, or the whole
+    // soak desynchronizes after the first L5 trigger.
+    if (params?.messages?.length === 1 && String(params.messages[0]?.content ?? "").startsWith("Condense the following conversation")) {
+      return (async function* () {
+        yield { type: "text_delta", delta: "SOAK_SUMMARY" };
+      })();
+    }
     const turn = Math.floor(call / 2) + 1;
     const phase = call % 2;
     call++;

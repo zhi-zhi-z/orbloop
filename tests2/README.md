@@ -204,7 +204,7 @@ npx tsx tests2/smoke-multi.ts
 
 - `tests2`：**307 / 295 pass / 12 skip / 0 fail**（2026-12-14）。
 - `tests`：**18 / 18 pass**。
-- `test:soak`：120 轮默认通过（20/120 轮实测；CI 60 轮、nightly 500 轮）。
+- `test:soak`：默认 120 轮通过；实测 20/60/120/500 轮（CI 60 轮、nightly 500 轮）；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
 - 12 条 skip 全部是 N/A 规格，不是隐藏失败：
   - `subtask-notice.test.ts`（7）：本仓库没有 `src/orchestration/subtask-notice.ts`，通知段在 `repl.ts` 内联
   - `subtasks.test.ts`（3）、`task-tree.test.ts`（1）：没有 scout 人格 / `ouroboros:scout`
