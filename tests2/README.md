@@ -1,6 +1,6 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-14 状态：`tests2` **284 条：272 通过 / 12 跳过 / 0 失败**；
+> 2026-12-14 状态：`tests2` **287 条：275 通过 / 12 跳过 / 0 失败**；
 > `tests/` **18/18 通过**；`tsc --noEmit` 通过。
 
 ## 为什么这样组织
@@ -71,6 +71,7 @@
 | 文件 | 层 | 钉住什么 |
 |---|---|---|
 | `memory-scope.test.ts` | 🟢 | 跨 session 读/删/forget 全部拒绝；新事实写 per-session 文件；旧共享文件回退与编辑收养 |
+| `memory-migration.test.ts` | 🟢 | `/memory migrate` 的 dry-run/apply：按 owner 拆分、备份、tombstone、幂等；global/project 保持共享 |
 | `memory-storage.test.ts` | 🔵 | update/remove/reload 合并；删除是终态，peer 写入不能复活 |
 | `memory-extractor.test.ts` | 🔵 | 纠正/项目事实/偏好/代码风格提取时的 scope 与 confidence |
 | `memory-retriever.test.ts` | ⚪ | `KeywordRetriever` 的衰减/置信度/访问加权；**尚未接主循环**，是规格测试 |
@@ -131,6 +132,8 @@
 | 技能安装不写 stub、两层布局可发现 | `skill-discovery.test.ts`（安装侧仍缺测试） |
 | 按 token 裁剪历史 | `history-budget.test.ts` |
 | 按 session 分文件 + 旧文件回退 | `memory-scope.test.ts` |
+| legacy 共享记忆迁移 | `memory-migration.test.ts` |
+| query 只返回关键词命中的记忆 | `memory-storage.test.ts` |
 | provider 前缀缓存字段 | `openai-provider.test.ts` |
 | 稳定前缀 + 动态块后置 | `prefix-stability.test.ts` |
 | 压缩层顺序 L1→L3→L4→L5→L2 | `compression-pipeline.test.ts` |
@@ -171,7 +174,7 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**284 / 272 pass / 12 skip / 0 fail**（2026-12-14）。
+- `tests2`：**287 / 275 pass / 12 skip / 0 fail**（2026-12-14）。
 - `tests`：**18 / 18 pass**。
 - 12 条 skip 全部是 N/A 规格，不是隐藏失败：
   - `subtask-notice.test.ts`（7）：本仓库没有 `src/orchestration/subtask-notice.ts`，通知段在 `repl.ts` 内联
@@ -183,7 +186,7 @@ npx tsx tests2/smoke-multi.ts
 1. **SkillInstaller 回归**：Windows 无 `2>/dev/null`、下载失败不写 stub、空目录重试；需要可注入的下载函数，不能真联网。
 2. **SkillRegistry 冲突**：同 id 同 source 去重、project > user > import > builtin 优先级、别名 `name-2` 的边界。
 3. **多实例配额（P2）**：`on-message` 冷却、per-group token/round 预算、`fyi/request/response`、ask 去重。
-4. **记忆迁移**：`memory migrate --dry-run/--apply` 的幂等、备份、回滚；目前只测了“新写 per-session + 旧文件回退”。
+4. **记忆迁移并发**：`/memory migrate --apply` 已有 dry-run/备份/tombstone，但多进程同时迁移、回滚脚本还没测。
 5. **finish_task 边界**：worker/autonomous 不可见、pending 计划被清空、blocked 状态回传。
 6. **真机缓存 A/B**：前缀缓存命中率是手工探针，不在 CI；用固定任务集 + 显式 `thinking` 单独跑。
 7. **未接线模块**：`assembler` / `prompt-budget` / `memory-retriever` 的测试是规格，不是 live 覆盖；接主循环后要把对应用例升级成 🟢。
