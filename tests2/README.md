@@ -1,6 +1,6 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-14 状态：`tests2` **334 条：322 通过 / 12 跳过 / 0 失败**；
+> 2026-12-14 状态：`tests2` **340 条：328 通过 / 12 跳过 / 0 失败**；
 > `tests/` **18/18 通过**；`tsc --noEmit` 通过；`test:soak` 通过。
 
 ## 为什么这样组织
@@ -56,6 +56,7 @@
 | 文件 | 层 | 钉住什么 |
 |---|---|---|
 | `completion.test.ts` | 🟢 | 计划未完成时触发有限次 `[CONTINUE]`；`finish_task` 显式收尾且不再多调一次模型 |
+| `p4-finish-edges.test.ts` | 🟢 | `finish_task(blocked)` 记录 `TASK_BLOCKED` 并清 plan/goal；连续两次 auto-verify 失败取消当前 step；autonomous/worker 工具可见性 |
 | `task-tree.test.ts` | 🔵 | 从 transcript 重建任务树、实时 overlay、plan id 不冲突 |
 | `subtasks.test.ts` | 🔵 | worker 工具授权、persona 边界、并发上限、结果只交付一次 |
 | `subtask-cancel.test.ts` | 🔵 | 取消/超时/杀工具进程；取消后新任务仍可跑 |
@@ -71,7 +72,7 @@
 | 文件 | 层 | 钉住什么 |
 |---|---|---|
 | `memory-scope.test.ts` | 🟢 | 跨 session 读/删/forget 全部拒绝；新事实写 per-session 文件；旧共享文件回退与编辑收养 |
-| `memory-migration.test.ts` | 🟢 | `/memory migrate` 的 dry-run/apply：按 owner 拆分、备份、tombstone、幂等；global/project 保持共享 |
+| `memory-migration.test.ts` | 🟢 | dry-run/apply 按 owner 拆分、备份、tombstone、幂等；并发迁移合并 tombstone；target 预存同 id 也 tombstone；`--rollback` 恢复 legacy/清理 session facts/tombstone |
 | `memory-storage.test.ts` | 🔵 | update/remove/reload 合并；删除是终态，peer 写入不能复活 |
 | `memory-extractor.test.ts` | 🔵 | 纠正/项目事实/偏好/代码风格提取时的 scope 与 confidence |
 | `memory-retriever.test.ts` | ⚪ | `KeywordRetriever` 的衰减/置信度/访问加权；**尚未接主循环**，是规格测试 |
@@ -155,7 +156,7 @@
 | 技能安装不写 stub、冲突优先级、load_skill 分页 | `skill-installer.test.ts`、`skill-registry-conflict.test.ts`、`skill-content.test.ts` |
 | 按 token 裁剪历史 | `history-budget.test.ts` |
 | 按 session 分文件 + 旧文件回退 | `memory-scope.test.ts` |
-| legacy 共享记忆迁移 | `memory-migration.test.ts` |
+| legacy 共享记忆迁移（含并发/回滚） | `memory-migration.test.ts` |
 | query 只返回关键词命中的记忆 | `memory-storage.test.ts` |
 | provider 前缀缓存字段 | `openai-provider.test.ts` |
 | 稳定前缀 + 动态块后置 | `prefix-stability.test.ts` |
@@ -164,8 +165,9 @@
 | 目标/计划在 resume 后恢复 | `run-state.test.ts`、`run-state-write.test.ts`、`run-state-resume.test.ts` |
 | `/session` 进程内切换禁用 | `session-switch-disabled.test.ts` |
 | `ourob continue` 同 session 续写 + live 占用保护 | `session-continue.test.ts` |
-| `finish_task` 收尾 plan + task table | `completion.test.ts` |
-| auto-verify 失败限定在当前 step | `auto-verify.test.ts`（injection 侧） |
+| `finish_task` 收尾 plan + task table | `completion.test.ts`、`p4-finish-edges.test.ts` |
+| `finish_task(blocked)` / worker / autonomous 可见性 | `p4-finish-edges.test.ts` |
+| auto-verify 失败限定当前 step；两次失败取消 | `auto-verify.test.ts`（探测侧）、`p4-finish-edges.test.ts`（循环侧） |
 | 组消息 kind：status/chat 不唤醒 | `inbox.test.ts`、`autonomy-gate.test.ts` |
 | 组消息自动回执 + CC 主管 | `group-protocol.test.ts`、`p2-group-integration.test.ts` |
 | 组级滚动小时 turn/token 预算 | `group-budget.test.ts`、`autonomy-gate.test.ts`、`groups.test.ts` |
@@ -216,7 +218,7 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**334 / 322 pass / 12 skip / 0 fail**（2026-12-14）。
+- `tests2`：**340 / 328 pass / 12 skip / 0 fail**（2026-12-14）。
 - `tests`：**18 / 18 pass**。
 - `test:soak`：默认 120 轮 + 20 group cycles 通过；实测 loop 20/60/120/500 轮、group 5/20 cycles（CI 60+20、nightly 500+50）；120 轮含 transcript 822 行/318KB 且 resume 480 msgs；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
 - 12 条 skip 全部是 N/A 规格，不是隐藏失败：
@@ -229,8 +231,8 @@ npx tsx tests2/smoke-multi.ts
 1. **完整 SkillCatalog**：installer 与 registry 仍是两套扫描；P5-lite 已修 `load_skill` 分页、失败不写 stub、安装重试、冲突决策与 load report。
 2. **`name-2` 端到端**：冲突决策的 alias 分支有单测，但两个真实 adapter 产出同 source/name/version 触发实际落盘别名的路径尚未端到端覆盖。
 3. **多实例协议（P2）**：kind 分型、status/chat 不唤醒、chat 不进 prompt、on-message 冷却、滚动小时 turn/token 上限（跨实例共享 ledger）、自动回执/CC、group_report、finalize 只催一次、ask 去重均已做并有集成测试；**thread 深度、桌面端折叠 UI 还没有**（桌面端按核心-only 决定不接）；ask 去重仍是 2 分钟时间窗，不是链深限制。
-4. **记忆迁移并发**：`/memory migrate --apply` 已有 dry-run/备份/tombstone，但多进程同时迁移、回滚脚本还没测。
-5. **finish_task 边界**：worker/autonomous 不可见、pending 计划被清空、blocked 状态回传；现在有收尾测试，worker 隔离仍缺。
+4. **迁移回滚边界**：并发 apply 和常规 `--rollback` 已测；若迁移前 target 已有同 id、或迁移后又在 session 里编辑过该 id，rollback 仍会按 tombstone 视为迁移产物删除——需要更细的“迁移 manifest”才能区分。
+5. **blocked 状态模型**：`finish_task(blocked)` 写事件/清 plan；auto-verify 两次失败取消 step。目前没有持久的 `blocked` todo/task 状态；state 里仍是 `cancelled`/`failed`，展示依赖事件与摘要。
 6. **真机缓存 A/B**：前缀缓存命中率是手工探针，不在 CI；用固定任务集 + 显式 `thinking` 单独跑。
 7. **未接线模块**：`assembler` / `prompt-budget` / `memory-retriever` 的测试是规格，不是 live 覆盖；接主循环后要把对应用例升级成 🟢。
 8. **P6 观测/CI**：telemetry 目前是进程内指标，没有持久化时序库；`/debug` 只有本地 Bearer API。CI 仍仅 Windows（产品 Windows 优先；`p1.test.ts` 依赖 Windows 路径断言）；真机长跑/真实缓存 A/B 不在 CI，soak 是脚本化 provider + 真实磁盘 transcript/inbox，不解释为模型质量。

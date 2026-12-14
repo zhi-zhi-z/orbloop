@@ -110,6 +110,8 @@ function ln(s:string){(ENGINE_MODE?process.stderr:process.stdout).write(s+"\n")}
 
 /** Process-wide real telemetry: LLM/tool/compression metrics + bounded audit ring. */
 const telemetry = new TelemetryCollector();
+/** Auto-verify implementation; overridable from the test seam. */
+let autoVerifyFn: typeof autoVerify = autoVerify;
 
 /** Append an event to the session transcript (no-op if not initialized). Never throws. */
 function logEvent(type: string, payload: any): void {
@@ -1378,6 +1380,9 @@ ${toolIndex}`;
   let continuationNudges = 0; // bounded "you still have pending work" pushes
   let finishRequested = false; // model explicitly called ouroboros:finish_task
   let finishSummary = "";
+  let finishStatus = "done"; // "done" | "blocked"
+  let verifyFailures = 0; // consecutive failures on the same plan step
+  let verifyStepKey = "";
 
   const ap=renderAgentPanel();if(ap)ln(ap);
   const hasActive=todoList.some(t=>t.status!=="completed");
@@ -1661,6 +1666,8 @@ ${toolIndex}`;
           // finish the coordinator's task).
           finishRequested = true;
           finishSummary = String((item.tc.args as any)?.summary ?? "").slice(0, 1000);
+          finishStatus = String((item.tc.args as any)?.status ?? "done").trim().toLowerCase() === "blocked" ? "blocked" : "done";
+          if (finishStatus === "blocked") logEvent("TASK_BLOCKED", { summary: finishSummary });
           // An explicit finish ends the plan: stale pending rows must not
           // trigger the continuation guard on the next turn.
           for (const t of todoList) {
@@ -1668,14 +1675,14 @@ ${toolIndex}`;
               String(t.id),
               t.status === "completed" ? "completed" : "failed",
               undefined,
-              t.status === "completed" ? undefined : "finish_task",
+              t.status === "completed" ? undefined : (finishStatus === "blocked" ? "finish_task:blocked" : "finish_task"),
             );
           }
           todoList = [];
           activeGoal = "";
           goalRow = null;
           try { emitEngine({ type: "todo", todos: [] }); } catch { /* desktop event is best-effort */ }
-          r = { success: true, output: `Task finished: ${finishSummary}` };
+          r = { success: true, output: `Task ${finishStatus === "blocked" ? "blocked" : "finished"}: ${finishSummary}` };
         } else {
           const taskAborts = new Set<() => void>();
           const toolStart = Date.now();
@@ -1762,16 +1769,36 @@ ${toolIndex}`;
       // ---- Auto-verify after edits (P0-3): catch compile errors, feed back for repair ----
       if (modifiedFiles.length > 0) {
         try {
-          const vres = await autoVerify(process.cwd(), modifiedFiles);
+          const vres = await autoVerifyFn(process.cwd(), modifiedFiles);
           if (vres.ran && !vres.pass) {
             ln(`  ${A.r}⚠ ${vres.summary}${A.R}`);
             vres.errors.slice(0, 6).forEach((e) => ln(`  ${A.D}${e.slice(0, 140)}${A.R}`));
             const currentStep = todoList.find(t => t.status === "in_progress") ?? todoList.find(t => t.status === "pending");
-            const stepNote = currentStep
-              ? ` This is step ${currentStep.id}: ${currentStep.content}. Fix it, or mark that step cancelled and return to the plan.`
-              : " Fix these errors, then continue the current task (do not replace the goal).";
+            let blocked = false;
+            if (currentStep) {
+              const key = String(currentStep.id);
+              verifyFailures = key === verifyStepKey ? verifyFailures + 1 : 1;
+              verifyStepKey = key;
+              if (verifyFailures >= 2) {
+                // Two failed verifications on the same plan step: stop letting
+                // the model loop on it — cancel the step and surface the block.
+                currentStep.status = "cancelled";
+                taskRegistry?.updateStatus(String(currentStep.id), "failed", undefined, "auto-verify failed twice");
+                logEvent("AUTO_VERIFY_BLOCKED", { step: currentStep.id, content: currentStep.content, summary: vres.summary });
+                blocked = true;
+                try { saveSessionState(true); } catch { /* best-effort */ }
+                try { emitEngine({ type: "todo", todos: todoList.map(t => ({ id: t.id, content: t.content, status: t.status })) }); } catch { /* best-effort */ }
+              }
+            }
+            const stepNote = blocked
+              ? ` Step ${currentStep!.id} was cancelled after two failed verifications. Return to the plan or report the block to the user.`
+              : currentStep
+                ? ` This is step ${currentStep.id}: ${currentStep.content}. Fix it, or mark that step cancelled and return to the plan.`
+                : " Fix these errors, then continue the current task (do not replace the goal).";
             messages.push({ role: "system", content: `${vres.summary}\n${vres.errors.join("\n")}\nThis step failed verification.${stepNote}` });
           } else if (vres.ran) {
+            verifyFailures = 0;
+            verifyStepKey = "";
             ln(`  ${A.g}✓ ${vres.summary}${A.R}`);
           }
         } catch { /* never break the loop on verify failure */ }
@@ -2087,6 +2114,17 @@ async function slash(input:string):Promise<boolean>{
       return true;
     }
     if(sub==="migrate"){
+      if(parsed.args.includes("--rollback")){
+        const backup = parsed.args.find(a => a !== "--rollback");
+        const r = memoryStorage.rollbackLegacyMigration(backup);
+        if(r.restored){
+          ln(`  ${A.g}✓ Rolled back memory migration${A.R}`);
+          ln(`  ${A.D}backup restored: ${r.backupPath} | removed session facts: ${r.removedSessionFacts} | cleared tombstones: ${r.clearedTombstones}${A.R}`);
+        }else{
+          ln(`  ${A.r}✕ Rollback failed: ${r.error || "unknown error"}${A.R}`);
+        }
+        return true;
+      }
       const apply = parsed.args.includes("--apply");
       const r = memoryStorage.migrateLegacy(apply);
       ln(`  ${A.w}Memory migration${apply ? "" : " (dry-run)"}${A.R}`);
@@ -2115,7 +2153,7 @@ async function slash(input:string):Promise<boolean>{
       const c=memoryStorage.counts();
       const memPath = dataPath("memory");
       ln(`  ${A.D}Working: ${c.working} | Long-term: ${c.longterm} | Path: ${memPath}${A.R}`);
-      ln(`  ${A.D}Usage: /memory open [working|longterm]   /memory list [keyword]   /memory count   /memory migrate [--apply]${A.R}`);
+      ln(`  ${A.D}Usage: /memory open [working|longterm]   /memory list [keyword]   /memory count   /memory migrate [--apply|--rollback]${A.R}`);
       return true;
     }
     // Default: show counts + hint
@@ -2124,6 +2162,7 @@ async function slash(input:string):Promise<boolean>{
     ln(`  ${A.D}/memory open [working|longterm] — edit in text editor${A.R}`);
     ln(`  ${A.D}/memory list [keyword] — show recent memories${A.R}`);
     ln(`  ${A.D}/memory migrate [--apply] — split legacy shared facts into per-session files${A.R}`);
+    ln(`  ${A.D}/memory migrate --rollback [backup] — restore legacy file and undo migrated session facts${A.R}`);
     return true;
   }
   if(parsed.command==="/checkpoint"){const c=checkpointManager.create({messages:conversationHistory.slice(),sharedState:{},budgets:{},label:`REPL-${Date.now()}`});ln(`  ${A.g}✓ Checkpoint: ${c.checkpointId}${A.R} ${A.D}(${conversationHistory.length} messages)${A.R}`);return true;}
@@ -3619,6 +3658,8 @@ if (process.env.OUROBOROS_TEST === "1") {
     pendingGroupFinalize() { return pendingGroupFinalize; },
     setAutonomyRunner(r: any) { autonomyRunner = r; },
     autonomyTick() { autonomyTick(); },
+    setAutoVerify(fn: any) { autoVerifyFn = typeof fn === "function" ? fn : autoVerify; },
+    workerToolNames() { return workerToolDefs().map((t: any) => String(t.name)); },
     groupReport(a: any) { return handleGroupReport(a); },
     loadSkill(a: any, installer?: any) { return handleLoadSkill(a, installer); },
     sanitizeToolOutput(output: string, fqn?: string) { return sanitizeToolOutput(output, fqn); },

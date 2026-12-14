@@ -5,7 +5,7 @@
 // =============================================================================
 
 import { randomUUID } from "node:crypto";
-import { appendFileSync, readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, statSync, copyFileSync } from "node:fs";
+import { appendFileSync, readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, statSync, copyFileSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { dataPath } from "../data-home.js";
 import { createHash } from "node:crypto";
@@ -347,25 +347,36 @@ export class MemoryStorage {
 
     const projectMemDir = dirname(this.legacyWorkingPath);
     withFileLock(this.legacyWorkingPath, () => {
+      // Two agents may run migrate --apply concurrently: the second waiter must
+      // re-read tombstones written by the first, or its stale in-memory set would
+      // overwrite the file and make the first agent's facts reappear.
+      const diskTombs = this.loadIds(this.legacyTombstonesPath);
+      for (const id of diskTombs) this.legacyTombstoned.add(id);
       for (const [sid, list] of groups) {
         const dir = join(projectMemDir, "sessions", MemoryStorage.safeSessionId(sid));
         mkdirSync(dir, { recursive: true });
         const target = join(dir, "working.jsonl");
-        const existing = this.loadFile(target);
-        const byId = new Map(existing.map((m) => [m.id, m]));
-        for (const m of list) {
-          if (byId.has(m.id)) {
-            report.alreadyMigrated++;
-            continue;
+        // Serialize with normal per-session flushes while we merge.
+        withFileLock(target, () => {
+          const existing = this.loadFile(target);
+          const byId = new Map(existing.map((m) => [m.id, m]));
+          for (const m of list) {
+            if (diskTombs.has(m.id) || byId.has(m.id)) {
+              // Already migrated (or pre-existing in the target): make sure the
+              // legacy copy is tombstoned so it cannot resurface as a duplicate.
+              report.alreadyMigrated++;
+              this.markLegacyTombstone(m.id);
+              continue;
+            }
+            byId.set(m.id, m);
+            report.migrated++;
+            this.markLegacyTombstone(m.id);
           }
-          byId.set(m.id, m);
-          report.migrated++;
-          this.markLegacyTombstone(m.id);
-        }
-        const body = [...byId.values()].map((m) => JSON.stringify(m)).join("\n") + (byId.size ? "\n" : "");
-        const tmp = `${target}.tmp`;
-        writeFileSync(tmp, body, "utf-8");
-        renameSync(tmp, target);
+          const body = [...byId.values()].map((m) => JSON.stringify(m)).join("\n") + (byId.size ? "\n" : "");
+          const tmp = `${target}.tmp`;
+          writeFileSync(tmp, body, "utf-8");
+          renameSync(tmp, target);
+        });
       }
       this.writeIds(this.legacyTombstonesPath, this.legacyTombstoned);
     });
@@ -373,6 +384,63 @@ export class MemoryStorage {
     this.loadAll();
     this.diskMtimes = this.snapshotMtimes();
     return report;
+  }
+
+  /**
+   * Roll back the last legacy migration: restore `working.jsonl` from its backup,
+   * remove migrated ids from per-session files (using the tombstones), and clear
+   * tombstones. Intended for the operator who ran `--apply` and wants the old
+   * shared view back; per-session facts that existed before migration still stay
+   * (only ids recorded in tombstones are removed).
+   */
+  rollbackLegacyMigration(backupPath?: string): {
+    restored: boolean;
+    backupPath?: string;
+    removedSessionFacts: number;
+    clearedTombstones: number;
+    error?: string;
+  } {
+    const empty = { restored: false, removedSessionFacts: 0, clearedTombstones: 0 };
+    if (!this.legacyWorkingPath) return { ...empty, error: "No legacy working file for this session." };
+    const projectMemDir = dirname(this.legacyWorkingPath);
+    let backup = backupPath;
+    if (!backup) {
+      try {
+        const files = readdirSync(projectMemDir).filter((f) => f.startsWith("working.jsonl.bak-")).sort();
+        backup = files.length ? join(projectMemDir, files[files.length - 1]) : undefined;
+      } catch { /* no backup dir */ }
+    }
+    if (!backup || !existsSync(backup)) return { ...empty, error: "No migration backup found to roll back to." };
+
+    return withFileLock(this.legacyWorkingPath, () => {
+      const tombstones = this.loadIds(this.legacyTombstonesPath);
+      let removed = 0;
+      const sessionsDir = join(projectMemDir, "sessions");
+      if (existsSync(sessionsDir)) {
+        for (const d of readdirSync(sessionsDir, { withFileTypes: true })) {
+          if (!d.isDirectory()) continue;
+          const target = join(sessionsDir, d.name, "working.jsonl");
+          if (!existsSync(target)) continue;
+          withFileLock(target, () => {
+            const existing = this.loadFile(target);
+            const keep = existing.filter((m) => !tombstones.has(m.id));
+            if (keep.length === existing.length) return;
+            removed += existing.length - keep.length;
+            const tmp = `${target}.rollback-tmp`;
+            writeFileSync(tmp, keep.map((m) => JSON.stringify(m)).join("\n") + (keep.length ? "\n" : ""), "utf-8");
+            renameSync(tmp, target);
+          });
+        }
+      }
+      const tmpBackup = `${this.legacyWorkingPath}.rollback-tmp`;
+      copyFileSync(backup, tmpBackup);
+      renameSync(tmpBackup, this.legacyWorkingPath);
+      this.writeIds(this.legacyTombstonesPath, new Set());
+      this.legacyTombstoned.clear();
+      this.loadAll();
+      this.diskMtimes = this.snapshotMtimes();
+      return { restored: true, backupPath: backup, removedSessionFacts: removed, clearedTombstones: tombstones.size };
+    });
   }
 
   /** Extract keywords: Chinese bigrams + English words */

@@ -47,6 +47,8 @@ ourob
 |---|---|
 | `/help` | Show all commands |
 | `/memory` | Memory stats (working + long-term) |
+| `/memory migrate [--apply]` | Split legacy shared working facts into per-session files (dry-run by default) |
+| `/memory migrate --rollback [backup]` | Restore the pre-migration legacy file, remove migrated session facts, clear tombstones |
 | `/sessions` | List recent sessions (💾 = resumable) |
 | `/resume <id>` | Resume a paused workflow `<id>` [`[feedback]`] |
 | `/skills` | List installed Claude Code skills |
@@ -143,6 +145,7 @@ ourob send <session-id> <message>
 | `ouroboros:correct_memory` | Correct wrong memories |
 | `ouroboros:plan_tasks` | Create structured task plan |
 | `ouroboros:update_todo` | Update task status (pending → in_progress → completed) |
+| `ouroboros:finish_task` | Explicitly end the turn; `status: "blocked"` records `TASK_BLOCKED` and surfaces the reason |
 
 ### Skills & Ecosystem
 | Tool | Description |
@@ -186,6 +189,7 @@ User Input → Reason (LLM streaming) → Act (Tool execution) → Review → Re
 ### Error Recovery
 - **Root cause analysis** — auto-classifies 400/context/timeout errors
 - **Auto strategy switch** — injects recovery prompts on repeated failure
+- **Auto-verify stop** — after edits, `tsc`/lint runs; two consecutive failures on the same plan step cancel that step and log `AUTO_VERIFY_BLOCKED` instead of looping forever
 - **Checkpoint rollback** — restores clean state on corruption
 - **Failure memory** — remembers failed strategies to avoid repetition
 - **Ctrl+C interrupt** — once to stop current action, twice to save and exit
@@ -337,6 +341,8 @@ Three-tier JSONL-backed memory:
 - **Failure patterns** — auto-saved to avoid repeating bad strategies
 
 Memory supports Chinese via bigram tokenization and confidence-weighted scoring.
+
+Legacy shared memory can be split per session: `/memory migrate` is a dry-run; `--apply` backs up `working.jsonl`, writes per-session files and tombstones migrated ids; `--rollback [backup]` restores the legacy file, removes migrated ids from session files and clears tombstones. Concurrent `--apply` runs are serialized and merge tombstones.
 
 ---
 
