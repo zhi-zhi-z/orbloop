@@ -91,7 +91,7 @@ import { Blackboard, type InstanceInfo } from "./coordination/blackboard.js";
 import { Inbox, noteKind, noteWakes, type InboxKind } from "./coordination/inbox.js";
 import { Responder } from "./coordination/responder.js";
 import * as groups from "./coordination/groups.js";
-import { cycleDue, canWakeOnMessage, pruneHour } from "./coordination/autonomy-gate.js";
+import { cycleDue, canWakeOnMessage, pruneHour, withinTokenBudget } from "./coordination/autonomy-gate.js";
 import { autoReplyKind, shouldCcLead } from "./coordination/group-protocol.js";
 import { withConcurrency } from "./util/concurrency.js";
 
@@ -230,6 +230,7 @@ let lastPatrolAt = 0; // last patrol round
 let lastChangeFp = ""; // last seen change fingerprint (7×24 mode)
 let lastMessageWakeAt = 0; // last on-message wake (cooldown)
 let autonomyTurnTimes: number[] = []; // rolling-hour wake timestamps (per-process cap)
+let autonomySpend: { at: number; tokens: number }[] = []; // rolling-hour autonomous token spend
 interface WakePeer { sessionId: string; name: string; kind: InboxKind }
 let pendingWakePeers: WakePeer[] = []; // peers whose message woke THIS autonomous turn
 let pendingGroupFinalize = false; // lead dispatched work but has not called group_report
@@ -354,6 +355,8 @@ function autonomyTick(): void {
   }
   if (!source) return;
   if (pruneHour(autonomyTurnTimes, now).length >= auto.maxTurnsPerHour) return;
+  autonomySpend = autonomySpend.filter((s) => s.at > now - 60 * 60 * 1000);
+  if (!withinTokenBudget(autonomySpend, now, auto.maxTokensPerHour)) return;
 
   pendingWakePeers = [];
   if (source === "message") {
@@ -1529,6 +1532,7 @@ ${toolIndex}`;
         persistentUsage.last = turnUsage;
         persistUsageMeta();
       }
+      if (isAutonomous && turnUsage) autonomySpend.push({ at: Date.now(), tokens: turnUsage.totalTokens });
 
       const tcForMsg=toolCalls.map((tc:any)=>({id:tc.id,type:"function"as const,function:{name:tc.name.replace(/:/g,"_"),arguments:JSON.stringify(tc.args)}}));
       messages.push(tcForMsg.length>0?{role:"assistant",content:turnText||"",toolCalls:tcForMsg,...(turnUsage?{usage:turnUsage}:{})}:{role:"assistant",content:turnText||" ",...(turnUsage?{usage:turnUsage}:{})});

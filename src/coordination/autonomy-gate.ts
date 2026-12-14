@@ -43,3 +43,12 @@ export function canWakeOnMessage(input: {
   if (input.now - input.lastAt < input.cooldownMs) return false;
   return pruneHour(input.turnTimes, input.now).length < input.maxTurnsPerHour;
 }
+
+export interface TokenSpend { at: number; tokens: number }
+
+/** Per-process rolling-hour token budget for autonomous turns. */
+export function withinTokenBudget(spend: TokenSpend[], now: number, maxTokensPerHour: number): boolean {
+  const cutoff = now - 60 * 60 * 1000;
+  const used = spend.filter((s) => s.at > cutoff).reduce((n, s) => n + Math.max(0, s.tokens), 0);
+  return used < maxTokensPerHour;
+}

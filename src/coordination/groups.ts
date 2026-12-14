@@ -86,6 +86,8 @@ export interface AgentGroup {
     onMessageCooldownSec?: number;
     /** Per-process hard cap on autonomous turns in a rolling hour (default 30). */
     maxTurnsPerHour?: number;
+    /** Per-process token cap for autonomous turns in a rolling hour (default 200k). */
+    maxTokensPerHour?: number;
   };
 }
 
@@ -472,15 +474,17 @@ export function groupAutonomy(g: AgentGroup): {
   alwaysCooldownMin: number;
   onMessageCooldownSec: number;
   maxTurnsPerHour: number;
+  maxTokensPerHour: number;
 } {
   const a = g.autonomy;
-  if (!a || !a.mode) return { mode: "off", patrolIntervalMin: 30, alwaysCooldownMin: 15, onMessageCooldownSec: 10, maxTurnsPerHour: 30 };
+  if (!a || !a.mode) return { mode: "off", patrolIntervalMin: 30, alwaysCooldownMin: 15, onMessageCooldownSec: 10, maxTurnsPerHour: 30, maxTokensPerHour: 200_000 };
   return {
     mode: a.mode,
     patrolIntervalMin: a.patrolIntervalMin ?? 30,
     alwaysCooldownMin: a.alwaysCooldownMin ?? 15,
     onMessageCooldownSec: a.onMessageCooldownSec ?? 10,
     maxTurnsPerHour: a.maxTurnsPerHour ?? 30,
+    maxTokensPerHour: a.maxTokensPerHour ?? 200_000,
   };
 }
 

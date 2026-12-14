@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cycleDue, canWakeOnMessage, pruneHour } from "../src/coordination/autonomy-gate.js";
+import { cycleDue, canWakeOnMessage, pruneHour, withinTokenBudget } from "../src/coordination/autonomy-gate.js";
 
 test("cycleDue: patrol/always are lead-only", () => {
   const base = { now: 100_000, lastAt: 0, intervalMs: 10_000, currentFp: "a", lastFp: "b" };
@@ -40,4 +40,14 @@ test("canWakeOnMessage: cooldown and rolling-hour cap", () => {
 test("pruneHour keeps only the rolling hour", () => {
   const now = 10_000_000;
   assert.deepEqual(pruneHour([now - 3_600_001, now - 1000, now], now), [now - 1000, now]);
+});
+
+test("withinTokenBudget: rolling-hour spend, ignores stale entries", () => {
+  const now = 10_000_000;
+  const spend = [
+    { at: now - 1000, tokens: 120_000 },
+    { at: now - 2 * 60 * 60 * 1000, tokens: 999_999 },
+  ];
+  assert.equal(withinTokenBudget(spend, now, 200_000), true);
+  assert.equal(withinTokenBudget([...spend, { at: now, tokens: 80_000 }], now, 200_000), false);
 });
