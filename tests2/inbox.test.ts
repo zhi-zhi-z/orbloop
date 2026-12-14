@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readFileSync, readdirSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Inbox, noteKind, noteWakes, noteSurfaced, type InboxMessage } from "../src/coordination/inbox.js";
+import { Inbox, noteKind, noteWakes, noteSurfaced, DEFAULT_READ_RETENTION_MS, type InboxMessage } from "../src/coordination/inbox.js";
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), "ouro-inbox-"));
@@ -72,6 +72,30 @@ test("readOwnInbox(markRead=true) stamps readAt so the message surfaces exactly 
   assert.ok(seen[0].readAt !== null, "readAt must be stamped when markRead=true");
   // second call returns nothing — exactly-once surfacing
   assert.equal(b.readOwnInbox(true).length, 0);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("pruneRead deletes old read messages, keeps unread and recent read; corrupt files are kept", () => {
+  const dir = tempDir();
+  const a = new Inbox({ sessionId: "aaaa1111aaaa", name: "alice", device: "test-dev" }, dir);
+  const b = new Inbox({ sessionId: "bbbb2222bbbb", name: "bob", device: "test-dev" }, dir);
+  const r1 = a.send("bbbb2222bbbb", "first");
+  const r2 = a.send("bbbb2222bbbb", "second");
+  const r3 = a.send("bbbb2222bbbb", "third");
+  b.markMessageRead(r1.id!);
+  b.markMessageRead(r2.id!);
+
+  // Move the clock past the retention window: both read messages are old; unread r3 stays.
+  const res = b.pruneRead(DEFAULT_READ_RETENTION_MS, Date.now() + DEFAULT_READ_RETENTION_MS + 1000);
+  assert.equal(res.deleted, 2);
+  assert.equal(res.kept, 1);
+  assert.deepEqual(b.readOwnInbox(false).map((m) => m.text), ["third"]);
+
+  const inboxDir = join(dir, "bbbb2222bbbb", "inbox");
+  writeFileSync(join(inboxDir, "corrupt.json"), "{not json", "utf-8");
+  const res2 = b.pruneRead(0, Date.now() + 10_000_000);
+  assert.equal(res2.kept, 2, "unread + corrupt files are not deleted");
+  assert.ok(existsSync(join(inboxDir, "corrupt.json")));
   rmSync(dir, { recursive: true, force: true });
 });
 

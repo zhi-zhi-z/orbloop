@@ -2917,6 +2917,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   const deviceName = process.env["OUROBOROS_DEVICE"] || hostname();
   blackboard = new Blackboard(sessionId, { name: instanceName, device: deviceName });
   inbox = new Inbox({ sessionId, name: instanceName, device: deviceName });
+  try { inbox.pruneRead(); } catch { /* retention is best-effort */ }
   blackboard.setExtras({ model });
   const bbPorts: { wechat?: number } = {};
   blackboard.register(bbPorts);
@@ -2929,6 +2930,8 @@ export async function bootstrap(): Promise<EngineHandle> {
   memoryStorage=new MemoryStorage(process.cwd(), sessionId);memoryExtractor=new MemoryExtractor(memoryStorage,sessionId);
   // Periodically consolidate similar working memories into long-term
   setInterval(() => { try { memoryStorage.consolidate(); } catch {} }, 600_000);
+  // Inbox retention: read messages older than 7 days are pruned hourly; unread stay.
+  setInterval(() => { try { inbox?.pruneRead(); } catch {} }, 60 * 60 * 1000).unref?.();
   // Heartbeat: keep the blackboard record fresh so other instances see us alive
   setInterval(() => blackboard?.touch(), 30_000);
   projectIndexer=new ProjectIndexer(process.cwd());projectIndex=projectIndexer.scan();

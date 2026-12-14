@@ -11,7 +11,7 @@
 // Device-agnostic `from` block keeps the format forward-compatible (device → hub).
 // =============================================================================
 
-import { readFileSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { dataPath } from "../data-home.js";
 import { randomUUID } from "node:crypto";
@@ -67,6 +67,8 @@ export interface InboxMessage {
 }
 
 const INSTANCES_DIR = () => dataPath("instances");
+/** Read messages are kept this long for diagnostics, then pruned. Unread are never pruned. */
+export const DEFAULT_READ_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 /** Target must be a plain session id (letters/digits/hyphen) — blocks path traversal. */
 const TARGET_RE = /^[0-9A-Za-z-]{4,64}$/;
 
@@ -218,5 +220,34 @@ export class Inbox {
 
   countUnread(): number {
     return this.readOwnInbox(false).length;
+  }
+
+  /**
+   * Delete read messages older than `maxAgeMs` (default 7 days). Unread messages
+   * are never touched; read files otherwise accumulate forever and are re-read
+   * by every inbox poll. Best-effort: a corrupt/unreadable file is kept.
+   */
+  pruneRead(
+    maxAgeMs: number = DEFAULT_READ_RETENTION_MS,
+    now: number = Date.now(),
+  ): { deleted: number; kept: number } {
+    let deleted = 0;
+    let kept = 0;
+    let files: string[] = [];
+    try { files = readdirSync(this.inboxDir).filter((f) => f.endsWith(".json")); } catch { return { deleted, kept }; }
+    const age = Math.max(0, Number(maxAgeMs) || 0);
+    for (const f of files) {
+      try {
+        const msg = JSON.parse(readFileSync(join(this.inboxDir, f), "utf-8")) as InboxMessage;
+        const readAt = Number(msg?.readAt);
+        if (msg?.readAt && Number.isFinite(readAt) && now - readAt > age) {
+          unlinkSync(join(this.inboxDir, f));
+          deleted++;
+        } else {
+          kept++;
+        }
+      } catch { kept++; /* corrupt file — never delete blindly */ }
+    }
+    return { deleted, kept };
   }
 }

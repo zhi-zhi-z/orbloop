@@ -93,7 +93,7 @@ ourob instances
 ourob send <session-id> <message>
 ```
 
-> 多开：可以在多个终端各开一个 `ourob`，共享同一工作目录互不干扰（端口自动回退，内存/历史写入加锁合并，git 自动提交带锁重试）。实例间通过黑板（`~/.ouroboros/instances/<session-id>.json`）互通状态：每个实例在开始任务时上报 `state: reasoning + currentTask`，任务结束后把**最近完成的任务与结果摘要**（`lastTask`/`lastResult`）持久化到黑板，所以其他实例即使空闲也能回答"对方刚才在做什么"；系统提示词会注入其他实例的完整会话 ID。通过 inbox（`~/.ouroboros/instances/<id>/inbox/`）互发消息。**Agent 自主对话**：提问方用 `ouroboros:ask <会话ID> <问题>` 阻塞等待回复（至多 120s，超时可重试或转问别的实例）；每个空闲实例的后台应答器会自动回答收到的 `ask`（只读工具、有界轮次、永不递归问别人），`send_message` 仍是单向留言（收件方下次提问时浮现）。可用 `config.yaml` 的 `coordination.autoReply: false` 关闭自动应答。实例名：环境变量 `OUROBOROS_INSTANCE_NAME` → `config.yaml` 的 `coordination.name` → 会话 ID 前 8 位；设备名：`OUROBOROS_DEVICE`（默认主机名）。
+> 多开：可以在多个终端各开一个 `ourob`，共享同一工作目录互不干扰（端口自动回退，内存/历史写入加锁合并，git 自动提交带锁重试）。实例间通过黑板（`~/.ouroboros/instances/<session-id>.json`）互通状态：每个实例在开始任务时上报 `state: reasoning + currentTask`，任务结束后把**最近完成的任务与结果摘要**（`lastTask`/`lastResult`）持久化到黑板，所以其他实例即使空闲也能回答"对方刚才在做什么"；系统提示词会注入其他实例的完整会话 ID。通过 inbox（`~/.ouroboros/instances/<id>/inbox/`）互发消息；已读消息保留 7 天后自动清理（未读永不清理；启动时与每小时各扫一次）。**Agent 自主对话**：提问方用 `ouroboros:ask <会话ID> <问题>` 阻塞等待回复（至多 120s，超时可重试或转问别的实例）；每个空闲实例的后台应答器会自动回答收到的 `ask`（只读工具、有界轮次、永不递归问别人），`send_message` 仍是单向留言（收件方下次提问时浮现）。可用 `config.yaml` 的 `coordination.autoReply: false` 关闭自动应答。实例名：环境变量 `OUROBOROS_INSTANCE_NAME` → `config.yaml` 的 `coordination.name` → 会话 ID 前 8 位；设备名：`OUROBOROS_DEVICE`（默认主机名）。
 
 ---
 
