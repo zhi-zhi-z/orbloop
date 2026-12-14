@@ -1,6 +1,6 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-14 状态：`tests2` **332 条：320 通过 / 12 跳过 / 0 失败**；
+> 2026-12-14 状态：`tests2` **334 条：322 通过 / 12 跳过 / 0 失败**；
 > `tests/` **18/18 通过**；`tsc --noEmit` 通过；`test:soak` 通过。
 
 ## 为什么这样组织
@@ -85,7 +85,7 @@
 | `inbox.test.ts` | 🔵 | note/ask/reply、kind=task/status/result/question/chat、thread 配对、read-once、路径穿越拒绝；chat 进 prompt 前被丢弃；已读消息 7 天清理，未读/坏文件保留 |
 | `autonomy-gate.test.ts` | 🔵 | patrol/always 仅 lead、interval+fingerprint 双门禁、on-message 冷却、滚动小时轮次/token 上限 |
 | `group-protocol.test.ts` | 🔵 | 自动回执分型（lead=status / member=result）、member 被 peer 叫醒时 CC 主管 |
-| `group-budget.test.ts` | 🔵 | groups/<id>/autonomy-spend.jsonl 的跨实例滚动小时 turn/token 账本；坏行/过期记录忽略 |
+| `group-budget.test.ts` | 🔵 | groups/<id>/autonomy-spend.jsonl 的跨实例滚动小时 turn/token 账本；坏行/过期记录忽略；超过一小时/32KB 自动 compact |
 | `ask-dedupe.test.ts` | 🔵 | 同一 target+question 2 分钟内不重复发送，打断 ask 超时重试环 |
 | `p2-group-integration.test.ts` | 🟢 | 真 `queryLoop`：lead 自动回 status、member 自动回 result + CC lead、chat 标记已读但不进 prompt |
 | `p2-finalize.test.ts` | 🟢 | `[FINALIZE]` 只催一次；reasoning 成员抑制；`group_report` 仅 lead、发事件、清 pending |
@@ -213,7 +213,7 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**332 / 320 pass / 12 skip / 0 fail**（2026-12-14）。
+- `tests2`：**334 / 322 pass / 12 skip / 0 fail**（2026-12-14）。
 - `tests`：**18 / 18 pass**。
 - `test:soak`：默认 120 轮通过；实测 20/60/120/500 轮（CI 60 轮、nightly 500 轮）；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
 - 12 条 skip 全部是 N/A 规格，不是隐藏失败：

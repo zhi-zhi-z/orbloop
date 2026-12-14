@@ -96,7 +96,7 @@ import { Responder } from "./coordination/responder.js";
 import * as groups from "./coordination/groups.js";
 import { cycleDue, canWakeOnMessage, pruneHour } from "./coordination/autonomy-gate.js";
 import { autoReplyKind, shouldCcLead } from "./coordination/group-protocol.js";
-import { recordGroupSpend, groupSpendLastHour } from "./coordination/group-budget.js";
+import { recordGroupSpend, groupSpendLastHour, compactGroupLedger } from "./coordination/group-budget.js";
 import { askKey, shouldSuppressAsk } from "./coordination/ask-dedupe.js";
 import { withConcurrency } from "./util/concurrency.js";
 
@@ -2932,6 +2932,8 @@ export async function bootstrap(): Promise<EngineHandle> {
   setInterval(() => { try { memoryStorage.consolidate(); } catch {} }, 600_000);
   // Inbox retention: read messages older than 7 days are pruned hourly; unread stay.
   setInterval(() => { try { inbox?.pruneRead(); } catch {} }, 60 * 60 * 1000).unref?.();
+  // Group budget ledger: drop records older than the rolling hour.
+  setInterval(() => { try { if (myGroupContext) compactGroupLedger(myGroupContext.groupId); } catch {} }, 60 * 60 * 1000).unref?.();
   // Heartbeat: keep the blackboard record fresh so other instances see us alive
   setInterval(() => blackboard?.touch(), 30_000);
   projectIndexer=new ProjectIndexer(process.cwd());projectIndex=projectIndexer.scan();
