@@ -95,3 +95,16 @@ test("reloadIfChanged reloads caches only when a tier file changed on disk", () 
   assert.equal(a.recent(10)[0].fact, "changed on disk");
   rmSync(home, { recursive: true, force: true });
 });
+
+test("query: unrelated text returns nothing instead of top-K filler", () => {
+  const home = tempHome();
+  process.env.OUROBOROS_DATA_HOME = home;
+  const a = makeStorage(home);
+  a.write({ fact: "alpha fact", category: "general", scope: "project:proj", source: src, confidence: "user_confirmed" });
+  a.write({ fact: "beta fact", category: "general", scope: "project:proj", source: src, confidence: "user_confirmed" });
+  a.flushToDisk();
+
+  assert.equal(a.query("zzz-no-match", 10).length, 0, "no keyword hit means no result");
+  assert.deepEqual(a.query("alpha", 10).map((m) => m.fact), ["alpha fact"]);
+  rmSync(home, { recursive: true, force: true });
+});

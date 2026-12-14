@@ -1860,6 +1860,20 @@ async function slash(input:string):Promise<boolean>{
       ln(`  ${A.g}✓ Opened ${tier}.jsonl in editor${A.R}`);
       return true;
     }
+    if(sub==="migrate"){
+      const apply = parsed.args.includes("--apply");
+      const r = memoryStorage.migrateLegacy(apply);
+      ln(`  ${A.w}Memory migration${apply ? "" : " (dry-run)"}${A.R}`);
+      ln(`  ${A.D}legacy facts: ${r.legacyFacts} | shared/skipped: ${r.skippedShared} | migrated: ${r.migrated} | already: ${r.alreadyMigrated}${A.R}`);
+      const sessions = Object.entries(r.bySession);
+      if (sessions.length > 0) {
+        ln(`  ${A.D}by session:${A.R}`);
+        for (const [sid, n] of sessions) ln(`  ${A.D}  ${sid}: ${n}${A.R}`);
+      }
+      if (r.backupPath) ln(`  ${A.D}backup: ${r.backupPath}${A.R}`);
+      if (!apply) ln(`  ${A.y}dry-run only — add --apply to write per-session files${A.R}`);
+      return true;
+    }
     if(sub==="list"||sub==="recent"){
       const memories = memoryStorage.query((parsed.args[1]||""), 10);
       if(memories.length===0){ln(`  ${A.D}No memories${A.R}`);return true;}
@@ -1875,7 +1889,7 @@ async function slash(input:string):Promise<boolean>{
       const c=memoryStorage.counts();
       const memPath = dataPath("memory");
       ln(`  ${A.D}Working: ${c.working} | Long-term: ${c.longterm} | Path: ${memPath}${A.R}`);
-      ln(`  ${A.D}Usage: /memory open [working|longterm]   /memory list [keyword]   /memory count${A.R}`);
+      ln(`  ${A.D}Usage: /memory open [working|longterm]   /memory list [keyword]   /memory count   /memory migrate [--apply]${A.R}`);
       return true;
     }
     // Default: show counts + hint
@@ -1883,6 +1897,7 @@ async function slash(input:string):Promise<boolean>{
     ln(`  ${A.D}Working: ${c.working} | Long-term: ${c.longterm}${A.R}`);
     ln(`  ${A.D}/memory open [working|longterm] — edit in text editor${A.R}`);
     ln(`  ${A.D}/memory list [keyword] — show recent memories${A.R}`);
+    ln(`  ${A.D}/memory migrate [--apply] — split legacy shared facts into per-session files${A.R}`);
     return true;
   }
   if(parsed.command==="/checkpoint"){const c=checkpointManager.create({messages:conversationHistory.slice(),sharedState:{},budgets:{},label:`REPL-${Date.now()}`});ln(`  ${A.g}✓ Checkpoint: ${c.checkpointId}${A.R} ${A.D}(${conversationHistory.length} messages)${A.R}`);return true;}

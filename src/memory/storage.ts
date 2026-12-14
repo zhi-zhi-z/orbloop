@@ -5,17 +5,31 @@
 // =============================================================================
 
 import { randomUUID } from "node:crypto";
-import { appendFileSync, readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, statSync, copyFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { dataPath } from "../data-home.js";
 import { createHash } from "node:crypto";
 import { withFileLock } from "../coordination/file-lock.js";
 import type { MemoryEntity, MemoryCategory, MemoryScope, ConfidenceLevel, MemoryQueryResult } from "../types/memory.js";
 
+export interface MigrationReport {
+  applied: boolean;
+  legacyFacts: number;
+  bySession: Record<string, number>;
+  skippedShared: number;
+  alreadyMigrated: number;
+  migrated: number;
+  backupPath?: string;
+}
+
 export class MemoryStorage {
   /** Retention caps for session digests (archive lines / memory entities). */
   static readonly DIGEST_ARCHIVE_MAX = 200;
   static readonly DIGEST_ENTITY_MAX = 50;
+
+  private static safeSessionId(sessionId: string): string {
+    return sessionId.replace(/[^A-Za-z0-9_-]/g, "_");
+  }
 
   /** The raw project directory this instance was created for (digests archive lives here). */
   readonly projectDir: string;
@@ -51,7 +65,7 @@ export class MemoryStorage {
     // New writes go to a per-session file: two agents in the same cwd must not
     // share a working file. The old shared file stays as a read-only fallback
     // (filtered by owner) so pre-migration facts are not lost.
-    const safeSession = sessionId.replace(/[^A-Za-z0-9_-]/g, "_");
+    const safeSession = MemoryStorage.safeSessionId(sessionId);
     const workingDir = sessionId ? join(projectMemDir, "sessions", safeSession) : projectMemDir;
     mkdirSync(workingDir, { recursive: true });
     mkdirSync(this.globalMemDir, { recursive: true });
@@ -273,6 +287,94 @@ export class MemoryStorage {
     this.flushToDisk();
   }
 
+  /** Which session owns this fact? Empty = shared (global / bare project). */
+  private ownerSession(m: MemoryEntity): string {
+    const scope = String(m.scope ?? "");
+    // Scope is the ownership declaration; source.sessionId only identifies who
+    // wrote it (a global fact can be written by s1 and still belong to all).
+    if (scope === "global" || scope === "project") return "";
+    if (scope.startsWith("session:")) return scope.slice("session:".length);
+    if (scope.startsWith("project:")) return scope.slice("project:".length);
+    return String(m.source?.sessionId ?? "");
+  }
+
+  /**
+   * Split the pre-migration shared `working.jsonl` by owner into per-session
+   * files. Dry-run by default; `apply` backs up the legacy file, writes the
+   * per-session files, and tombstones migrated ids (idempotent). Global/bare
+   * project facts are shared by design and stay in the legacy file.
+   */
+  migrateLegacy(apply: boolean = false): MigrationReport {
+    const report: MigrationReport = {
+      applied: apply,
+      legacyFacts: 0,
+      bySession: {},
+      skippedShared: 0,
+      alreadyMigrated: 0,
+      migrated: 0,
+    };
+    if (!this.legacyWorkingPath || !existsSync(this.legacyWorkingPath)) return report;
+
+    const legacy = this.loadFile(this.legacyWorkingPath);
+    report.legacyFacts = legacy.length;
+    const tombstones = this.loadIds(this.legacyTombstonesPath);
+    const groups = new Map<string, MemoryEntity[]>();
+
+    for (const m of legacy) {
+      if (tombstones.has(m.id)) {
+        report.alreadyMigrated++;
+        continue;
+      }
+      const owner = this.ownerSession(m);
+      if (!owner) {
+        report.skippedShared++;
+        continue;
+      }
+      const list = groups.get(owner) ?? [];
+      list.push(m);
+      groups.set(owner, list);
+    }
+    for (const [sid, list] of groups) report.bySession[sid] = list.length;
+
+    if (!apply || groups.size === 0) return report;
+
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const backup = `${this.legacyWorkingPath}.bak-${stamp}`;
+    try {
+      copyFileSync(this.legacyWorkingPath, backup);
+      report.backupPath = backup;
+    } catch { /* migration can proceed without a backup; report omits the path */ }
+
+    const projectMemDir = dirname(this.legacyWorkingPath);
+    withFileLock(this.legacyWorkingPath, () => {
+      for (const [sid, list] of groups) {
+        const dir = join(projectMemDir, "sessions", MemoryStorage.safeSessionId(sid));
+        mkdirSync(dir, { recursive: true });
+        const target = join(dir, "working.jsonl");
+        const existing = this.loadFile(target);
+        const byId = new Map(existing.map((m) => [m.id, m]));
+        for (const m of list) {
+          if (byId.has(m.id)) {
+            report.alreadyMigrated++;
+            continue;
+          }
+          byId.set(m.id, m);
+          report.migrated++;
+          this.markLegacyTombstone(m.id);
+        }
+        const body = [...byId.values()].map((m) => JSON.stringify(m)).join("\n") + (byId.size ? "\n" : "");
+        const tmp = `${target}.tmp`;
+        writeFileSync(tmp, body, "utf-8");
+        renameSync(tmp, target);
+      }
+      this.writeIds(this.legacyTombstonesPath, this.legacyTombstoned);
+    });
+
+    this.loadAll();
+    this.diskMtimes = this.snapshotMtimes();
+    return report;
+  }
+
   /** Extract keywords: Chinese bigrams + English words */
   private tokenize(text: string): string[] {
     const tokens: string[] = [];
@@ -305,13 +407,16 @@ export class MemoryStorage {
         return true;
       });
 
-    // Score: keyword match + category boost + confidence + recency
+    // Score: keyword match + category boost + confidence + recency.
+    // `matched` counts only real fact hits: recency/confidence must not turn an
+    // unrelated memory into a top-K filler for every query.
     const now = Date.now();
     const scored = allMemories.map((m) => {
       let score = 0;
+      let matched = 0;
       const factLower = m.fact.toLowerCase();
       for (const kw of keywords) {
-        if (factLower.includes(kw)) score += 10;
+        if (factLower.includes(kw)) { score += 10; matched++; }
         if (m.category.includes(kw)) score += 8; // category match boosted
         if (m.scope.includes(kw)) score += 3;
       }
@@ -323,8 +428,8 @@ export class MemoryStorage {
       if (m.confidence === "auto_high") score += 10;
       // Access count boost
       score += Math.min(m.accessCount, 5);
-      return { entity: m, score };
-    });
+      return { entity: m, score, matched };
+    }).filter((s) => s.matched > 0);
 
     scored.sort((a, b) => b.score - a.score);
 
