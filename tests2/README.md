@@ -1,93 +1,203 @@
-# tests2 —— 老 CLI 模块测试归档 + 缺口补齐
+# tests2 — 运行时不变量的回归层
 
-这个目录只在当前仓库内收集。例外说明：原先的 `ctx-gauge.test.ts` / `group-cloud.test.ts`
-测的是 `desktop/` 渲染端的纯函数，而 `desktop/` 已确认属于**另一个仓库**，两个文件已从本仓库删除
-（如曾提交过可从 git 历史找回）；桌面端请在 desktop 仓库补对应测试。
+> 2026-12-14 状态：`tests2` **284 条：272 通过 / 12 跳过 / 0 失败**；
+> `tests/` **18/18 通过**；`tsc --noEmit` 通过。
 
-老 CLI 的测试并没有随重写被删掉：它们就是今天 `tests/` 里的那些文件，一直跟着模块演进。
-`backup-pre-rewrite` 分支里的同名文件是它们的早期版本（`blackboard/inbox/file-lock/responder/loop/p1/smoke-multi`）。
+## 为什么这样组织
 
-> 12 条 `test.skip` 是其余快照特性（subtask-notice / scout / workflow.pitfalls）的参考规格；
-> 本仓库没有这些特性，所以是显式的 N/A 跳过，不是被掩盖的失败。详见下方「已知情况」。
+这个目录不再按“源码模块”平铺归档，而是按**接缝与不变量**组织。
 
-## 目录与模块对照
+原因是这个仓库真实踩过的坑：模块写好了，不代表它在运行时路径上生效。
+比如 `ContextAssembler`、`prompt-budget`、`KeywordRetriever` 都有完整实现和测试，
+但主循环并没有调用它们；`history-budget` 写好了，40 条 FIFO 却还在主循环里。
+所以 tests2 的判断标准是：
 
-| 老 CLI 模块 | 测试文件 | 说明 |
+1. **能证明接线**：优先走真实 `queryLoop` / engine seam，而不是只测模块函数。
+2. **旧代码必须红**：每个修过的 bug 都要有一条在旧实现上失败的回归。
+3. **断言负空间**：不只断言“有”，还要断言“没有”——没有重复、没有串台、没有静默停止、没有假 stub。
+4. **确定性**：脚本化 provider、临时 `OUROBOROS_DATA_HOME`、不联网、不碰真实用户数据。
+5. **分层诚实**：模块契约、运行时接缝、基准、真机冒烟分开标注，不把 spec 当成 live 覆盖。
+
+## 四个测试层（T1–T4）
+
+| 层 | 标记 | 跑什么 | 是否进 `npm run test:tests2` |
+|---|---|---|---|
+| T1 模块契约 | 🔵 | 单个类/函数的输入输出，mock 外部依赖 | 是 |
+| T2 运行时接缝 | 🟢 | 真实 `queryLoop`、真实 tool executor、真 engine 子进程 | 是 |
+| T3 基准 | 🧪 | 固定语料/固定任务的框架级指标（脚本化 provider） | 是 |
+| T4 真机冒烟 | 🚨 | 真 CLI + 真模型 + 真 git/组 | 否，必须 `OUROBOROS_ALLOW_REAL=1` |
+| N/A 规格 | ⏭ | 本仓库没有实现的快照特性，`test.skip` 显式标记 | 是（skipped） |
+
+> ⚪ 标记表示“模块有测试，但不在 live path 上”。这类测试保的是模块行为，
+> **不**能当成该能力已经接线的证据；接线由 🟢 用例负责。
+
+## 套件地图（按不变量）
+
+### 1. 上下文、目标与缓存
+
+| 文件 | 层 | 钉住什么 |
 |---|---|---|
-| `context/compressor`（五级压缩） | `context-summarize.test.ts` | L1 截断/卸载、L5 摘要、digest |
-| | `compression-trigger.test.ts` | 何时触发（75% 真实窗口） |
-| | `compaction-summary.test.ts` | 摘要三道闸：封顶/硬截断/只留一条 |
-| | `context-summary-replay.test.ts` | 摘要落盘回放、`SUMMARY_TAG` |
-| | `history-budget.test.ts` | 历史裁剪预算 |
-| | `loop.test.ts` | 真 ReAct 循环里的压缩 |
-| `context/assembler` | `assembler.test.ts` | ⚠️ 原本**没有测试**，本次补写 |
-| `memory/storage`（JSONL 三档） | `memory-storage.test.ts` | 更新/删除/重载合并 |
-| | `context-summarize.test.ts` | 间接覆盖 working/longterm 落盘 |
-| `memory/extractor` | `memory-extractor.test.ts` | ⚠️ 原本**没有测试**，本次补写 |
-| `memory/retriever` | `memory-retriever.test.ts` | ⚠️ 原本**没有测试**，本次补写 |
-| `orchestration/workflow-engine` | `workflow-engine.test.ts` | 顺序/并行 DAG/取消/钩子 |
-| `orchestration/task-tree` | `task-tree.test.ts` | 转录重建任务树 + 实时覆盖 |
-| `orchestration/subtasks`（DAG/任务树） | `subtasks.test.ts` | 子任务工具授权 |
-| | `subtask-cancel.test.ts` | 取消后台子任务 |
-| | `subtask-notice.test.ts` | 后台任务通知段 |
-| | `p1.test.ts` | 子任务/注入守卫/工作区 |
-| | `concurrency-sandbox.test.ts` | `withConcurrency` + bash 危险命令分级 |
-| `coordination/groups` | `groups.test.ts` | 组注册表 |
-| | `group-workspace.test.ts` | 组统一工作区（真引擎） |
-| `coordination/blackboard` | `blackboard.test.ts` | 跨实例状态 |
-| `coordination/inbox` | `inbox.test.ts` | 跨实例消息 |
-| `coordination/file-lock` | `file-lock.test.ts` | 跨进程互斥 |
-| `coordination/responder`（多实例） | `responder.test.ts` | 后台自动回复 |
-| 多实例启动 | `port-fallback.test.ts` | EADDRINUSE 端口回退 |
-| | `smoke-multi.ts` | ⚠️ 真机 3 实例冒烟（手工，需真实 key） |
-| | `smoke-groups.ts` | ⚠️ 真机群组冒烟（手工，需真实 key） |
+| `history.test.ts` | 🟢 | 每轮只追加本轮消息；两轮后 history 恰好 `u1,a1,u2,a2`，没有整段复制 |
+| `goal.test.ts` | 🟢 | 目标首轮注入、新任务替换、`继续` 保留；目标在 token 裁剪后仍被 pin 住 |
+| `prefix-stability.test.ts` | 🟢 | 同任务 system prompt 字节稳定；动态块在历史之后、当前输入之前；`thinking` 模式透传 |
+| `history-budget.test.ts` | 🟢/🔵 | pinned 摘要/尾部地板；按 token 预算裁剪；0 预算也不掐断当前回合 |
+| `compression-pipeline.test.ts` | 🟢 | L1→L3→L4→L5→L2；L2 最后；L3 先于破坏性裁剪；当前用户回合保留 |
+| `compression-trigger.test.ts` | 🔵 | 触发线是窗口的 85%，不是固定 80k；环境变量只能压到 95% 以下 |
+| `context-summarize.test.ts` | 🔵/⚪ | `summarizeHistory`、digest、压缩 L1 offload；部分函数尚未接 live 管线 |
+| `compaction-summary.test.ts` | ⚪/🔵 | 摘要封顶、硬截断、只留最新一条、summarizer 失败回退 snip |
+| `context-summary-replay.test.ts` | ⚪/🔵 | 摘要行落盘/回放；恢复时只留最新一条 `SUMMARY_TAG` 行 |
+| `prompt-budget.test.ts` | ⚪ | `packSections` 的硬预算/截断标记；**尚未接主循环**，是规格测试 |
+| `assembler.test.ts` | ⚪ | `ContextAssembler` 四段式顺序/策略/缓存；**尚未接主循环**，是规格测试 |
+| `loop.test.ts` | 🟢 | 真 ReAct 循环：工具执行、压缩在线、重复工具硬停、400 回滚、图片历史 |
+| `bench-compression-token-ratio.test.ts` | 🧪 | 固定语料下 L1–L5 的压缩比，验证“压得下去且没有越滚越长” |
 
-## 本次补写的两个基准
+### 2. 完成、任务与编排
 
-| 基准 | 文件 | 说明 |
+| 文件 | 层 | 钉住什么 |
 |---|---|---|
-| 压缩前后 token 比 | `bench-compression-token-ratio.test.ts` | 固定语料 18 轮 × 6000 字符工具输出，逐层测 L1–L5 |
-| 固定任务集完成率 | `bench-fixed-task-completion.test.ts` | 6 个固定任务，走真 `queryLoop`（脚本化 provider） |
+| `completion.test.ts` | 🟢 | 计划未完成时触发有限次 `[CONTINUE]`；`finish_task` 显式收尾且不再多调一次模型 |
+| `task-tree.test.ts` | 🔵 | 从 transcript 重建任务树、实时 overlay、plan id 不冲突 |
+| `subtasks.test.ts` | 🔵 | worker 工具授权、persona 边界、并发上限、结果只交付一次 |
+| `subtask-cancel.test.ts` | 🔵 | 取消/超时/杀工具进程；取消后新任务仍可跑 |
+| `subtask-notice.test.ts` | ⏭ | 快照特性（subtask-notice 模块）在本仓库不存在，7 条显式 N/A |
+| `workflow-engine.test.ts` | 🔵 | 顺序/并行 DAG、交互暂停/恢复、重试、取消、死锁、终态只触发一次 |
+| `p1.test.ts` | 🔵 | SubtaskRegistry 真循环、注入守卫、工作区写/读门禁；名字里的“P1”是历史阶段，不是现在的 P1 前缀工作 |
+| `concurrency-sandbox.test.ts` | 🔵 | `withConcurrency` 不重复领取/不拒绝；bash 危险命令分级 |
+| `auto-verify.test.ts` | 🔵 | tsc/lint 探测、失败输出截断、防抖、超时按失败处理 |
+| `bench-fixed-task-completion.test.ts` | 🧪 | 6 个固定任务的框架完成率（脚本化 provider；测框架，不测模型） |
 
-> 重要口径：完成率基准测的是**框架**能否把 6 类任务走完（工具数、收尾标记），
-> 不是模型能力。模型质量需要接真实 provider 单独跑，这里不做，避免测试花钱/漂移。
+### 3. 记忆归属与质量
 
-基准的数字会打印在 `test:tests2` 的输出里，以当次运行结果为准（此前 README 里的固定百分比
-来自另一份代码快照，不再作为口径）。
+| 文件 | 层 | 钉住什么 |
+|---|---|---|
+| `memory-scope.test.ts` | 🟢 | 跨 session 读/删/forget 全部拒绝；新事实写 per-session 文件；旧共享文件回退与编辑收养 |
+| `memory-storage.test.ts` | 🔵 | update/remove/reload 合并；删除是终态，peer 写入不能复活 |
+| `memory-extractor.test.ts` | 🔵 | 纠正/项目事实/偏好/代码风格提取时的 scope 与 confidence |
+| `memory-retriever.test.ts` | ⚪ | `KeywordRetriever` 的衰减/置信度/访问加权；**尚未接主循环**，是规格测试 |
+
+### 4. 多实例协同
+
+| 文件 | 层 | 钉住什么 |
+|---|---|---|
+| `groups.test.ts` | 🔵 | 组是 roster 不是频道；单 lead、一实例一组、会话轮换、策略门禁 |
+| `group-workspace.test.ts` | 🟢 | 真 engine 子进程：组工作区写进 group.yaml 和每个成员的 meta |
+| `inbox.test.ts` | 🔵 | note/ask/reply、thread 配对、read-once、路径穿越拒绝 |
+| `responder.test.ts` | 🔵 | 后台应答器：只读工具、busy 跳过、at-most-once、不自动回 note |
+| `blackboard.test.ts` | 🔵 | 跨实例状态持久化、过期清理、原子写 |
+| `file-lock.test.ts` | 🔵 | 跨进程互斥、stale lock 回收、读-合并-写不丢更新 |
+| `port-fallback.test.ts` | 🔵 | EADDRINUSE 端口回退、真实端口上报 |
+| `smoke-multi.ts` / `smoke-groups.ts` | 🚨 | 真机 3 实例/群组冒烟；默认拒绝运行，需显式允许 |
+
+### 5. 技能
+
+| 文件 | 层 | 钉住什么 |
+|---|---|---|
+| `skill-discovery.test.ts` | 🔵 | `skills/claude-code/<name>/SKILL.md` 两层布局可被发现；根目录 `canHandle` 正确 |
+
+> 缺口：`SkillInstaller` 的 Windows `curl`/失败不写 stub、`SkillRegistry` 的版本冲突/别名、
+> 以及 `load_skill` 的完整内容加载，目前没有专门测试。见「已知缺口」。
+
+### 6. 会话与持久化
+
+| 文件 | 层 | 钉住什么 |
+|---|---|---|
+| `session-persistence.test.ts` | 🔵 | transcript 回放、resume、checkpoint、rewind、fork、pinned 重入、usage 持久化 |
+
+### 7. LLM 与配置
+
+| 文件 | 层 | 钉住什么 |
+|---|---|---|
+| `openai-provider.test.ts` | 🔵 | SSE 分片重组、并行 tool call 累积、usage/cache 字段归一化、`thinking` 四态、401 分类 |
+| `retry.test.ts` | 🔵 | 错误分类、1s/2s/4s 退避、不可重试短路、用户 abort |
+| `config-loader.test.ts` | 🔵 | 四层配置合并、环境变量别名、坏 YAML 跳过、路径一致 |
+
+### 8. 工具、安全与执行
+
+| 文件 | 层 | 钉住什么 |
+|---|---|---|
+| `tool-execution.test.ts` | 🔵 | executor 的 schema/预算/可见性门禁、输出截断、bash 接线、shell 环境构造 |
+
+> 安全相关的跨文件断言还在：`p1.test.ts`（注入守卫、工作区写/读门禁）、
+> `concurrency-sandbox.test.ts`（危险命令）、`auto-verify.test.ts`（失败输出不污染上下文）。
+
+## P0 / P1 / P1.5 回归对照
+
+| 改动 | 回归测试 |
+|---|---|
+| 历史只追加本轮，去掉 CLI 预写入 | `history.test.ts` |
+| 目标锚 + 替换 40 条 FIFO | `goal.test.ts`、`history-budget.test.ts` |
+| 计划未完成时继续，`finish_task` 显式收尾 | `completion.test.ts` |
+| 记忆按 session 读/改/删 | `memory-scope.test.ts` |
+| 技能安装不写 stub、两层布局可发现 | `skill-discovery.test.ts`（安装侧仍缺测试） |
+| 按 token 裁剪历史 | `history-budget.test.ts` |
+| 按 session 分文件 + 旧文件回退 | `memory-scope.test.ts` |
+| provider 前缀缓存字段 | `openai-provider.test.ts` |
+| 稳定前缀 + 动态块后置 | `prefix-stability.test.ts` |
+| 压缩层顺序 L1→L3→L4→L5→L2 | `compression-pipeline.test.ts` |
+| 显式 `thinking: auto/disabled/enabled` | `openai-provider.test.ts`、`prefix-stability.test.ts` |
+
+## 测试设计约定
+
+1. **优先测接缝**：能用 `OUROBOROS_TEST=1` 的 seam 驱动真 `queryLoop`，就不要只测 helper。
+2. **每个修复必须能指回旧 bug**：测试注释写清楚“旧代码为什么红”，否则删掉也不可惜。
+3. **一条不变量一个文件**：文件名用 `<area>-<invariant>.test.ts`；避免一个文件里混三个主题。
+4. **mock 边界，不 mock 被测对象**：provider 可以脚本化；`MemoryStorage`/`SkillRegistry` 本身不要 mock。
+5. **负空间断言**：`!includes`、`length === 0`、`notEqual` 与正向断言同样重要。
+6. **确定性**：临时 `OUROBOROS_DATA_HOME`、临时 cwd、脚本化 provider；默认不联网。
+7. **skip 只用于 N/A**：本仓库没实现的特性用 `test.skip` 并在 README 说明；不要用它掩盖失败。
+8. **bench 只测框架**：完成率/压缩比不解释为模型质量；模型质量用受控真机探针单独跑。
 
 ## 怎么跑
 
 ```bash
-npm run test:tests2          # 全部自动用例（smoke-*.ts 不带 .test，不会被匹配）
+npm run test:tests2          # 全部自动用例（smoke-* 不带 .test，不会被匹配）
 npm test                     # tests/ + tests2/
-npx tsx --test tests2/bench-compression-token-ratio.test.ts   # 单独跑某文件
+npm run typecheck            # tsc --noEmit
+
+npx tsx --test tests2/loop.test.ts
+npx tsx --test tests2/completion.test.ts
+npx tsx --test tests2/prefix-stability.test.ts
+
+# 基准
+npx tsx --test tests2/bench-compression-token-ratio.test.ts
 npx tsx --test tests2/bench-fixed-task-completion.test.ts
+
+# 真机（会启动真实 CLI/模型）
+$env:OUROBOROS_ALLOW_REAL=1
+npx tsx tests2/smoke-multi.ts
 ```
 
-`tests2/run-all.ts` 用绝对路径发现用例，不依赖 shell 的通配符展开（Windows 的 cmd/PowerShell
-不会展开 `tests2/*.test.ts`）；每个文件仍由 Node 测试运行器放进独立子进程。
+`run-all.ts` 用绝对路径发现一层 `tests2/*.test.ts`，不依赖 shell 通配符（Windows cmd/PowerShell 不展开），每个文件由 Node test runner 独立子进程运行。
 
-## 已知情况（2026-12-06 实测）
+## 当前状态与已知跳过
 
-`npm run typecheck` 通过。`npm test` 连续 3 次结果一致：`tests/` **18/18 通过**；
-`tests2` **265 条中 253 通过、12 跳过、0 失败**。
+- `tests2`：**284 / 272 pass / 12 skip / 0 fail**（2026-12-14）。
+- `tests`：**18 / 18 pass**。
+- 12 条 skip 全部是 N/A 规格，不是隐藏失败：
+  - `subtask-notice.test.ts`（7）：本仓库没有 `src/orchestration/subtask-notice.ts`，通知段在 `repl.ts` 内联
+  - `subtasks.test.ts`（3）、`task-tree.test.ts`（1）：没有 scout 人格 / `ouroboros:scout`
+  - `workflow-engine.test.ts`（1）：`WorkflowDefinition.pitfalls` 未实现
 
-12 条跳过全部是 `test.skip` 的参考规格，对应本仓库**没有实现**的快照特性（N/A，不是隐藏失败）：
+## 已知缺口（下一批要补）
 
-- `subtask-notice.test.ts`（7）：无 `src/orchestration/subtask-notice.ts`，本仓库在 `repl.ts` 内联拼装
-- `subtasks.test.ts`（3）、`task-tree.test.ts`（1）：无 scout 人格 / `ouroboros:scout` 工具
-- `workflow-engine.test.ts`（1）：`WorkflowDefinition.pitfalls` 未实现
-
-已没有「已知未修」的失败项。跑基准/实测前若发现新的红，按真实失败处理，不要用 `test.skip` 掩盖。
+1. **SkillInstaller 回归**：Windows 无 `2>/dev/null`、下载失败不写 stub、空目录重试；需要可注入的下载函数，不能真联网。
+2. **SkillRegistry 冲突**：同 id 同 source 去重、project > user > import > builtin 优先级、别名 `name-2` 的边界。
+3. **多实例配额（P2）**：`on-message` 冷却、per-group token/round 预算、`fyi/request/response`、ask 去重。
+4. **记忆迁移**：`memory migrate --dry-run/--apply` 的幂等、备份、回滚；目前只测了“新写 per-session + 旧文件回退”。
+5. **finish_task 边界**：worker/autonomous 不可见、pending 计划被清空、blocked 状态回传。
+6. **真机缓存 A/B**：前缀缓存命中率是手工探针，不在 CI；用固定任务集 + 显式 `thinking` 单独跑。
+7. **未接线模块**：`assembler` / `prompt-budget` / `memory-retriever` 的测试是规格，不是 live 覆盖；接主循环后要把对应用例升级成 🟢。
 
 ## 隔离与安全
 
-- 所有会 spawn 子进程的用例都走 `helpers/isolated-env.ts`：剥掉宿主的 `OUROBOROS_*`、`WECHAT_*`
-  以及 `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`，数据目录钉到临时目录。
-- 起引擎时该 helper 会注入一个**无效哨兵** `DEEPSEEK_API_KEY`（`bootstrap()` 硬性要求它存在）：
-  启动能过，真实调用会失败，不会消耗额度。需要真实模型的脚本必须显式把 key 传回去。
-- 子进程的 cwd 必须是临时目录：`repl.ts` 启动时会从 cwd 的 `.env` 补变量，cwd 在仓库根会把
-  开发者本机的配置（含真实 key）重新带进来。
-- 两个 `smoke-*` 是手工脚本，会启动真 CLI 并调用真实模型；必须显式
-  `OUROBOROS_ALLOW_REAL=1` 才运行。`smoke-multi` 还会操作真实仓库 git，非必要不要跑。
-- `helpers/` 由 tests2 自带（不是从 `tests/helpers/` 复制；后者不存在）。
+- 会 spawn 子进程的用例统一走 `helpers/isolated-env.ts`：剥掉宿主 `OUROBOROS_*`、`WECHAT_*` 和真实 API key，数据目录钉到临时目录。
+- 起 engine 时注入无效哨兵 `DEEPSEEK_API_KEY`：`bootstrap()` 能过，真实调用会失败，不消耗额度；需要真实模型的脚本必须显式把 key 传回去。
+- 子进程 cwd 必须是临时目录：`repl.ts` 会从 cwd 的 `.env` 补变量，cwd 在仓库根会把开发者本机配置（含真实 key）带进来。
+- 两个 `smoke-*` 默认拒绝运行；`smoke-multi` 还会操作真实仓库 git，非必要不要跑。
+
+## 目录与命名
+
+- 文件**保持平铺**：`run-all.ts` 只发现一层，平铺让 import 路径和 runner 都简单；分组靠文件名前缀 + 本文表格，不做物理目录拆分。
+- 命名：`<area>-<invariant>.test.ts`；基准 `bench-*`；真机脚本 `smoke-*`（不带 `.test`，不会进自动套件）。
+- `p1.test.ts` 是历史阶段名（子任务/注入/工作区），不是当前 P1 前缀工作；下一批可改名为 `subtasks-security.test.ts`。
+- `helpers/` 由 tests2 自带，不从 `tests/helpers/` 复制。
