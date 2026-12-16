@@ -2128,13 +2128,15 @@ async function handleAskTool(a: any) {
   }
   const blocked = askBudgetBlock(askBudget, target);
   if (blocked) return { success: false, output: "", error: blocked };
+  const askedKind: InboxKind = a.kind ? noteKind({ kind: a.kind }) : "question";
+  const r = inbox.sendAsk(target, question, askedKind);
+  if (!r.ok || !r.thread) return { success: false, output: "", error: r.error || "ask failed" };
+  // Only a successfully sent ask starts the 2-minute dedupe window; a transient
+  // write failure must remain immediately retryable (and must not spend budget).
   recentAsks.set(key, askNow);
   if (recentAsks.size > 200) {
     for (const [k, at] of recentAsks) if (askNow - at > 120_000) recentAsks.delete(k);
   }
-  const askedKind: InboxKind = a.kind ? noteKind({ kind: a.kind }) : "question";
-  const r = inbox.sendAsk(target, question, askedKind);
-  if (!r.ok || !r.thread) return { success: false, output: "", error: r.error || "ask failed" };
   recordAskSent(askBudget, target);
   try { emitEngine({ type: "peer_message", direction: "out", peerName: target, peerSessionId: target, text: question, kind: askedKind, isReply: false }); } catch { /* best-effort */ }
   // Block up to 120s for the target's background responder to reply. Aborts with the loop.
@@ -3791,6 +3793,17 @@ if (process.env.OUROBOROS_TEST === "1") {
       if (target) askBudget.byTarget.set(target, 1);
     },
     resetAskBudget() { resetAskTurnBudget(askBudget); },
+    resetAskState() { recentAsks.clear(); resetAskTurnBudget(askBudget); },
+    resetAutonomyState() {
+      lastMessageWakeAt = 0;
+      lastPatrolAt = 0;
+      lastAutoAt = 0;
+      autonomyTurnTimes = [];
+      lastChangeFp = "";
+      pendingWakePeers = [];
+      pendingGroupFinalize = false;
+      groupReportCalledThisTurn = false;
+    },
     groupReport(a: any) { return handleGroupReport(a); },
     loadSkill(a: any, installer?: any) { return handleLoadSkill(a, installer); },
     sanitizeToolOutput(output: string, fqn?: string) { return sanitizeToolOutput(output, fqn); },

@@ -1,6 +1,6 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-15 状态：`tests2` **353 条：341 通过 / 12 跳过 / 0 失败**；
+> 2026-12-16 状态：`tests2` **365 条：353 通过 / 12 跳过 / 0 失败**；
 > `tests/` **15/15 通过**；`tsc --noEmit` 通过；`test:soak` 通过。
 
 ## 为什么这样组织
@@ -88,13 +88,16 @@
 | `group-budget.test.ts` | 🔵 | groups/<id>/autonomy-spend.jsonl 的跨实例滚动小时 turn/token 账本；坏行/过期记录忽略；超过一小时/32KB 自动 compact |
 | `ask-dedupe.test.ts` | 🔵 | 同一 target+question 2 分钟内不重复发送；per-turn 4 次 / per-target 2 次预算与重置 |
 | `p2-group-integration.test.ts` | 🟢 | 真 `queryLoop`：lead 自动回 status、member 自动回 result + CC lead、chat 标记已读但不进 prompt |
-| `group-loop-guards.test.ts` | 🟢 | 真 `queryLoop`：member 被 result 叫醒不 ACK、混合 task+result 只回 task、lead 仍 status；ask 超限拒绝 + queryLoop 每轮重置 |
+| `group-loop-guards.test.ts` | 🟢 | 真实 group 矩阵（result-only 不 ACK/不 CC、混合 result+task 只回 task、lead task 不重复、question、无 group、lead status）；ask 4/2 预算、去重不计数、每轮重置、发送失败可立即重试 |
+| `group-autonomy-wake.test.ts` | 🟢 | 真 inbox → `autonomyTick` → runner → `queryLoop`：result-only 唤醒/无 ACK/无 CC、peer task 回 result+CC、lead task、legacy 无 kind、question、ask/reply 不唤醒、lead status |
 | `p2-finalize.test.ts` | 🟢 | `[FINALIZE]` 只催一次；reasoning 成员抑制；`group_report` 仅 lead、发事件、清 pending |
 | `responder.test.ts` | 🔵 | 后台应答器：只读工具、busy 跳过、at-most-once、不自动回 note |
 | `blackboard.test.ts` | 🔵 | 跨实例状态持久化、过期清理、原子写 |
 | `file-lock.test.ts` | 🔵 | 跨进程互斥、stale lock 回收、读-合并-写不丢更新 |
 | `port-fallback.test.ts` | 🔵 | EADDRINUSE 端口回退、真实端口上报 |
 | `smoke-multi.ts` / `smoke-groups.ts` | 🚨 | 真机 3 实例/群组冒烟；默认拒绝运行，需显式允许 |
+
+> P0 协议契约与残余风险见 [docs/group-protocol-contract.md](../docs/group-protocol-contract.md)；真实 group/inbox 夹具在 `helpers/group-harness.ts`（每个用例独立 group + 临时 dataHome + seam 状态重置）。
 
 ### 5. 技能
 
@@ -178,8 +181,9 @@
 | auto-verify 失败限定当前 step；两次失败取消 | `auto-verify.test.ts`（探测侧）、`p4-finish-edges.test.ts`（循环侧） |
 | 组消息 kind：status/chat 不唤醒 | `inbox.test.ts`、`autonomy-gate.test.ts` |
 | 组消息自动回执 + CC 主管 | `group-protocol.test.ts`、`p2-group-integration.test.ts` |
-| member 被 result 叫醒不自动 ACK（断乒乓） | `group-protocol.test.ts`、`group-loop-guards.test.ts`、`soak-groups.ts` |
-| ask 超时重试环 / per-turn 预算 | `ask-dedupe.test.ts`、`group-loop-guards.test.ts` |
+| member 被 result 叫醒不自动 ACK（断乒乓） | `group-protocol.test.ts`、`group-loop-guards.test.ts`、`group-autonomy-wake.test.ts`、`soak-groups.ts` |
+| 真实 inbox → autonomyTick → queryLoop（含 legacy/question/ask-reply） | `group-autonomy-wake.test.ts` |
+| ask 超时重试环 / per-turn 预算 / 发送失败可重试 | `ask-dedupe.test.ts`、`group-loop-guards.test.ts` |
 | 组级滚动小时 turn/token 预算 | `group-budget.test.ts`、`autonomy-gate.test.ts`、`groups.test.ts` |
 | ask 超时重试环 | `ask-dedupe.test.ts` |
 | chat 不唤醒也不进 prompt | `inbox.test.ts`、`p2-group-integration.test.ts` |
@@ -228,7 +232,7 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**353 / 341 pass / 12 skip / 0 fail**（2026-12-15）。
+- `tests2`：**365 / 353 pass / 12 skip / 0 fail**（2026-12-16）。
 - `tests`：**15 / 15 pass**（删除 `tests/assembler.test.ts` 后）。
 - `test:soak`：默认 120 轮 + 20 个 3 成员 group cycles（=60 turns）通过；实测 loop 20/60/120/500 轮、group 5/20 cycles（CI 60+20 cycles、nightly 500+50 cycles）；120 轮含 transcript 822 行/318KB 且 resume 480 msgs；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
 - 12 条 skip 全部是 N/A 规格，不是隐藏失败：
@@ -240,7 +244,7 @@ npx tsx tests2/smoke-multi.ts
 
 1. **完整 SkillCatalog**：installer 与 registry 仍是两套扫描；P5-lite 已修 `load_skill` 分页、失败不写 stub、安装重试、冲突决策与 load report。
 2. **`name-2` 端到端**：冲突决策的 alias 分支有单测，但两个真实 adapter 产出同 source/name/version 触发实际落盘别名的路径尚未端到端覆盖。
-3. **多实例协议（P2）**：kind 分型、status/chat 不唤醒、chat 不进 prompt、on-message 冷却、滚动小时 turn/token 上限（跨实例共享 ledger）、自动回执/CC、group_report、finalize 只催一次、ask 去重均已做并有集成测试。**低成本 loop 闸门已补**：member 被 result 叫醒不自动 ACK（断 member↔member result 乒乓）、ask 每 turn 最多 4 次 / 同 target 2 次、3 成员 soak（A + B + lead）。**完整 thread depth（traceId/parentId/depth + trace 级预算/扇出上限）和桌面端折叠 UI 仍未做**（桌面端按核心-only 不接）；ask 去重仍是 2 分钟精确匹配窗口，不是链深限制。
+3. **多实例协议（P2）**：kind 分型、status/chat 不唤醒、chat 不进 prompt、on-message 冷却、滚动小时 turn/token 上限（跨实例共享 ledger）、自动回执/CC、group_report、finalize 只催一次、ask 去重均已做并有集成测试。**低成本 loop 闸门已补**：member 被 result 叫醒不自动 ACK（断 member↔member result 乒乓）、ask 每 turn 最多 4 次 / 同 target 2 次、3 成员 soak（A + B + lead）。**P0 对抗已完成**（基线 `43fac16`）：契约文档、真实 group 夹具、真实 inbox→autonomyTick→queryLoop 路径、发送失败可重试修复；mutation 验证 guard 改坏会让 6 个测试 + 8 条 soak 失败，ask 预算改坏会让 2 个测试失败。**完整 thread depth（traceId/parentId/depth + trace 级预算/扇出上限）和桌面端折叠 UI 仍未做**（桌面端按核心-only 不接）；ask 去重仍是 2 分钟精确匹配窗口，不是链深限制。
 4. **迁移回滚边界**：并发 apply 和常规 `--rollback` 已测；若迁移前 target 已有同 id、或迁移后又在 session 里编辑过该 id，rollback 仍会按 tombstone 视为迁移产物删除——需要更细的“迁移 manifest”才能区分。
 5. **blocked 状态模型**：`finish_task(blocked)` 写事件/清 plan；auto-verify 两次失败取消 step。目前没有持久的 `blocked` todo/task 状态；state 里仍是 `cancelled`/`failed`，展示依赖事件与摘要。
 6. **真机缓存 A/B**：前缀缓存命中率是手工探针，不在 CI；用固定任务集 + 显式 `thinking` 单独跑。
@@ -263,4 +267,4 @@ npx tsx tests2/smoke-multi.ts
 - 文件**保持平铺**：`run-all.ts` 只发现一层，平铺让 import 路径和 runner 都简单；分组靠文件名前缀 + 本文表格，不做物理目录拆分。
 - 命名：`<area>-<invariant>.test.ts`；基准 `bench-*`；真机脚本 `smoke-*`（不带 `.test`，不会进自动套件）。
 - `subtasks-security.test.ts` 取代了历史名 `p1.test.ts`（P1 是历史阶段，不是当前 P1 前缀工作）。
-- `helpers/` 由 tests2 自带，不从 `tests/helpers/` 复制。
+- `helpers/` 由 tests2 自带，不从 `tests/helpers/` 复制：`isolated-env.ts`/`tsx-spawn.ts` 管子进程隔离，`group-harness.ts` 管真实 group/inbox 夹具与 seam 状态重置。

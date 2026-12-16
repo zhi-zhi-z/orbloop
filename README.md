@@ -167,7 +167,7 @@ ourob send <session-id> <message>
 | `ouroboros:instances` | List other running instances + their state/current task |
 | `ouroboros:group_report` | Lead-only final report for a group round (end marker; emits `group_report`) |
 
-**Group protocol (core-only):**
+**Group protocol (core-only):** expected behaviour matrix and residuals are documented in [docs/group-protocol-contract.md](docs/group-protocol-contract.md).
 
 - `send_message` accepts `kind`: `task` (default), `result`, `question` wake the recipient; `status` and `chat` do not wake. `chat` is marked read and dropped from prompts; `status` stays visible as labeled background.
 - A woken lead auto-replies `status`; a woken member auto-replies `result`; a member woken by another member also CCs the lead (only when it actually auto-replies).
