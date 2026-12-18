@@ -1,6 +1,6 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-16 状态：`tests2` **365 条：353 通过 / 12 跳过 / 0 失败**；
+> 2026-12-19 状态：`tests2` **377 条：365 通过 / 12 跳过 / 0 失败**；
 > `tests/` **15/15 通过**；`tsc --noEmit` 通过；`test:soak` 通过。
 
 ## 为什么这样组织
@@ -121,7 +121,11 @@
 | `session-continue.test.ts` | 🔵 | `ourob continue <id>` 目标解析：全 id/唯一前缀、歧义/缺失拒绝、live 实例占用拒绝、exited/stale 放行 |
 | `session-switch-disabled.test.ts` | 🟢 | `/session <id>` 拒绝切换，当前 history/goal 不被 target 覆盖 |
 | `transcript-bounded.test.ts` | 🟢 | 大 transcript 尾部窗口回放、行边界、resume 截断 warning+系统标记、task-tree 截断标记；summary 阈值常量对齐 |
+| `transcript-boundary-adversarial.test.ts` | 🟢 | P1 边界：窗口恰好落在行首保留首行、行中切+中文 UTF-8+CRLF、阈值相等/追加、resume 在 TOOL_RESULT/TOOL_CALL 边界无 orphan/未决 tool_calls、截断 marker |
 | `session-gc.test.ts` | 🟢 | 年龄/总量 GC、keepRecent/当前/live/recent-exit 保护、checkpoint 保留、oversized 仅告警、trash TTL、dry-run |
+| `session-gc-adversarial.test.ts` | 🟢 | P1 破坏性：坏心跳保护、foreign/链接目标不跟删、trash 名冲突不覆盖、二次幂等/future mtime、trash TTL 从移入时间算、run-state 非隐式 pin |
+
+> 会话/GC 契约与 P1 修复记录见 [docs/transcript-gc-contract.md](../docs/transcript-gc-contract.md)。
 
 ### 7. LLM 与配置
 
@@ -174,7 +178,9 @@
 | `/session` 进程内切换禁用 | `session-switch-disabled.test.ts` |
 | `ourob continue` 同 session 续写 + live 占用保护 | `session-continue.test.ts` |
 | 大 transcript 尾部有界回放 + resume 截断提示 | `transcript-bounded.test.ts` |
+| 截断边界：行首/行中/UTF-8/CRLF/阈值；resume orphan/未决 tool_calls | `transcript-boundary-adversarial.test.ts` |
 | session GC / checkpoint 保留 / oversized 告警 | `session-gc.test.ts` |
+| GC 破坏性：坏心跳/链接/trash 冲突/幂等/移入时间 TTL | `session-gc-adversarial.test.ts` |
 | 跨实例 telemetry 快照 + `/api/metrics` 聚合 | `metrics-aggregate.test.ts`、`metrics-snapshot-wire.test.ts` |
 | `finish_task` 收尾 plan + task table | `completion.test.ts`、`p4-finish-edges.test.ts` |
 | `finish_task(blocked)` / worker / autonomous 可见性 | `p4-finish-edges.test.ts` |
@@ -232,7 +238,7 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**365 / 353 pass / 12 skip / 0 fail**（2026-12-16）。
+- `tests2`：**377 / 365 pass / 12 skip / 0 fail**（2026-12-19）。
 - `tests`：**15 / 15 pass**（删除 `tests/assembler.test.ts` 后）。
 - `test:soak`：默认 120 轮 + 20 个 3 成员 group cycles（=60 turns）通过；实测 loop 20/60/120/500 轮、group 5/20 cycles（CI 60+20 cycles、nightly 500+50 cycles）；120 轮含 transcript 822 行/318KB 且 resume 480 msgs；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
 - 12 条 skip 全部是 N/A 规格，不是隐藏失败：
@@ -252,8 +258,8 @@ npx tsx tests2/smoke-multi.ts
 8. **P6 观测/CI**：telemetry 仍是进程内计数器 + 每实例 `metrics.json` 快照；`/api/metrics` 是本机 dataHome 的跨实例聚合，不是跨设备时序库/Prometheus。`/debug` 只有本地 Bearer API。CI 仍仅 Windows（产品 Windows 优先；`subtasks-security.test.ts` 依赖 Windows 路径断言）；真机长跑/真实缓存 A/B 不在 CI，soak 是脚本化 provider + 真实磁盘 transcript/inbox，不解释为模型质量。
 9. **continue 启动端到端**：目标解析/live 保护和 `applyRunState` 有单测，但 `ourob continue` 完整拉起 pinned session 的 CLI 端到端仍靠手工；需要 fake provider 的启动 smoke。
 10. **resume/continue 语义**：`resume` 是 fork 到新 session，`continue` 是复用旧 session；两者会长期并存，需在命令帮助里保持区分。
-11. **单 session 硬上限**：`maxSessionSizeBytes` 目前只触发 checkpoint 保留与 oversized 告警；**不截断活跃 transcript、不做 segment 轮转**（已评估：会牵动 file-index watermark / clear_history `.bak` / archive / fork / `continue` 语义，等真实长会话出现再做）。回放侧已由 4MB 尾部窗口兜底。
-12. **GC 并发边界**：`session-gc` 在启动/周期运行，保护当前、live、recent-exit 与 keepRecent；极端情况下两个实例同时启动并同时 GC 仍靠 rename 失败留 warning，没有全局 GC 锁。metrics `pruneStaleMetrics` 只删 `metrics.json`、不碰 inbox；`instances/<id>.json` 仍由 blackboard 负责。
+11. **单 session 硬上限**：`maxSessionSizeBytes` 目前只触发 checkpoint 保留与 oversized 告警；**不截断活跃 transcript、不做 segment 轮转**（已评估：会牵动 file-index watermark / clear_history `.bak` / archive / fork / `continue` 语义，等真实长会话出现再做）。回放侧已由 4MB 尾部窗口兜底；P1 已补截断边界、行首保留、resume orphan 自清理与 task-tree 截断标记。
+12. **GC 并发/恢复边界**：P1 已覆盖坏心跳保守保护、foreign/链接目标不跟删、trash 冲突不覆盖、二次幂等、future mtime、run-state 非隐式 pin、trash TTL 从移入时间计算。仍保留：没有全局 GC 锁（并发靠原子 rename + warning）、没有 CLI restore（`.trash/<sid>-<ts>` 人工移回）、无 paused-workflow pin（paused 状态本就不持久化）；metrics `pruneStaleMetrics` 只删 `metrics.json`、不碰 inbox。
 
 ## 隔离与安全
 

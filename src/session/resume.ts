@@ -8,6 +8,7 @@ import { execSync } from "node:child_process";
 import type { FormattedMessage } from "../types/messages.js";
 import type { SessionState } from "../types/session.js";
 import { TranscriptReader } from "./transcript-reader.js";
+import { sanitizeMessages } from "./message-sanitize.js";
 
 export interface ResumeResult {
   success: boolean;
@@ -174,7 +175,10 @@ export function resumeSession(
   return {
     success: true,
     sessionId,
-    messages,
+    // A truncated tail can begin mid-tool interaction. Return a self-consistent
+    // history (no orphan TOOL_RESULT / unresolved tool_calls) so every caller —
+    // not just the REPL — gets valid messages.
+    messages: sanitizeMessages(messages),
     sharedState,
     externalChanges,
     warnings,

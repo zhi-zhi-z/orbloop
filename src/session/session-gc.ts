@@ -14,7 +14,7 @@
 //    never silent truncation/deletion of an active transcript.
 // =============================================================================
 
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import {
   isInstanceRecordLive,
@@ -230,6 +230,16 @@ export function runSessionGc(opts: SessionGcOptions): SessionGcReport {
       // isInstanceRecordLive is checked separately to keep the intent explicit.
       if (isInstanceRecordLive(rec, now)) protectedIds.add(sid);
     }
+    // A present-but-unreadable instance record means we cannot prove the session
+    // is dead. Protect it conservatively rather than risk trashing a live session
+    // on a corrupt/partial heartbeat file.
+    try {
+      for (const name of readdirSync(instancesDir)) {
+        if (!name.endsWith(".json")) continue;
+        const sid = name.slice(0, -5);
+        if (!records.has(sid)) protectedIds.add(sid);
+      }
+    } catch { /* missing/unreadable instances dir: rely on known records */ }
   }
   const newestIds = new Set(
     [...sessions]
@@ -281,6 +291,13 @@ export function runSessionGc(opts: SessionGcOptions): SessionGcReport {
         mkdirSync(trashDir, { recursive: true });
         trashName = uniqueTrashName(trashDir, s.sessionId, now);
         renameSync(s.dir, join(trashDir, trashName));
+        // Trash TTL counts from the MOVE time, not the session's old mtime;
+        // otherwise a 30-day-old session would be eligible for immediate deletion
+        // on the next sweep instead of keeping its 24h recovery window.
+        try {
+          const d = new Date(now);
+          utimesSync(join(trashDir, trashName), d, d);
+        } catch { /* best-effort: retention falls back to preserved mtime */ }
         applied = true;
         report.trashedSessionIds.push(s.sessionId);
       } catch (err) {

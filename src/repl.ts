@@ -74,6 +74,7 @@ import { autoVerify } from "./verify/auto-verify.js";
 import { resumeSession } from "./session/resume.js";
 import { resolveContinueTarget } from "./session/continue-target.js";
 import { readRunState } from "./session/run-state.js";
+import { sanitizeMessages } from "./session/message-sanitize.js";
 import { runSessionGc } from "./session/session-gc.js";
 import { packSections } from "./session/prompt-budget.js";
 import {
@@ -1034,43 +1035,7 @@ function enqueueQuery(input: string, source: "user" | "autonomous" = "user"): Pr
 }
 
 // Sanitize messages: fix orphaned tool messages and incomplete tool_calls
-function sanitizeMessages(msgs: any[]): any[] {
-  const cleaned: any[] = [];
-  for(let i=0; i<msgs.length; i++){
-    const m=msgs[i];
-    if(m.role==="tool"){
-      // Look back through cleaned to find the most recent assistant with tool_calls
-      // (may not be immediate previous for parallel tool calls)
-      let lastAsst: any = null;
-      for(let j=cleaned.length-1; j>=0; j--){
-        if(cleaned[j].role==="assistant" && cleaned[j].toolCalls?.length>0){
-          lastAsst = cleaned[j]; break;
-        }
-      }
-      if(!lastAsst){continue;}
-      const hasMatch = lastAsst.toolCalls?.some((tc:any)=>tc.id===m.toolCallId);
-      if(!hasMatch){continue;}
-    }
-    if(m.role==="assistant" && m.toolCalls?.length>0){
-      // Verify ALL tool_calls have tool results coming up (look past intervening tool msgs)
-      const tcIds = new Set(m.toolCalls.map((tc:any)=>tc.id));
-      for(let j=i+1; j<msgs.length && msgs[j].role==="tool"; j++){
-        tcIds.delete(msgs[j].toolCallId);
-      }
-      if(tcIds.size>0){
-        cleaned.push({role:"assistant",content:m.content||" "});
-        continue;
-      }
-    }
-    cleaned.push(m);
-  }
-  // Post-pass: if array ends with assistant+tool_calls, strip them
-  const lastC = cleaned[cleaned.length-1];
-  if(lastC?.role==="assistant" && lastC.toolCalls?.length>0){
-    cleaned[cleaned.length-1] = {role:"assistant",content:lastC.content||" "};
-  }
-  return cleaned;
-}
+// (shared with transcript resume via session/message-sanitize.ts).
 function sanitizeConversationHistory(){conversationHistory.splice(0,conversationHistory.length,...sanitizeMessages(conversationHistory));}
 
 // Helper: ensure no user message follows an assistant with unresolved tool_calls

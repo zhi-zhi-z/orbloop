@@ -87,10 +87,19 @@ export function readTranscriptBounded(
       filled += n;
     }
     const chunk = buf.subarray(0, filled);
-    // Skip the partial first line. If there is no newline in the whole window,
-    // we cannot safely decode any complete event from it.
+    // If the window starts exactly after a newline, the first line is complete
+    // and must be kept. Otherwise skip the partial first line; if there is no
+    // newline in the whole window we cannot safely decode any complete event.
+    let startsAtLineBoundary = false;
+    if (startOffset > 0) {
+      try {
+        const prev = Buffer.allocUnsafe(1);
+        const pn = readSync(fd, prev, 0, 1, startOffset - 1);
+        startsAtLineBoundary = pn === 1 && prev[0] === 0x0a;
+      } catch { /* fall back to skipping the first newline */ }
+    }
     const nl = chunk.indexOf(0x0a);
-    const start = nl >= 0 ? nl + 1 : chunk.length;
+    const start = startsAtLineBoundary ? 0 : (nl >= 0 ? nl + 1 : chunk.length);
     const readBytes = chunk.length - start;
     const text = chunk.subarray(start).toString("utf-8");
     return {

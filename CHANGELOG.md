@@ -12,10 +12,15 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 - **Session GC / checkpoint retention**: new `garbageCollection` policy (sweep interval, `sessionRetentionDays`, `keepRecentSessions`, `maxTotalSessionBytes`, `pruneCheckpointsKeep`, `trashRetentionHours`). Inactive sessions beyond the keep-recent floor move to `sessions/.trash` (age or total-size), trash expires after TTL, checkpoints beyond the keep count are pruned for inactive/oversized sessions, and `storage.maxSessionSizeBytes` triggers checkpoint pruning + `SESSION_GC` oversized warnings (never active-transcript truncation). Current/live/recently-exited sessions are protected.
 - **Cross-instance telemetry**: each instance writes `instances/<sessionId>/metrics.json` (atomic, counters + bounded latency samples; no audit payloads) every 10s, at turn end, and on exit. `/api/metrics` now returns an aggregate view: self in-memory + live instances, stale/exited listed separately, `?includeStale=1`, and `?scope=self` for the legacy flat shape. Percentiles are recomputed from merged samples; rates from summed numerators/denominators. Dead snapshots are pruned after 24h without touching inbox files.
 - **P0 adversarial group tests**: protocol contract in `docs/group-protocol-contract.md`, real-group fixture/isolation harness (`tests2/helpers/group-harness.ts`), real-group auto-receipt matrix, and a real inbox → `autonomyTick` → runner → `queryLoop` path (legacy no-kind, question, ask/reply exclusion, lead status). Mutation checks: disabling the member-result guard makes 6 tests + 8 soak checks fail; disabling the ask budget gate makes 2 tests fail.
+- **P1 transcript/GC adversarial tests**: contract in `docs/transcript-gc-contract.md`; tail-window line-boundary / UTF-8 / CRLF / exact-threshold / append tests; resume orphan and unresolved tool_call tests at TOOL_CALL/TOOL_RESULT boundaries; GC destructive-path tests for corrupt heartbeat, foreign dirs/links, trash name collisions, idempotent second pass, future mtimes, move-time trash TTL and run-state non-pinning.
 
 ### Fixed
 
 - Failed `ask` sends no longer open the 2-minute duplicate-suppression window or consume ask budget; a transient write failure is immediately retryable (P0 adversarial finding).
+- Bounded transcript replay keeps the first complete line when the tail window starts exactly after a newline (previously it skipped one extra line; `omittedBytes` is now exact).
+- `resumeSession` returns self-consistent history from a truncated tail: orphan `TOOL_RESULT` messages and unresolved assistant `tool_calls` are stripped via the shared `sanitizeMessages` helper (also used by the live loop), instead of relying on the REPL sanitizer.
+- Session-GC trash TTL now counts from the **move time**: an old session moved to `.trash` keeps its full `trashRetentionHours` recovery window instead of inheriting the session's ancient directory mtime and being deleted on the next sweep.
+- A present-but-unreadable `instances/<id>.json` heartbeat protects that session from GC conservatively; a valid old `exited` record does not.
 
 ### Changed
 
@@ -30,7 +35,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 ### Verification
 
-- `tests2`：365 tests / 353 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过。
+- `tests2`：377 tests / 365 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过。
 
 ## [1.0.0] — 2026-12-15
 
