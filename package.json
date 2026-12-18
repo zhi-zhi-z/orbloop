@@ -25,6 +25,7 @@
     "test:tests2": "tsx tests2/run-all.ts",
     "test:soak": "tsx tests2/soak-loop.ts && tsx tests2/soak-groups.ts",
     "test:soak:groups": "tsx tests2/soak-groups.ts",
+    "test:coverage": "c8 --reporter=text --reporter=json-summary --reporter=html --reports-dir=coverage tsx tests2/run-all.ts",
     "test:smoke": "tsx tests2/smoke-multi.ts && tsx tests2/smoke-groups.ts"
   },
   "repository": {
@@ -61,6 +62,7 @@
     "@types/figlet": "^1.7.0",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.0.0",
+    "c8": "^12.0.0",
     "typescript": "^5.7.0"
   }
 }

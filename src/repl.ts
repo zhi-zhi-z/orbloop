@@ -45,6 +45,8 @@ import { startConfigWatching, stopConfigWatching } from "./config/watcher.js";
 import { HookRegistry } from "./hooks/registry.js";
 import { PluginLoader } from "./hooks/plugin-loader.js";
 import { JitPermissionManager } from "./security/jit-permissions.js";
+import { normalizePermissionMode, permissionModeAutoAllow } from "./security/permission-mode.js";
+import { VERSION } from "./version.js";
 import { setSecurityPathsConfig, setSelectedWorkspace, getWorkspaceRoot, isInsideWorkspace, isAllowedOutsideWrite, isSystemWriteBlocked } from "./security/paths.js";
 import { setInjectionMode } from "./security/injection-guard.js";
 import { forkSession } from "./session/fork.js";
@@ -99,7 +101,7 @@ import { Inbox, noteKind, noteWakes, noteSurfaced, type InboxKind } from "./coor
 import { Responder } from "./coordination/responder.js";
 import * as groups from "./coordination/groups.js";
 import { cycleDue, canWakeOnMessage, pruneHour } from "./coordination/autonomy-gate.js";
-import { autoReplyKind, shouldAutoReplyToPeer, shouldCcLead } from "./coordination/group-protocol.js";
+import { planAutoReceipt, type WakePeer } from "./coordination/auto-receipt.js";
 import { recordGroupSpend, groupSpendLastHour, compactGroupLedger } from "./coordination/group-budget.js";
 import {
   askKey,
@@ -261,7 +263,6 @@ let lastPatrolAt = 0; // last patrol round
 let lastChangeFp = ""; // last seen change fingerprint (7×24 mode)
 let lastMessageWakeAt = 0; // last on-message wake (cooldown)
 let autonomyTurnTimes: number[] = []; // rolling-hour wake timestamps (per-process cap)
-interface WakePeer { sessionId: string; name: string; kind: InboxKind }
 let pendingWakePeers: WakePeer[] = []; // peers whose message woke THIS autonomous turn
 let pendingGroupFinalize = false; // lead dispatched work but has not called group_report
 let groupReportCalledThisTurn = false;
@@ -755,6 +756,8 @@ function renderAgentPanel():string{
 
 // ---- Permission System ----
 const permissionCache = new Set<string>();
+/** From config.permissions.defaultMode / OUROBOROS_PERMISSION_MODE. */
+let permissionMode: "ask" | "accept-edits" | "bypass" = "ask";
 
 /** Issue a signed JIT token for a granted tool (mirrors the CLI prompt's grant). */
 function grantJitToken(scope: "one-shot" | "session", tool: string, reason?: string): void {
@@ -768,6 +771,16 @@ async function askPermission(toolName: string, args: any, mainRl: readline.Inter
   if (permissionCache.has("*")) return true; // allow-all session
   const key = `${toolName}:${JSON.stringify(args).slice(0, 80)}`;
   if (permissionCache.has(toolName) || permissionCache.has(key)) return true;
+  // Config-driven mode: bypass auto-allows everything; accept-edits auto-allows
+  // workspace edit tools. Hard guards (system paths, dangerous bash classifier,
+  // group/autonomy gates) still run inside the tool/plan path after this point.
+  const auto = permissionModeAutoAllow(permissionMode, toolName);
+  if (auto === true) {
+    if (permissionMode === "bypass") permissionCache.add("*");
+    else permissionCache.add(toolName);
+    grantJitToken("session", permissionMode === "bypass" ? "*" : toolName.replace(/_/g, ":"), `Permission mode: ${permissionMode}`);
+    return true;
+  }
   // Engine mode (desktop): delegate the prompt instead of reading stdin. Maps the
   // desktop's allow/session/all decision onto the same JIT tokens + permissionCache.
   if (permissionDelegate) {
@@ -782,7 +795,7 @@ async function askPermission(toolName: string, args: any, mainRl: readline.Inter
   // TTY (setRawMode is TTY-only and would throw on a pipe, then get misread as a
   // transient error → infinite LLM retry). Deny cleanly instead — the operator
   // drives an interactive session when they want to approve dangerous tools.
-  if (!process.stdin.isTTY) {
+  if (!process.stdin.isTTY || !mainRl) {
     const shortName = toolName.replace(/ouroboros_/g, "").replace(/_/g, " ");
     ln(`${A.y}⚠ ${A.w}${shortName}${A.R} denied — non-interactive stdin (no TTY prompt)`);
     return false;
@@ -1579,7 +1592,16 @@ ${toolIndex}`;
             emitEngine({type:"usage",totalTokens:tt,promptTokens:(c as any).promptTokens??0,completionTokens:(c as any).completionTokens??0,...(hit>0?{cacheHitTokens:hit}:{}),...(miss>0?{cacheMissTokens:miss}:{}),ctxUsage,ctxWin});
           }
         }
-      }catch(e2:any){if(e2.name==="AbortError"){ln(`  ${A.y}Interrupted${A.R}`);break;}throw e2;}
+      }catch(e2:any){
+        const aborted = ac.signal.aborted || e2?.name === "AbortError" || e2?.name === "APIUserAbortError"
+          || (typeof e2?.message === "string" && /aborted/i.test(e2.message));
+        if (aborted) { abortCurrent = null; ln(`  ${A.y}Interrupted${A.R}`); break; }
+        throw e2;
+      }
+      // Some SDK/stream paths end the iterator cleanly when the signal aborts
+      // instead of throwing. Treat that as an interrupt too, so a cancelled turn
+      // never proceeds into tool execution / another loop iteration.
+      if (ac.signal.aborted || globalLoopAborted) { abortCurrent = null; ln(`  ${A.y}Interrupted${A.R}`); break; }
       p("\n");abortCurrent=null;
       const llmMs = Date.now() - llmStart;
       finalText+=turnText;
@@ -1993,28 +2015,25 @@ ${toolIndex}`;
     const replyText = String(finalText || finishSummary || "").trim();
     if (replyText && inbox) {
       const role = myGroupContext?.role;
-      const replyKind: InboxKind = autoReplyKind(role);
-      const replyPeers = pendingWakePeers.filter((p) =>
-        p.sessionId && p.sessionId !== sessionId && shouldAutoReplyToPeer(role, p.kind));
-      for (const p of replyPeers) {
-        const r = inbox.send(p.sessionId, replyText, replyKind);
+      let lead: { sessionId: string; name?: string } | undefined;
+      if (role === "member" && myGroupContext) {
+        try {
+          const g = groups.getGroup(myGroupContext.groupId);
+          const l = g?.members.find((m) => m.role === "lead");
+          if (l?.sessionId) lead = { sessionId: l.sessionId, name: l.name };
+        } catch { /* no group record → no CC */ }
+      }
+      const plan = planAutoReceipt({ role, selfSessionId: sessionId, peers: pendingWakePeers, lead });
+      for (const { peer, kind } of plan.peerReplies) {
+        const r = inbox.send(peer.sessionId, replyText, kind);
         if (r.ok) {
-          try { emitEngine({ type: "peer_message", direction: "out", peerName: p.name, peerSessionId: p.sessionId, text: replyText, kind: replyKind }); } catch { /* best-effort */ }
+          try { emitEngine({ type: "peer_message", direction: "out", peerName: peer.name, peerSessionId: peer.sessionId, text: replyText, kind }); } catch { /* best-effort */ }
         }
       }
-      if (role === "member" && myGroupContext && replyPeers.length > 0) {
-        const g = groups.getGroup(myGroupContext.groupId);
-        const lead = g?.members.find((m) => m.role === "lead");
-        if (lead?.sessionId && shouldCcLead({
-          role,
-          selfSessionId: sessionId,
-          leadSessionId: lead.sessionId,
-          peerSessionIds: replyPeers.map((p) => p.sessionId),
-        })) {
-          const cc = inbox.send(lead.sessionId, replyText, "result");
-          if (cc.ok) {
-            try { emitEngine({ type: "peer_message", direction: "out", peerName: String(lead.name ?? "lead"), peerSessionId: lead.sessionId, text: replyText, kind: "result" }); } catch { /* best-effort */ }
-          }
+      if (plan.ccLead) {
+        const cc = inbox.send(plan.ccLead.sessionId, replyText, plan.ccLead.kind);
+        if (cc.ok) {
+          try { emitEngine({ type: "peer_message", direction: "out", peerName: plan.ccLead.name, peerSessionId: plan.ccLead.sessionId, text: replyText, kind: plan.ccLead.kind }); } catch { /* best-effort */ }
         }
       }
     }
@@ -2282,7 +2301,7 @@ async function slash(input:string):Promise<boolean>{
   }
   if(parsed.command==="/switch"){
     try {
-      const { server, port, url } = startConfigServer();
+      const { port, url } = await startConfigServer();
       ln(`  ${A.g}✓ Config server :${port}${A.R}`);
       ln(`  ${A.D}Opening ${url} in browser...${A.R}`);
       await new Promise(r => setTimeout(r, 500));
@@ -3001,6 +3020,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   }
 
   config=loadConfig();
+  permissionMode = normalizePermissionMode(config.permissions?.defaultMode);
   // P1-D: wire security config into the tool-level guards (workspace root, injection mode)
   setSecurityPathsConfig(config.security ?? {});
   // The CLI's default workspace IS its project root — select it explicitly so
@@ -3512,7 +3532,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   if (!ENGINE_MODE) {
     try {
       const resp = await fetch("https://api.github.com/repos/zhi-zhi-z/ouroboros-agent/releases/latest", { signal: AbortSignal.timeout(5000) });
-      if (resp.ok) { const r = await resp.json() as any; if (r.tag_name && r.tag_name !== "v1.0.0") ln(`${A.y}⚡ Update available: ${r.tag_name}${A.R}`); }
+      if (resp.ok) { const rj = await resp.json() as any; if (rj.tag_name && rj.tag_name !== `v${VERSION}`) ln(`${A.y}⚡ Update available: ${rj.tag_name}${A.R}`); }
     } catch { /* network unavailable */ }
   }
 
@@ -3743,6 +3763,13 @@ if (process.env.OUROBOROS_TEST === "1") {
     setAutoVerify(fn: any) { autoVerifyFn = typeof fn === "function" ? fn : autoVerify; },
     workerToolNames() { return workerToolDefs().map((t: any) => String(t.name)); },
     writeMetricsNow() { writeCurrentMetrics(); },
+    interruptLLM() { abortCurrent?.(); },
+    setPermissionMode(mode: any) {
+      permissionMode = normalizePermissionMode(mode);
+      permissionCache.clear();
+      jitTokenByTool.clear();
+    },
+    permissionMode() { return permissionMode; },
     askTool(a: any) { return handleAskTool(a); },
     askBudget() {
       return {

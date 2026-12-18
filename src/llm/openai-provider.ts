@@ -24,6 +24,8 @@ export interface OpenAiProviderConfig {
   apiKey: string;
   baseUrl: string;
   models: string[];
+  /** Test seam: inject a fake OpenAI client (defaults to a real SDK client). */
+  client?: any;
 }
 
 export class OpenAiProvider implements LlmProvider {
@@ -34,7 +36,7 @@ export class OpenAiProvider implements LlmProvider {
   constructor(config: OpenAiProviderConfig) {
     this.name = config.name;
     this.models = config.models;
-    this.client = new OpenAI({
+    this.client = config.client ?? new OpenAI({
       apiKey: config.apiKey,
       baseURL: config.baseUrl,
     });
@@ -92,7 +94,13 @@ export class OpenAiProvider implements LlmProvider {
       for (const smp of clean.samples) console.error(`  ${smp}`);
     }
 
-    const stream = await this.client.chat.completions.create(clean.value as any);
+    // Pass the caller's AbortSignal through SDK request options so Ctrl+C /
+    // timeouts actually cancel the HTTP stream (the SDK aborts the fetch and
+    // throws APIUserAbortError).
+    const stream = await this.client.chat.completions.create(
+      clean.value as any,
+      params.signal ? { signal: params.signal } : undefined,
+    );
 
     // State machine for accumulating tool calls
     let chunkIndex = 0;

@@ -2,6 +2,44 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [Unreleased]
+
+### Security
+
+- **`/switch` config server lockdown**: binds `127.0.0.1` only; per-launch random token in the printed URL; root and APIs require Bearer/cookie/query token; Host + Origin allowlists block DNS rebinding and cross-site writes; config POST body capped at 64KB; unknown routes 404; no wildcard CORS; config/env writes are atomic (0600).
+- **No secret values over `/api/env`**: returns only key-presence (`{KEY: true}`); env writes validate names/values, cap size/count, never contain newlines, and never overwrite existing keys.
+- **File tools bounded**: `read` and `edit` reject text files larger than **8MB** (`OUROBOROS_MAX_TEXT_FILE_BYTES`, min 512) before loading; read output is truncated even for ≤200-line long-line files; redaction runs only on bounded output and covers quoted/unquoted API keys, `sk-…`, `ghp_…`, Bearer tokens. `edit(mode=whole)` no longer reads the old file before replacing it.
+
+### Added
+
+- **`permissions.defaultMode` now has real behavior**: `ask` (prompt), `accept-edits` (auto-allow write/edit/mkdir only), `bypass` (auto-allow permission prompts; system-path blocks, dangerous-command classification and group/autonomy gates still apply). `OUROBOROS_PERMISSION_MODE` / `config.yaml` are wired at bootstrap; mode switch clears the permission cache. Added `src/security/permission-mode.ts` + runtime matrix tests.
+- **Abort propagation**: `OpenAiProvider` passes `params.signal` to the SDK request options; queryLoop treats both thrown `AbortError`/`APIUserAbortError` and cleanly-ended aborted streams as interrupts (no retry/tool execution), so Ctrl+C and the 30s/45s helper timeouts actually cancel the request.
+- **Coverage baseline tooling**: `npm run test:coverage` (c8 over full `tests2`, output in `coverage/`), nightly artifact upload. Baseline: **71.56% lines / 74.95% branches / 66.33% functions** (`repl.ts` 52.46% line tracked as a refactor target, not a gate).
+- **Incremental refactor start**: pure `planAutoReceipt` extracted to `src/coordination/auto-receipt.ts` (queryLoop only executes the plan); plan for further prompt/finish/model-call/tool-batch/state extraction in `docs/repl-refactor-plan.md`.
+- P0/P1 adversarial suites remain part of the default `tests2` run (395 tests).
+
+### Fixed
+
+- Ctrl+C / timeout abort was a no-op because the SDK call ignored the signal; in-flight LLM streams now cancel.
+- `read`/`edit` could load a 1GB file into memory and run three global regexes over it; now stat-gated at 8MB, output capped, and redaction is bounded.
+- `redact` lost key names (`$1` with a non-capturing group produced literal `$1`) and missed unquoted `.env`/`sk-proj-…`/Bearer forms; fixed and tested.
+- `permissions.defaultMode: bypass/accept-edits` were parsed/tested but ignored by `askPermission`; now implemented with tests for both modes and hard-guard boundaries.
+- Update-check hardcoded `v1.0.0`, causing false "update available" after the `v1.1.0` release; now compares against `VERSION`.
+
+### Breaking / Upgrade notes
+
+- **`/api/env`** now returns `{KEY: true}` presence only; it no longer returns values. The `/switch` UI was updated accordingly (it only used presence for warnings).
+- **`/switch`** now prints a tokenized `http://127.0.0.1:<port>/?token=…` URL; opening the bare `/` returns 401. Scripts calling `/api/config` must send `Authorization: Bearer <token>` (or use the cookie from the tokenized page).
+- **`read`/`edit`** now reject files >8MB with a clear error; huge logs must be inspected via `grep`/`bash`. Set `OUROBOROS_MAX_TEXT_FILE_BYTES` to tune.
+- **Permission modes now take effect**: `bypass` really skips permission prompts (hard guards still apply); `accept-edits` auto-allows edit tools. Review any existing config that relied on the old ignored behavior.
+- `permissions.defaultMode` docs are now in README; current default remains `ask`.
+
+### Verification
+
+- `tests2`：395 tests / 383 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过。
+- Coverage baseline (2026-12-19): 71.56% lines / 74.95% branches / 66.33% functions; full per-module numbers in `tests2/README.md`.
+- New suites: `config-server-security`, `abort-signal`, `file-tool-limits`, `permission-mode`; auto-receipt planner unit tests; nightly will upload `coverage/`.
+
 ## [1.1.0] — 2026-12-19
 
 ### Added

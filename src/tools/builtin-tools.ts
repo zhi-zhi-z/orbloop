@@ -125,12 +125,44 @@ function nodeGrepLines(opts: {
 // ---- Helper: truncate ----
 function trunc(s: string, max: number, kind?: string): string {
   if (s.length <= max) return s;
-  if (kind === "file") { const lines = s.split("\n"); if (lines.length <= 200) return s; return lines.slice(0, 100).join("\n") + `\n[... ${lines.length - 120} lines truncated ...]\n` + lines.slice(-20).join("\n"); }
-  return s.slice(0, max / 2) + `\n[... ${s.length - max} chars truncated ...]\n` + s.slice(-max / 2);
+  if (kind === "file") {
+    const lines = s.split("\n");
+    if (lines.length > 200) return lines.slice(0, 100).join("\n") + `\n[... ${lines.length - 120} lines truncated ...]\n` + lines.slice(-20).join("\n");
+    // Few lines but still over the output cap → fall through to the char cap.
+  }
+  const half = Math.floor(max / 2);
+  return s.slice(0, half) + `\n[... ${Math.max(0, s.length - max)} chars truncated ...]\n` + s.slice(-half);
 }
+
+/** Hard cap for read/edit input files. Env-overridable for tests/tuning (min 512 bytes). */
+const DEFAULT_MAX_TEXT_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_READ_OUTPUT_CHARS = 50_000;
+export function maxTextFileBytes(): number {
+  const raw = process.env["OUROBOROS_MAX_TEXT_FILE_BYTES"];
+  if (!raw) return DEFAULT_MAX_TEXT_FILE_BYTES;
+  const n = parseInt(raw, 10);
+  return Number.isFinite(n) && n >= 512 ? n : DEFAULT_MAX_TEXT_FILE_BYTES;
+}
+
 function redact(s: string): string {
-  return s.replace(/(?:api[_-]?key|secret|token|password)\s*[:=]\s*["'][^"']+["']/gi, '$1: "[REDACTED]"')
-    .replace(/sk-[a-zA-Z0-9]{32,}/g, "[REDACTED]").replace(/ghp_[a-zA-Z0-9]{36}/g, "[REDACTED]");
+  // Quoted `key: "value"` fields (keep the key, replace the value).
+  let out = s.replace(
+    /((?:api[_-]?key|secret|token|password)\s*[:=]\s*["'])([^"']+)(["'])/gi,
+    '$1[REDACTED]$3',
+  );
+  // Unquoted `token: value` / `API_KEY=value` fields.
+  out = out.replace(
+    /((?:api[_-]?key|secret|token|password)\s*[:=]\s*)(?!["'\[])([A-Za-z0-9._~+/=-]{8,})/gi,
+    '$1[REDACTED]',
+  );
+  // .env-style KEY=value lines where the name looks secret-bearing.
+  out = out.replace(/^(\s*[A-Za-z0-9_]+)(\s*=\s*)(.+)$/gm, (line, key, eq) => (
+    /(?:^|_)(?:API_?KEY|SECRET|TOKEN|PASSWORD)(?:_|$)/i.test(String(key)) ? `${key}${eq}[REDACTED]` : line
+  ));
+  out = out.replace(/(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]{20,}/g, "[REDACTED]");
+  out = out.replace(/\bghp_[A-Za-z0-9]{20,}\b/g, "[REDACTED]");
+  out = out.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/gi, "Bearer [REDACTED]");
+  return out;
 }
 
 // ---- P1-D: bash classifier + workspace write gate (wired from repl.ts) ----
@@ -177,9 +209,36 @@ export const builtinTools: any[] = [
 
   // ---- ouroboros:read ----
   { fqn: "ouroboros:read", description: "Read a text file with LINE NUMBERS. Output format: 'N: content'. Copy the EXACT line content (without line number prefix) as oldString for ouroboros_edit. Binary files rejected.", parameters: [{ name: "path", type: T, required: true, description: "File path (relative or absolute)" }, { name: "offset", type: N, required: false, description: "Start line number (1-based)" }, { name: "limit", type: N, required: false, description: "Max lines to read (default 200)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
-    execute: async (a: any, ctx?: any) => { const p=a.path as string; const gate = await guardRead(p, ctx); if (gate) return { success: false, output: "", error: gate }; if(isBinaryFile(p))return{success:false,output:"",error:`Binary file detected: ${p}.`}; try { let content = readFileSync(p, "utf-8"); content = redact(content); if (!isInsideWorkspace(p)) content = sanitizeExternal(content, "external file"); const lines = content.split("\n"); const offset = (a.offset as number) || 1; const start = Math.max(0, offset - 1); const end = (a.limit as number) ? start + (a.limit as number) : start + 200; // Add line numbers so LLM can reference exact lines for edit tool
-      const result = lines.slice(start, end).map((l, i) => `${start + i + 1}: ${l}`).join("\n");
-      return { success: true, output: trunc(result, 50000, "file") }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
+    execute: async (a: any, ctx?: any) => {
+      const p = a.path as string;
+      const gate = await guardRead(p, ctx);
+      if (gate) return { success: false, output: "", error: gate };
+      if (isBinaryFile(p)) return { success: false, output: "", error: `Binary file detected: ${p}.` };
+      try {
+        const limit = maxTextFileBytes();
+        const st = statSync(p);
+        if (st.size > limit) {
+          return {
+            success: false, output: "",
+            error: `File too large to read (${st.size} bytes; limit ${limit}). Use ouroboros:grep or ouroboros:bash (head/tail/rg) for large logs, or read a smaller file.`,
+          };
+        }
+        const raw = readFileSync(p, "utf-8");
+        const lines = raw.split("\n");
+        const offset = (a.offset as number) || 1;
+        const start = Math.max(0, offset - 1);
+        const lim = Number(a.limit);
+        const end = Number.isFinite(lim) && lim > 0 ? start + lim : start + 200;
+        // Add line numbers so LLM can reference exact lines for edit tool
+        const result = lines.slice(start, end).map((l, i) => `${start + i + 1}: ${l}`).join("\n");
+        // Truncate/redact only the bounded output — never run regexes over an
+        // entire multi-megabyte file, and never leak secrets in returned lines.
+        let out = trunc(result, MAX_READ_OUTPUT_CHARS, "file");
+        out = redact(out);
+        if (!isInsideWorkspace(p)) out = sanitizeExternal(out, "external file");
+        return { success: true, output: out };
+      } catch (e: any) { return { success: false, output: "", error: e.message }; }
+    } },
 
   // ---- ouroboros:write ----
   { fqn: "ouroboros:write", description: "Write content to a file atomically. Creates parent directories automatically.", parameters: [{ name: "path", type: T, required: true, description: "File path" }, { name: "content", type: T, required: true, description: "Content to write" }, { name: "append", type: B, required: false, description: "Append instead of overwrite" }], defaultVisibility: "Worker", dangerous: true, source: "builtin",
@@ -202,18 +261,29 @@ export const builtinTools: any[] = [
         const p = a.path as string;
         const gate = await guardWrite(p, ctx);
         if (gate) return { success: false, output: "", error: gate };
-        const content = readFileSync(p, "utf-8");
-        const lines = content.split("\n");
         const mode = (a.mode as string) || ((a.startLine) ? "line" : (a.oldString) ? "string" : "");
         if (!mode) return { success: false, output: "", error: "Specify a mode: mode=\"line\" (startLine), mode=\"string\" (oldString), or mode=\"whole\" (full file replace). whole is safest for weak models." };
+        if (typeof a.newString !== "string") return { success: false, output: "", error: "newString is required." };
         const newStr = a.newString as string;
-        let old: string = "";
-
-        // WHOLE FILE MODE — most reliable for weak models
+        const limit = maxTextFileBytes();
+        const newBytes = Buffer.byteLength(newStr, "utf-8");
+        if (newBytes > limit) {
+          return { success: false, output: "", error: `New content too large (${newBytes} bytes; limit ${limit}).` };
+        }
         if (mode === "whole") {
           writeFileSync(p, newStr, "utf-8");
           return { success: true, output: `Replaced entire file ${p} (${newStr.length} chars)`, modifiedFiles: [p] };
         }
+        const st = statSync(p);
+        if (st.size > limit) {
+          return {
+            success: false, output: "",
+            error: `File too large to edit (${st.size} bytes; limit ${limit}). Use mode=whole with a small replacement, or edit a smaller file.`,
+          };
+        }
+        const content = readFileSync(p, "utf-8");
+        const lines = content.split("\n");
+        let old: string = "";
 
         // LINE MODE — extract by line numbers
         if (mode === "line") {
@@ -234,6 +304,10 @@ export const builtinTools: any[] = [
           return { success: false, output: "", error: `Text not found. If unsure of exact text, re-read file then use mode=whole to replace entire content. File start:\n${preview}` };
         }
         const updated = content.replace(old, newStr);
+        const updatedBytes = Buffer.byteLength(updated, "utf-8");
+        if (updatedBytes > limit) {
+          return { success: false, output: "", error: `Resulting file would be too large (${updatedBytes} bytes; limit ${limit}).` };
+        }
         writeFileSync(p, updated, "utf-8");
         return { success: true, output: `Replaced ${mode === "line" ? `lines ${a.startLine}-${a.endLine || a.startLine}` : "1 occurrence"} in ${p}\nOld: ${old.slice(0, 80)}\nNew: ${newStr.slice(0, 80)}`, modifiedFiles: [p] };
       } catch (e: any) { return { success: false, output: "", error: e.message }; }

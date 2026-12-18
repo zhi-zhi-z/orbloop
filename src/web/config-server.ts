@@ -4,31 +4,89 @@
 
 import { createServer } from "node:http";
 import type { Server } from "node:http";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { dirname, join, resolve } from "node:path";
 import { exec } from "node:child_process";
 
-const CONFIG_PATH = resolve(process.cwd(), ".ouroboros", "config.yaml");
-const PORT = parseInt(process.env["SWITCH_PORT"] || "0") || 0;
+const DEFAULT_PORT = parseInt(process.env["SWITCH_PORT"] || "0") || 0;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+const MAX_CONFIG_BODY_BYTES = 64 * 1024;
+const MAX_ENV_VARS = 32;
+const MAX_ENV_VALUE_LENGTH = 4096;
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const AUTH_COOKIE = "ouro_config";
 
-async function readConfig(): Promise<any> {
+export interface ConfigServerOptions {
+  port?: number;
+  /** Loopback host only; defaults to 127.0.0.1. */
+  host?: string;
+  /** Project root containing .ouroboros/config.yaml and .env. */
+  rootDir?: string;
+  /** Fixed token for tests; production generates a per-start random token. */
+  token?: string;
+}
+
+function configPaths(rootDir: string): { configPath: string; envPath: string } {
+  return {
+    configPath: join(rootDir, ".ouroboros", "config.yaml"),
+    envPath: join(rootDir, ".env"),
+  };
+}
+
+async function readConfig(configPath: string): Promise<any> {
   try {
     const yaml = await import("js-yaml");
-    const raw = readFileSync(CONFIG_PATH, "utf-8");
+    const raw = readFileSync(configPath, "utf-8");
     return yaml.load(raw) || {};
   } catch {
     return { version: 1, providers: [], modelOverrides: {} };
   }
 }
 
-async function writeConfig(config: any): Promise<void> {
+async function writeConfig(config: any, configPath: string): Promise<void> {
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    throw new Error("config must be a JSON object");
+  }
   const yaml = await import("js-yaml");
   const output = yaml.dump(config, { indent: 2, lineWidth: 120, quotingType: "\"", forceQuotes: false });
-  writeFileSync(CONFIG_PATH, output, "utf-8");
+  mkdirSync(dirname(configPath), { recursive: true });
+  const tmp = `${configPath}.tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(tmp, output, { encoding: "utf-8", mode: 0o600 });
+  renameSync(tmp, configPath);
 }
 
-function saveEnvVars(vars: Record<string, string>): void {
-  const envPath = resolve(process.cwd(), ".env");
+function readEnvKeys(envPath: string): string[] {
+  const keys: string[] = [];
+  try {
+    const raw = readFileSync(envPath, "utf-8");
+    for (const line of raw.split("\n")) {
+      const m = line.match(/^\s*(\w+)\s*=/);
+      if (m) keys.push(m[1]);
+    }
+  } catch { /* no .env yet */ }
+  return keys;
+}
+
+export function validateEnvVars(vars: unknown): { ok: true; clean: Record<string, string> } | { ok: false; error: string } {
+  if (vars === undefined || vars === null) return { ok: true, clean: {} };
+  if (typeof vars !== "object" || Array.isArray(vars)) return { ok: false, error: "envVars must be an object" };
+  const entries = Object.entries(vars as Record<string, unknown>);
+  if (entries.length > MAX_ENV_VARS) return { ok: false, error: `too many env vars (max ${MAX_ENV_VARS})` };
+  const clean: Record<string, string> = {};
+  for (const [k, v] of entries) {
+    if (!ENV_KEY_RE.test(k)) return { ok: false, error: `invalid env var name: ${k}` };
+    if (typeof v !== "string") return { ok: false, error: `env var ${k} must be a string` };
+    if (v.length > MAX_ENV_VALUE_LENGTH) return { ok: false, error: `env var ${k} is too long` };
+    if (/[\r\n]/.test(v)) return { ok: false, error: `env var ${k} must not contain newlines` };
+    clean[k] = v;
+  }
+  return { ok: true, clean };
+}
+
+function saveEnvVars(vars: Record<string, string>, envPath: string): void {
+  const checked = validateEnvVars(vars);
+  if (!checked.ok) throw new Error(checked.error);
   let existing: Record<string, string> = {};
   try {
     const raw = readFileSync(envPath, "utf-8");
@@ -38,15 +96,16 @@ function saveEnvVars(vars: Record<string, string>): void {
     }
   } catch {}
   // Merge new vars (don't overwrite existing)
-  for (const [k, v] of Object.entries(vars)) {
+  for (const [k, v] of Object.entries(checked.clean)) {
     if (!existing[k]) existing[k] = v;
   }
-  // Rebuild .env
   let content = "";
   for (const [k, v] of Object.entries(existing)) {
     content += `${k}=${v}\n`;
   }
-  writeFileSync(envPath, content, "utf-8");
+  const tmp = `${envPath}.tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(tmp, content, { encoding: "utf-8", mode: 0o600 });
+  renameSync(tmp, envPath);
 }
 
 // Provider presets — connection templates, user fills in their own model names
@@ -408,73 +467,201 @@ init();
 </html>`;
 }
 
-export function startConfigServer(): { server: Server; port: number; url: string } {
-  const server = createServer(async (req, res) => {
-    const url = new URL(req.url || "/", `http://localhost:${PORT}`);
+function isLoopbackHostname(hostname: string): boolean {
+  return LOOPBACK_HOSTS.has(hostname.toLowerCase());
+}
+
+function hostHeaderAllowed(hostHeader: string | undefined, port: number): boolean {
+  if (!hostHeader) return false;
+  try {
+    const u = new URL(`http://${hostHeader}`);
+    if (!isLoopbackHostname(u.hostname)) return false;
+    const p = Number(u.port || 80);
+    return p === port;
+  } catch { return false; }
+}
+
+function originAllowed(origin: string | undefined, port: number): boolean {
+  if (!origin) return true; // non-browser clients (curl/tests)
+  try {
+    const u = new URL(origin);
+    if (u.protocol !== "http:" || !isLoopbackHostname(u.hostname)) return false;
+    const p = Number(u.port || 80);
+    return p === port;
+  } catch { return false; }
+}
+
+function requestAuthorized(req: import("node:http").IncomingMessage, url: URL, token: string): boolean {
+  if (req.headers.authorization === `Bearer ${token}`) return true;
+  const cookie = String(req.headers.cookie ?? "");
+  if (cookie.split(";").some((c) => c.trim() === `${AUTH_COOKIE}=${token}`)) return true;
+  return url.searchParams.get("token") === token;
+}
+
+function readBodyCapped(
+  req: import("node:http").IncomingMessage,
+  limit: number,
+): Promise<{ ok: true; body: string } | { ok: false; status: number; error: string }> {
+  return new Promise((resolvePromise) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const finish = (r: { ok: true; body: string } | { ok: false; status: number; error: string }) => {
+      if (settled) return;
+      settled = true;
+      resolvePromise(r);
+    };
+    req.on("data", (c: Buffer) => {
+      if (settled) return;
+      size += c.length;
+      if (size > limit) {
+        finish({ ok: false, status: 413, error: "Request body too large" });
+        req.resume();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => {
+      if (settled) return;
+      finish({ ok: true, body: Buffer.concat(chunks).toString("utf-8") });
+    });
+    req.on("error", () => finish({ ok: false, status: 400, error: "Request body error" }));
+  });
+}
+
+export async function startConfigServer(opts: ConfigServerOptions = {}): Promise<{
+  server: Server;
+  port: number;
+  url: string;
+  token: string;
+}> {
+  const rootDir = resolve(opts.rootDir ?? process.cwd());
+  const { configPath, envPath } = configPaths(rootDir);
+  const token = opts.token ?? randomBytes(24).toString("hex");
+  const host = opts.host ?? "127.0.0.1";
+  if (!isLoopbackHostname(host)) throw new Error("Config server must bind to a loopback host (127.0.0.1/localhost).");
+  const preferredPort = opts.port ?? DEFAULT_PORT;
+  let actualPort = preferredPort;
+
+  const server = createServer((req, res) => { void handleRequest(req, res); });
+
+  async function handleRequest(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse): Promise<void> {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+
+    // Host allowlist blocks DNS rebinding; Origin allowlist blocks cross-site
+    // browser writes (CSRF). Token + SameSite cookie add the primary auth layer.
+    if (!hostHeaderAllowed(req.headers.host, actualPort)) {
+      res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Forbidden host");
+      return;
+    }
+    if (!originAllowed(req.headers.origin, actualPort)) {
+      res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Forbidden origin");
+      return;
+    }
+
+    let url: URL;
+    try { url = new URL(req.url || "/", `http://${host}:${actualPort}`); }
+    catch { res.writeHead(400); res.end("Bad request"); return; }
+
+    if (url.pathname === "/") {
+      if (req.method !== "GET") { res.writeHead(405); res.end("Method not allowed"); return; }
+      if (!requestAuthorized(req, url, token)) {
+        res.writeHead(401, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Unauthorized. Open the tokenized URL printed by /switch.");
+        return;
+      }
+      if (url.searchParams.get("token") === token) {
+        res.setHeader("Set-Cookie", `${AUTH_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/`);
+      }
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(getHTML());
+      return;
+    }
+
+    if (!url.pathname.startsWith("/api/")) {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Not found");
+      return;
+    }
+    if (req.method === "OPTIONS") { res.writeHead(405); res.end("Method not allowed"); return; }
+    if (!requestAuthorized(req, url, token)) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Unauthorized. Send Authorization: Bearer <token> or use the tokenized dashboard URL." }));
+      return;
+    }
 
     // API: get config
     if (req.method === "GET" && url.pathname === "/api/config") {
       try {
-        const config = await readConfig();
+        const config = await readConfig(configPath);
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify(config, null, 2));
       } catch (e: any) {
-        res.writeHead(500);
-        res.end(e.message);
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: e.message }));
       }
       return;
     }
 
     // API: save config
     if (req.method === "POST" && url.pathname === "/api/config") {
-      let body = "";
-      req.on("data", c => body += c);
-      req.on("end", async () => {
-        try {
-          const { config, envVars } = JSON.parse(body);
-          await writeConfig(config);
-          // Also write env vars to .env
-          if (envVars && Object.keys(envVars).length > 0) {
-            saveEnvVars(envVars);
-          }
-          res.writeHead(200);
-          res.end("OK");
-        } catch (e: any) {
-          res.writeHead(400);
-          res.end(e.message);
+      const body = await readBodyCapped(req, MAX_CONFIG_BODY_BYTES);
+      if (!body.ok) {
+        res.writeHead(body.status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: body.error }));
+        return;
+      }
+      try {
+        const parsed = JSON.parse(body.body);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("body must be a JSON object");
+        const { config, envVars } = parsed;
+        const envCheck = validateEnvVars(envVars);
+        if (!envCheck.ok) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: envCheck.error }));
+          return;
         }
-      });
+        await writeConfig(config, configPath);
+        // Also write env vars to .env (existing keys are never overwritten).
+        if (Object.keys(envCheck.clean).length > 0) saveEnvVars(envCheck.clean, envPath);
+        res.writeHead(200);
+        res.end("OK");
+      } catch (e: any) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: e.message }));
+      }
       return;
     }
 
-    // API: get .env values
+    // API: .env key presence only — values (API keys/secrets) are never returned.
     if (req.method === "GET" && url.pathname === "/api/env") {
-      const envPath = resolve(process.cwd(), ".env");
-      const env: Record<string, string> = {};
-      try {
-        const raw = readFileSync(envPath, "utf-8");
-        for (const line of raw.split("\n")) {
-          const m = line.match(/^\s*(\w+)\s*=\s*(.+)/);
-          if (m) env[m[1]] = m[2].trim();
-        }
-      } catch {}
+      const env: Record<string, true> = {};
+      for (const k of readEnvKeys(envPath)) env[k] = true;
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(env));
       return;
     }
 
-    // Serve HTML page
-    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    res.end(getHTML());
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "Not found" }));
+  }
+
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    server.once("error", rejectPromise);
+    server.listen(preferredPort, host, () => {
+      server.removeListener("error", rejectPromise);
+      resolvePromise();
+    });
   });
-
-  server.listen(PORT);
-
   const addr = server.address();
-  const port = typeof addr === "object" && addr ? addr.port : PORT;
-  const url = `http://localhost:${port}`;
+  actualPort = typeof addr === "object" && addr ? addr.port : preferredPort;
+  const url = `http://${host}:${actualPort}/?token=${encodeURIComponent(token)}`;
 
-  return { server, port, url };
+  return { server, port: actualPort, url, token };
 }
 
 export function openBrowser(url: string): void {
