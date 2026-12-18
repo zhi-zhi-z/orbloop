@@ -2,7 +2,7 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
-## [Unreleased]
+## [1.1.0] — 2026-12-19
 
 ### Added
 
@@ -28,6 +28,18 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 - `prompt-budget` is now wired into the dynamic context block: hard total cap (default 6000 chars, `OUROBOROS_DYNAMIC_PROMPT_BUDGET`), priority order group/inbox → resume → subtasks → memory → skills → failures → recent, visible truncation mark, and newest-20 inbox surfacing with an explicit omitted count. `prefix-stability` still holds (dynamic block stays after history).
 - Dead-code cleanup: removed `ContextAssembler` and `KeywordRetriever` (never wired; superseded by the stable-prefix prompt and `MemoryStorage.query`). `MemoryRetriever` interface remains for a future semantic implementation.
 
+### Breaking / Upgrade notes
+
+- **`/api/metrics` default shape changed**: it now returns the cross-instance aggregate view (`self`, `aggregate`, `instances`). Scripts expecting the old flat `TelemetryMetrics` must use `/api/metrics?scope=self` (or read `self.metrics`). `?includeStale=1` opts stale/exited instances into the aggregate.
+- **`garbageCollection` config redefined**: `terminatedRetentionMinutes` / `archivedRetentionDays` are gone (extra keys in old YAML are ignored). New fields: `sweepIntervalMinutes` (60), `sessionRetentionDays` (30), `keepRecentSessions` (20), `maxTotalSessionBytes` (2GB), `pruneCheckpointsKeep` (10), `trashRetentionHours` (24).
+- **Session GC is enabled by default**: on startup and each sweep, inactive sessions beyond the newest 20 that are older than 30 days (or beyond the 2GB sessions budget) move to `sessions/.trash/<id>-<time>` and are deleted after 24h. Current/live/recently-exited sessions and corrupt-heartbeat sessions are protected. Set `sessionRetentionDays: 0` and `maxTotalSessionBytes: 0` to disable session eviction; set `pruneCheckpointsKeep: -1` to disable checkpoint pruning. Recovery within 24h is a manual move back from `.trash/` (no CLI restore yet). Upgrading users should back up `~/.ouroboros/sessions` or adjust these values before first launch.
+- **`TranscriptReader.readAll()` is bounded**: for transcripts >4MB it replays only a line-aligned tail window (`OUROBOROS_TRANSCRIPT_TAIL_BYTES`, default 4MB); earlier history is omitted with a `Transcript truncated: …` warning + system marker. Callers that truly need more can call `readBounded({ maxBytes })` with a larger explicit window; full-file loading is no longer automatic.
+- **Dynamic prompt budget**: post-history dynamic context is hard-capped at 6000 chars (`OUROBOROS_DYNAMIC_PROMPT_BUDGET`); lower-priority sections may be truncated with `…[已截断]` and older inbox messages beyond the newest 20 are explicitly reported as omitted.
+- **`ask` per-turn budget**: at most 4 asks per turn and 2 per target; over-limit returns an error. Exact duplicate questions are still suppressed for 2 minutes.
+- **Member auto-receipt change**: a member/ungrouped agent woken only by a peer's `result` no longer auto-ACKs it (the turn still runs and is ledgered); `task`/`question` wakes keep auto-receipt, and the lead still replies with a non-waking `status`.
+- **`ContextAssembler` / `KeywordRetriever` removed**: never wired into the runtime; their tests were removed. `MemoryRetriever` interface remains.
+- **`maxSessionSizeBytes` is a warning/checkpoint-pruning threshold**, not a delete/truncate trigger: the active transcript is never cut; full transcript segment rotation is still deferred.
+
 ### Removed
 
 - `src/context/assembler.ts`, `tests2/assembler.test.ts`, `tests/assembler.test.ts`
@@ -36,6 +48,8 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 ### Verification
 
 - `tests2`：377 tests / 365 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过。
+- Adversarial: P0 group contract/matrix/real `autonomyTick` path + P1 transcript boundary/GC destructive tests; mutation checks (member-result guard removed → 6 tests + 8 soak checks fail; ask budget gate removed → 2 tests fail; each P1 fix has a failing boundary/destructive test when reverted).
+- Soak: loop 120 turns (12 checks) + 3-member group 20 cycles / 60 turns (14 checks); nightly 500 turns + 50 group cycles.
 
 ## [1.0.0] — 2026-12-15
 

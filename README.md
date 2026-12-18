@@ -2,7 +2,7 @@
 
 CLI-native AI agent with full terminal integration. Built with TypeScript, runs on Node.js 22+.
 
-Current release: **v1.0.0** — see [CHANGELOG.md](CHANGELOG.md) for the P0–P6 and post-release stabilization summary.
+Current release: **v1.1.0** — see [CHANGELOG.md](CHANGELOG.md) for the P0–P6, A2–B4, P0/P1 adversarial and post-1.0.0 changes, including breaking/upgrade notes.
 
 ```
     ____  _    _ _____   ____  ____   ____  _____   ____   _____
