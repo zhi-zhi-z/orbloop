@@ -1,22 +1,23 @@
 # `repl.ts` / `queryLoop` refactor plan (incremental)
 
-Status: **Phases 1–5 complete** (v1.2.1 + unreleased Phase 2/3/4/5); Phase 6 next. All top-level mutable `let`s in `repl.ts` are gone; bootstrap wiring remains, with runtime state/services/turn control in dedicated modules. Treating raw line count as the only target would still be the wrong metric.
+Status: **Phases 1–6 complete** (released as v1.3.0). `repl.ts` is now bootstrap/wiring + queryLoop + dispatch; prompt, post-turn, model-call, tool-batch, runtime state/services and slash commands live in dedicated modules. Treating raw line count as the only target would still be the wrong metric.
 
-## Baseline (2026-12-20, after Phase 5b RuntimeState/TurnState completion)
+## Baseline (2026-12-20, v1.3.0 after Phase 6 slash extraction)
 
 | Metric | Value |
 |---|---|
-| `src/repl.ts` lines | **3212** (Phases 2–5 moved ~540 lines out + all mutable state) |
-| `queryLoop` span | L1022–L1448 (**426 lines**) |
+| `src/repl.ts` lines | **2897** (Phases 2–6 moved ~860 lines out + all mutable state) |
+| `queryLoop` span | L1023–L1449 (**426 lines**) |
 | top-level `let` lines | **0** (down from 63: 50+ variables + 3 mutable consts moved to `RuntimeState`; turn control in `TurnState`) |
 | remaining top-level mutable state | none via `let`; `RuntimeState` owns services/config/connectors, turn/loop/permission state and accounting |
-| `repl.ts` coverage | **55.13% lines / 65.71% branches / 61.36% funcs** (moved-out lines; trend only) |
+| `repl.ts` coverage | **60.78% lines / 67.78% branches / 61.36% funcs** (moved-out lines; trend only) |
 | `runtime/prompt.ts` | 469 lines; **99.14% / 82.72% / 100%** |
 | `runtime/post-turn.ts` | 118 lines; **99.15% / 86.11% / 100%** |
 | `runtime/model-call.ts` | 197 lines; **100% / 88.23% / 100%** |
 | `runtime/tool-batch.ts` | 300 lines; **93.7% / 71.27% / 100%** |
 | `runtime/state.ts` | 240 lines; **100% / 100% / 100%** |
-| total `tests2` coverage | **76.13% lines / 75.33% branches / 73.17% funcs** |
+| `cli/slash/*` | 7 files / 547 lines; index 100% lines, rest 58–81% lines |
+| total `tests2` coverage | **77.10% lines / 75.00% branches / 73.68% funcs** |
 
 Coverage baseline command: `npm run test:coverage` (c8; output in `coverage/`, nightly artifact; per-module gates in `scripts/check-coverage.mjs`). See `tests2/README.md` for full per-area numbers.
 
@@ -28,6 +29,7 @@ Coverage baseline command: `npm run test:coverage` (c8; output in `coverage/`, n
 - `src/runtime/tool-batch.ts` — plan/permission pre-pass/execution/finish_task/result messages/file indexing/auto-verify
 - `src/runtime/state.ts` — explicit `RuntimeState` for history/todos/goals/peer wakes/abort hooks/permission/usage/accounting
 - `src/runtime/state.ts` — `TurnState` for finish_task + auto-verify; `RuntimeState` also holds bootstrap services/config/connectors (Phase 5b)
+- `src/cli/slash/*` — slash handlers by domain + dispatcher (`repl.ts` keeps parse + dispatch only)
 - `src/coordination/auto-receipt.ts` — pure auto-receipt/CC plan (queryLoop only executes it)
 - `src/coordination/group-protocol.ts`, `ask-dedupe.ts` — wake/ACK/CC/ask-budget decisions
 - `src/security/permission-mode.ts` — `ask` / `accept-edits` / `bypass` policy
@@ -88,9 +90,11 @@ src/runtime/state.ts     # explicit session/turn state object (replaces module g
 - `finishRequested/finishSummary/finishStatus/verifyFailures/verifyStepKey` moved into explicit `TurnState` (`createTurnState()`), shared by queryLoop + tool-batch.
 - Residual: the incremental reset helper list (`resetHistory`, `resetAutonomyState`, `resetAskState`, …) is kept for test compatibility until tests switch to fresh state; error classification/recovery remains in queryLoop.
 
-### Phase 6 — checkpoint/rewind/slash command split
-- Move slash command handlers out of `repl.ts` into domain modules (memory, sessions, groups, skills, debug/metrics).
-- Keep `repl.ts` as bootstrap + dispatch/readline.
+### Phase 6 — slash command split (done)
+- Handlers moved to `src/cli/slash/{sessions,memory,coordination,workflows,runtime,index,context}.ts`; `repl.ts` `slash()` only parses + calls `dispatchSlash` with injected log/colors/state/telemetry/callbacks.
+- `/help`, `/memory`, `/skills`+`/install`, `/sessions`+`/session`+`/checkpoint`+`/fork`+`/rewind`+`/history`+`/tasks`, `/instances`+`/groups`+`/group-sync`+`/send`, `/switch`+`/diff`+`/sandbox`+`/metrics`+`/debug`, `/resume`+`/recipe`, dynamic workflow triggers + unknown suggestions preserved.
+- `slash-commands.test.ts` (6 tests) covers handlers; `session-switch-disabled` passes through the dispatcher; 6 slash modules added to coverage gates (19 total).
+- Residual: incremental reset helper list; error classification/recovery in queryLoop; some service fields still `any`; handler tests do not exercise `/switch` browser launch, `/fork`/`/rewind` success paths, or `/debug` fresh start (covered indirectly/no network).
 
 ## Guardrails
 

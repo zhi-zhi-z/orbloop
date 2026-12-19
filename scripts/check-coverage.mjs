@@ -30,6 +30,12 @@ export const THRESHOLDS = {
   "src/runtime/model-call.ts": { lines: 90, branches: 80, functions: 95 },
   "src/runtime/tool-batch.ts": { lines: 90, branches: 65, functions: 95 },
   "src/runtime/state.ts": { lines: 95, branches: 95, functions: 100 },
+  "src/cli/slash/index.ts": { lines: 90, branches: 80, functions: 95 },
+  "src/cli/slash/memory.ts": { lines: 75, branches: 45, functions: 95 },
+  "src/cli/slash/coordination.ts": { lines: 75, branches: 55, functions: 95 },
+  "src/cli/slash/sessions.ts": { lines: 65, branches: 45, functions: 95 },
+  "src/cli/slash/runtime.ts": { lines: 50, branches: 50, functions: 95 },
+  "src/cli/slash/workflows.ts": { lines: 50, branches: 30, functions: 95 },
 };
 
 function normalizePath(p) {

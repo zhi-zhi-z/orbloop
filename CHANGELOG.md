@@ -2,7 +2,7 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
-## [Unreleased]
+## [1.3.0] — 2026-12-20
 
 ### Changed / internal
 
@@ -32,14 +32,19 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
   - Per-turn `finishRequested/finishSummary/finishStatus/verifyFailures/verifyStepKey` moved into explicit `TurnState` (`createTurnState()`), shared by queryLoop and tool-batch; `finish_task` control state no longer passed as 5 loose fields.
   - `src/repl.ts` **3250 → 3212 lines**; `queryLoop` **439 → 426 lines**; `runtime/state.ts` 240 lines; top-level `let` 0.
   - Remaining: incremental reset helpers (`resetHistory`/`resetAutonomyState`/`resetAskState`…) kept for test compatibility; error classification/recovery still in queryLoop.
-- **Coverage gates extended** to `runtime/prompt.ts`, `runtime/post-turn.ts`, `runtime/model-call.ts`, `runtime/tool-batch.ts` and `runtime/state.ts` (13 modules total); mutation checks extended with tool-batch permission-prepass, finish_task todo-clear, runtime-state permission-mode and finish_task TurnState mutants (11 checks).
+- **Phase 6 slash-command split** (behavior-preserving):
+  - `src/cli/slash/` domain modules (7 files, 547 lines): `sessions.ts` (help/clear/exit, sessions/session/checkpoint/fork/rewind/history/tasks), `memory.ts` (memory/skills/install), `coordination.ts` (instances/groups/group-sync/send), `workflows.ts` (resume/recipe/dynamic workflow fallback/unknown suggestion), `runtime.ts` (switch/diff/sandbox/metrics/debug), `index.ts` dispatcher, `context.ts` types.
+  - `repl.ts` `slash()` is now only parse + `dispatchSlash()` with injected log/colors/state/telemetry/callbacks; output ordering and `/session` disabled behavior preserved.
+  - `src/repl.ts` **3212 → 2897 lines**; `queryLoop` unchanged at 426 lines; top-level `let` 0.
+  - `slash-commands.test.ts` covers handler dispatch across all domains; `session-switch-disabled` still passes through the new dispatcher.
+- **Coverage gates extended** to the 6 slash modules plus runtime modules (19 modules total); mutation checks remain 11 (finish_task/TurnState/runtime-state/tool-batch/prompt/model-call/provider/config/redact/write).
 
 ### Verification
 
-- `tests2`：430 tests / 418 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过（120 turns + 20 group cycles）。
-- Coverage (main, post-Phase 5b): 76.13% lines / 75.33% branches / 73.17% functions；`runtime/prompt.ts` 99.14/82.72/100；`runtime/post-turn.ts` 99.15/86.11/100；`runtime/model-call.ts` 100/88.23/100；`runtime/tool-batch.ts` 93.55/71.27/100；`runtime/state.ts` 100/100/100；`repl.ts` 55.13/65.71/61.36 (moved-out lines; trend only).
+- `tests2`：436 tests / 424 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过（120 turns + 20 group cycles）。
+- Coverage (v1.3.0): 77.10% lines / 75.00% branches / 73.68% functions；`runtime/prompt.ts` 99.14/82.72/100；`runtime/post-turn.ts` 99.15/86.11/100；`runtime/model-call.ts` 100/88.23/100；`runtime/tool-batch.ts` 93.55/71.27/100；`runtime/state.ts` 100/100/100；`cli/slash/index.ts` 100/89.65/100；`repl.ts` 60.78/67.78/61.36 (moved-out lines; trend only).
 - `npm run test:mutation`: 11/11 mutants killed.
-- **No release tag for this entry**: Phases 2–5 are internal refactoring with no behavior change; `v1.2.1` remains the latest release. Will ship with the next user-visible/Phase 6 release.
+- **Released as v1.3.0**: Phases 2–6 are internal refactoring with no behavior change; upgrade from v1.2.1 is behavior-compatible.
 
 ## [1.2.1] — 2026-12-19
 
