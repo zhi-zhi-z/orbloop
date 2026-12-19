@@ -9,6 +9,40 @@
 // defaults (tests/reset), and all fields are explicit + typed here.
 // =============================================================================
 
+import { autoVerify } from "../verify/auto-verify.js";
+import type { ToolRegistry } from "../tools/registry.js";
+import type { ToolExecutor } from "../tools/executor.js";
+import type { WorkflowRegistry } from "../workflows/registry.js";
+import type { WorkflowEngine } from "../orchestration/workflow-engine.js";
+import type { SubtaskRegistry } from "../orchestration/subtasks.js";
+import type { SlashParser } from "../cli/slash-parser.js";
+import type { SkillInstaller } from "../cli/skill-installer.js";
+import type { JitPermissionManager } from "../security/jit-permissions.js";
+import type { DebugServer } from "../observability/debug-server.js";
+import type { Blackboard } from "../coordination/blackboard.js";
+import type { AgentContract } from "../types/agents.js";
+import type * as groups from "../coordination/groups.js";
+
+/** Per-turn control state shared by queryLoop and the tool-batch module. */
+export interface TurnState {
+  finishRequested: boolean;
+  finishSummary: string;
+  finishStatus: string;
+  verifyFailures: number;
+  verifyStepKey: string;
+}
+
+export function createTurnState(init?: Partial<TurnState>): TurnState {
+  return {
+    finishRequested: false,
+    finishSummary: "",
+    finishStatus: "done",
+    verifyFailures: 0,
+    verifyStepKey: "",
+    ...(init ?? {}),
+  };
+}
+
 export interface RuntimeState {
   // ---- conversation / turn ----
   conversationHistory: any[];
@@ -50,6 +84,58 @@ export interface RuntimeState {
   persistentRole: string | undefined;
   persistentUsage: any;
   _askChain: Promise<unknown>;
+
+  // ---- bootstrap services / config / connectors (Phase 5b) ----
+  autoVerifyFn: any;
+  engineSink: ((ev: any) => void) | null;
+  autonomyRunner: any;
+  backgroundTaskBusy: boolean;
+  autonomyTimer: any;
+  lastAutoAt: number;
+  lastPatrolAt: number;
+  lastChangeFp: string;
+  lastMessageWakeAt: number;
+  autonomyTurnTimes: number[];
+  permissionDelegate: any;
+  askUserDelegate: any;
+  config: any;
+  provider: any;
+  model: string;
+  sessionId: string;
+  instanceName: string;
+  bus: any;
+  transcript: any;
+  memoryStorage: any;
+  memoryExtractor: any;
+  projectIndexer: any;
+  checkpointManager: any;
+  skillRegistry: any;
+  workflowRegistry: WorkflowRegistry;
+  toolRegistry: ToolRegistry;
+  toolExecutor: ToolExecutor;
+  subtaskRegistry: SubtaskRegistry | null;
+  workflowEngine: WorkflowEngine | null;
+  lifecycle: any;
+  agentRegistry: any;
+  allContracts: AgentContract[];
+  slashParser: SlashParser;
+  skillInstaller: SkillInstaller;
+  projectIndex: any;
+  _mainRl: any;
+  git: any;
+  debugServer: DebugServer | null;
+  blackboard: Blackboard | null;
+  inbox: any;
+  responder: any;
+  myGroupContext: groups.Membership | null;
+  hookRegistry: any;
+  jitPermissions: JitPermissionManager;
+  isExiting: boolean;
+  taskRegistry: any;
+  promptHistory: any;
+  bashSandbox: any;
+  virtualFS: any;
+  compactionCache: any;
 }
 
 export function createRuntimeState(): RuntimeState {
@@ -90,6 +176,57 @@ export function createRuntimeState(): RuntimeState {
     persistentRole: undefined,
     persistentUsage: { cumulative: null, last: null },
     _askChain: Promise.resolve(),
+
+    autoVerifyFn: autoVerify,
+    engineSink: null,
+    autonomyRunner: null,
+    backgroundTaskBusy: false,
+    autonomyTimer: null,
+    lastAutoAt: 0,
+    lastPatrolAt: 0,
+    lastChangeFp: "",
+    lastMessageWakeAt: 0,
+    autonomyTurnTimes: [],
+    permissionDelegate: null,
+    askUserDelegate: null,
+    config: undefined as any,
+    provider: undefined as any,
+    model: "",
+    sessionId: "",
+    instanceName: "",
+    bus: undefined as any,
+    transcript: undefined as any,
+    memoryStorage: undefined as any,
+    memoryExtractor: undefined as any,
+    projectIndexer: undefined as any,
+    checkpointManager: undefined as any,
+    skillRegistry: undefined as any,
+    workflowRegistry: undefined as any,
+    toolRegistry: undefined as any,
+    toolExecutor: undefined as any,
+    subtaskRegistry: null,
+    workflowEngine: null,
+    lifecycle: undefined as any,
+    agentRegistry: undefined as any,
+    allContracts: [],
+    slashParser: undefined as any,
+    skillInstaller: undefined as any,
+    projectIndex: null,
+    _mainRl: null,
+    git: null,
+    debugServer: null,
+    blackboard: null,
+    inbox: null,
+    responder: null,
+    myGroupContext: null,
+    hookRegistry: undefined as any,
+    jitPermissions: undefined as any,
+    isExiting: false,
+    taskRegistry: undefined as any,
+    promptHistory: undefined,
+    bashSandbox: undefined as any,
+    virtualFS: undefined as any,
+    compactionCache: undefined as any,
   };
 }
 

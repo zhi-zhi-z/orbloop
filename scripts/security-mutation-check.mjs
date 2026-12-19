@@ -89,6 +89,13 @@ const MUTATIONS = [
     to: 'permissionModeAutoAllow("ask", toolName)',
     test: "tests2/permission-mode.test.ts",
   },
+  {
+    name: "finish_task TurnState disconnected",
+    file: "src/runtime/tool-batch.ts",
+    from: "turn.finishRequested = true;",
+    to: "turn.finishRequested = false;",
+    test: "tests2/completion.test.ts",
+  },
 ];
 
 let failed = 0;

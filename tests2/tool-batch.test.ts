@@ -7,6 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runToolBatch } from "../src/runtime/tool-batch.js";
+import { createTurnState } from "../src/runtime/state.js";
 
 function baseInput(overrides: Record<string, any> = {}): any {
   const state: any = {
@@ -34,6 +35,7 @@ function baseInput(overrides: Record<string, any> = {}): any {
   };
   const input: any = {
     state,
+    turn: overrides.turn ?? createTurnState(),
     toolCalls: overrides.toolCalls ?? [],
     isAutonomous: false,
     sessionId: "batch-session",
@@ -81,14 +83,10 @@ function baseInput(overrides: Record<string, any> = {}): any {
     setTodoList: (list: any[]) => { state.todoList = list; },
     setActiveGoal: (goal: string) => { state.activeGoal = goal; },
     setGoalRow: (row: any) => { state.goalRow = row; },
-    finishRequested: false,
-    finishSummary: "",
-    finishStatus: "done",
-    verifyFailures: 0,
-    verifyStepKey: "",
     saveSessionState: (quiet?: boolean) => { state.saved.push(!!quiet); },
     ...overrides,
   };
+  state.turn = input.turn;
   return { input, state };
 }
 
@@ -144,7 +142,7 @@ test("plan/permission/concurrency: dangerous denied, safe executes, boxes/messag
     "batch:done",
     "abort:clear",
   ]);
-  assert.equal(res.finishRequested, false);
+  assert.equal(state.turn.finishRequested, false);
   assert.deepEqual(res.modifiedFiles, []);
 });
 
@@ -188,9 +186,9 @@ test("finish_task control tool: clears live todo/goal, updates registry, never r
     todoList: todos,
   });
   const res = await runToolBatch(input);
-  assert.equal(res.finishRequested, true);
-  assert.equal(res.finishStatus, "blocked");
-  assert.equal(res.finishSummary, "blocked by api");
+  assert.equal(state.turn.finishRequested, true);
+  assert.equal(state.turn.finishStatus, "blocked");
+  assert.equal(state.turn.finishSummary, "blocked by api");
   assert.deepEqual(state.tools, [], "finish_task never reaches shared executor");
   assert.deepEqual(state.todoList, []);
   assert.equal(state.activeGoal, "");
@@ -212,14 +210,13 @@ test("auto-verify: failure feeds back; second failure on same step cancels/block
     toolExecutor: { execute: async () => ({ success: true, output: "written", modifiedFiles: ["/tmp/fake-cwd/a.ts"] }) },
     todoList: todos,
     autoVerify: async () => vres,
-    verifyFailures: 1,
-    verifyStepKey: "7",
+    turn: createTurnState({ verifyFailures: 1, verifyStepKey: "7" }),
   });
   const res = await runToolBatch(input);
   assert.equal(state.verifyFail.length, 1);
   assert.equal(state.verifyPass.length, 0);
-  assert.equal(res.verifyFailures, 2);
-  assert.equal(res.verifyStepKey, "7");
+  assert.equal(state.turn.verifyFailures, 2);
+  assert.equal(state.turn.verifyStepKey, "7");
   assert.equal(state.todoList[0].status, "cancelled", "step cancelled after two failures");
   assert.deepEqual(state.taskUpdates, [["7", "failed", undefined, "auto-verify failed twice"]]);
   assert.ok(state.events.some((e: any) => e[0] === "AUTO_VERIFY_BLOCKED" && e[1].step === 7));
@@ -238,12 +235,11 @@ test("auto-verify: first failure only counts; pass resets the counter", async ()
     toolExecutor: { execute: async () => ({ success: true, output: "written", modifiedFiles: ["/tmp/fake-cwd/a.ts"] }) },
     todoList: [{ id: 3, content: "step", status: "in_progress" }],
     autoVerify: async () => ({ ran: true, pass: false, summary: "lint failed", errors: ["e1"] }),
-    verifyFailures: 0,
-    verifyStepKey: "",
+    turn: createTurnState({ verifyFailures: 0, verifyStepKey: "" }),
   });
   const r1 = await runToolBatch(first.input);
-  assert.equal(r1.verifyFailures, 1);
-  assert.equal(r1.verifyStepKey, "3");
+  assert.equal(first.state.turn.verifyFailures, 1);
+  assert.equal(first.state.turn.verifyStepKey, "3");
   assert.equal(first.state.todoList[0].status, "in_progress", "first failure does not cancel");
   assert.equal(first.state.taskUpdates.length, 0);
   assert.ok(first.state.messages.some((m: any) => m.role === "system" && /This is step 3: step/.test(m.content)));
@@ -253,12 +249,11 @@ test("auto-verify: first failure only counts; pass resets the counter", async ()
     toolExecutor: { execute: async () => ({ success: true, output: "written", modifiedFiles: ["/tmp/fake-cwd/a.ts"] }) },
     todoList: [{ id: 3, content: "step", status: "in_progress" }],
     autoVerify: async () => ({ ran: true, pass: true, summary: "checks passed", errors: [] }),
-    verifyFailures: 1,
-    verifyStepKey: "3",
+    turn: createTurnState({ verifyFailures: 1, verifyStepKey: "3" }),
   });
   const r2 = await runToolBatch(pass.input);
-  assert.equal(r2.verifyFailures, 0);
-  assert.equal(r2.verifyStepKey, "");
+  assert.equal(pass.state.turn.verifyFailures, 0);
+  assert.equal(pass.state.turn.verifyStepKey, "");
   assert.equal(pass.state.verifyPass.length, 1);
   assert.equal(pass.state.verifyFail.length, 0);
   assert.equal(pass.state.messages.some((m: any) => m.role === "system"), false);

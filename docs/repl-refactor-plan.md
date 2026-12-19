@@ -1,22 +1,22 @@
 # `repl.ts` / `queryLoop` refactor plan (incremental)
 
-Status: **Phases 1–5a complete** (v1.2.1 + unreleased Phase 2/3/4/5a); Phase 5b next. `repl.ts` is still the bootstrap/wiring monolith, but prompt, post-turn, model-call, tool-batch and the turn/loop/permission state now live in dedicated modules. Treating raw line count as the only target would still be the wrong metric.
+Status: **Phases 1–5 complete** (v1.2.1 + unreleased Phase 2/3/4/5); Phase 6 next. All top-level mutable `let`s in `repl.ts` are gone; bootstrap wiring remains, with runtime state/services/turn control in dedicated modules. Treating raw line count as the only target would still be the wrong metric.
 
-## Baseline (2026-12-20, after Phase 5a RuntimeState migration)
+## Baseline (2026-12-20, after Phase 5b RuntimeState/TurnState completion)
 
 | Metric | Value |
 |---|---|
-| `src/repl.ts` lines | **3250** (Phases 2–5a moved ~540 lines out + state migration) |
-| `queryLoop` span | L1047–L1486 (**439 lines**) |
-| top-level `let` lines | **37** (down from 63: 30 `let` variables + 3 mutable consts moved to `RuntimeState`) |
-| remaining top-level mutable state | bootstrap services/config/connectors (`config`, `provider`, `toolRegistry`, `inbox`, `blackboard`, delegates, autonomy timers, …) + mutable request/queue chains now in state |
-| `repl.ts` coverage | **55.66% lines / 65.71% branches / 61.36% funcs** (moved-out lines; trend only) |
+| `src/repl.ts` lines | **3212** (Phases 2–5 moved ~540 lines out + all mutable state) |
+| `queryLoop` span | L1022–L1448 (**426 lines**) |
+| top-level `let` lines | **0** (down from 63: 50+ variables + 3 mutable consts moved to `RuntimeState`; turn control in `TurnState`) |
+| remaining top-level mutable state | none via `let`; `RuntimeState` owns services/config/connectors, turn/loop/permission state and accounting |
+| `repl.ts` coverage | **55.13% lines / 65.71% branches / 61.36% funcs** (moved-out lines; trend only) |
 | `runtime/prompt.ts` | 469 lines; **99.14% / 82.72% / 100%** |
 | `runtime/post-turn.ts` | 118 lines; **99.15% / 86.11% / 100%** |
 | `runtime/model-call.ts` | 197 lines; **100% / 88.23% / 100%** |
 | `runtime/tool-batch.ts` | 300 lines; **93.7% / 71.27% / 100%** |
-| `runtime/state.ts` | 103 lines; **100% / 100% / 100%** |
-| total `tests2` coverage | **76.03% lines / 75.32% branches / 73.14% funcs** |
+| `runtime/state.ts` | 240 lines; **100% / 100% / 100%** |
+| total `tests2` coverage | **76.13% lines / 75.33% branches / 73.17% funcs** |
 
 Coverage baseline command: `npm run test:coverage` (c8; output in `coverage/`, nightly artifact; per-module gates in `scripts/check-coverage.mjs`). See `tests2/README.md` for full per-area numbers.
 
@@ -27,6 +27,7 @@ Coverage baseline command: `npm run test:coverage` (c8; output in `coverage/`, n
 - `src/runtime/model-call.ts` — AbortController/stream/text/tool/usage/abort detection/token-cache logs/telemetry/persistent usage
 - `src/runtime/tool-batch.ts` — plan/permission pre-pass/execution/finish_task/result messages/file indexing/auto-verify
 - `src/runtime/state.ts` — explicit `RuntimeState` for history/todos/goals/peer wakes/abort hooks/permission/usage/accounting
+- `src/runtime/state.ts` — `TurnState` for finish_task + auto-verify; `RuntimeState` also holds bootstrap services/config/connectors (Phase 5b)
 - `src/coordination/auto-receipt.ts` — pure auto-receipt/CC plan (queryLoop only executes it)
 - `src/coordination/group-protocol.ts`, `ask-dedupe.ts` — wake/ACK/CC/ask-budget decisions
 - `src/security/permission-mode.ts` — `ask` / `accept-edits` / `bypass` policy
@@ -82,11 +83,10 @@ src/runtime/state.ts     # explicit session/turn state object (replaces module g
 - 30 top-level `let` variables + 3 mutable const singletons migrated; top-level `let` lines 63 → 37. `createRuntimeState()`/`resetRuntimeState()` provide fresh defaults; seam mutators write through (`runtime-state.test.ts`).
 - Mutation covers disconnected permission-mode state reads; existing loop/permission/abort/group tests pass unchanged.
 
-### Phase 5b — remaining services/config + turn-local state (next)
-- Remaining 37 `let` lines are bootstrap wiring: config/provider/model/session, registries/executors, memory/transcript/checkpoint, inbox/blackboard/responder/groups, hook/JIT/registry, CLI tools (bash/FS/compaction), delegates and autonomy timers.
-- Move them behind a `RuntimeServices`/extended state created in `bootstrap()` and passed to handlers; keep pure constants read-only.
-- Move per-call `finishRequested/finishSummary/finishStatus/verifyFailures/verifyStepKey` into an explicit `TurnState` (currently queryLoop locals returned by `tool-batch`).
-- Remove the growing reset helper list (`resetHistory`, `resetAutonomyState`, `resetAskState`, …) once tests use fresh state.
+### Phase 5b — services/config + turn-local state (done)
+- Remaining 50 top-level `let` variables (bootstrap wiring/services/config/connectors, delegates, autonomy timers, registries/tools, memory/transcript/checkpoint, inbox/blackboard/responder/groups, hook/JIT, CLI tools) migrated into `RuntimeState`; top-level `let` lines 37 → 0. Key service fields are typed; the rest remain `any` pending further narrowing.
+- `finishRequested/finishSummary/finishStatus/verifyFailures/verifyStepKey` moved into explicit `TurnState` (`createTurnState()`), shared by queryLoop + tool-batch.
+- Residual: the incremental reset helper list (`resetHistory`, `resetAutonomyState`, `resetAskState`, …) is kept for test compatibility until tests switch to fresh state; error classification/recovery remains in queryLoop.
 
 ### Phase 6 — checkpoint/rewind/slash command split
 - Move slash command handlers out of `repl.ts` into domain modules (memory, sessions, groups, skills, debug/metrics).

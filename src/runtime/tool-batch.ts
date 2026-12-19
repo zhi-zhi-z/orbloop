@@ -23,6 +23,7 @@ import {
   snapshotDirTree,
   diffDirTree,
 } from "../session/file-index.js";
+import type { TurnState } from "./state.js";
 
 export interface ToolBatchPlanItem {
   tc: any;
@@ -69,20 +70,12 @@ export interface ToolBatchInput {
   setTodoList: (list: any[]) => void;
   setActiveGoal: (goal: string) => void;
   setGoalRow: (row: any) => void;
-  finishRequested: boolean;
-  finishSummary: string;
-  finishStatus: string;
-  verifyFailures: number;
-  verifyStepKey: string;
+  /** Per-turn control/verify state shared with queryLoop. */
+  turn: TurnState;
   saveSessionState: (quiet?: boolean) => void;
 }
 
 export interface ToolBatchResult {
-  finishRequested: boolean;
-  finishSummary: string;
-  finishStatus: string;
-  verifyFailures: number;
-  verifyStepKey: string;
   modifiedFiles: string[];
   results: any[];
 }
@@ -90,7 +83,7 @@ export interface ToolBatchResult {
 export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResult> {
   const cwd = input.cwd ?? process.cwd();
   const maxConcurrent = input.maxConcurrentTools ?? 6;
-  let { finishRequested, finishSummary, finishStatus, verifyFailures, verifyStepKey } = input;
+  const turn = input.turn;
 
   // ---- permission pre-pass (serial) → concurrent execution ----
   const plan: ToolBatchPlanItem[] = input.toolCalls.map((tc: any) => {
@@ -151,10 +144,10 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
       } else if (item.finish) {
         // Control tool: never reaches the shared executor (workers can't
         // finish the coordinator's task).
-        finishRequested = true;
-        finishSummary = String((item.tc.args as any)?.summary ?? "").slice(0, 1000);
-        finishStatus = String((item.tc.args as any)?.status ?? "done").trim().toLowerCase() === "blocked" ? "blocked" : "done";
-        if (finishStatus === "blocked") input.logEvent("TASK_BLOCKED", { summary: finishSummary });
+        turn.finishRequested = true;
+        turn.finishSummary = String((item.tc.args as any)?.summary ?? "").slice(0, 1000);
+        turn.finishStatus = String((item.tc.args as any)?.status ?? "done").trim().toLowerCase() === "blocked" ? "blocked" : "done";
+        if (turn.finishStatus === "blocked") input.logEvent("TASK_BLOCKED", { summary: turn.finishSummary });
         // An explicit finish ends the plan: stale pending rows must not
         // trigger the continuation guard on the next turn.
         for (const t of input.getTodoList()) {
@@ -162,14 +155,14 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
             String(t.id),
             t.status === "completed" ? "completed" : "failed",
             undefined,
-            t.status === "completed" ? undefined : (finishStatus === "blocked" ? "finish_task:blocked" : "finish_task"),
+            t.status === "completed" ? undefined : (turn.finishStatus === "blocked" ? "finish_task:blocked" : "finish_task"),
           );
         }
         input.setTodoList([]);
         input.setActiveGoal("");
         input.setGoalRow(null);
         try { input.emitEngine({ type: "todo", todos: [] }); } catch { /* desktop event is best-effort */ }
-        r = { success: true, output: `Task ${finishStatus === "blocked" ? "blocked" : "finished"}: ${finishSummary}` };
+        r = { success: true, output: `Task ${turn.finishStatus === "blocked" ? "blocked" : "finished"}: ${turn.finishSummary}` };
       } else {
         const taskAborts = new Set<() => void>();
         const toolStart = Date.now();
@@ -263,9 +256,9 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
           let blocked = false;
           if (currentStep) {
             const key = String(currentStep.id);
-            verifyFailures = key === verifyStepKey ? verifyFailures + 1 : 1;
-            verifyStepKey = key;
-            if (verifyFailures >= 2) {
+            turn.verifyFailures = key === turn.verifyStepKey ? turn.verifyFailures + 1 : 1;
+            turn.verifyStepKey = key;
+            if (turn.verifyFailures >= 2) {
               // Two failed verifications on the same plan step: stop letting
               // the model loop on it — cancel the step and surface the block.
               currentStep.status = "cancelled";
@@ -283,8 +276,8 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
               : " Fix these errors, then continue the current task (do not replace the goal).";
           input.messages.push({ role: "system", content: `${vres.summary}\n${vres.errors.join("\n")}\nThis step failed verification.${stepNote}` });
         } else if (vres.ran) {
-          verifyFailures = 0;
-          verifyStepKey = "";
+          turn.verifyFailures = 0;
+          turn.verifyStepKey = "";
           input.onVerifyPass(vres);
         }
       } catch { /* never break the loop on verify failure */ }
@@ -293,7 +286,7 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
     stopSpinner();
     input.onBatchDone();
     input.setToolAbortGlobal(null);
-    return { finishRequested, finishSummary, finishStatus, verifyFailures, verifyStepKey, modifiedFiles, results };
+    return { modifiedFiles, results };
   } catch (e) {
     try { stopSpinner(); } catch { /* best-effort */ }
     input.setToolAbortGlobal(null);

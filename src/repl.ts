@@ -82,7 +82,7 @@ import { prepareTurnPrompt } from "./runtime/prompt.js";
 import { runPostTurn } from "./runtime/post-turn.js";
 import { runModelCall } from "./runtime/model-call.js";
 import { runToolBatch } from "./runtime/tool-batch.js";
-import { runtimeState } from "./runtime/state.js";
+import { runtimeState, createTurnState } from "./runtime/state.js";
 import {
   registerSessionFile,
   registerBashCommand,
@@ -130,7 +130,6 @@ function ln(s:string){(ENGINE_MODE?process.stderr:process.stdout).write(s+"\n")}
 /** Process-wide real telemetry: LLM/tool/compression metrics + bounded audit ring. */
 const telemetry = new TelemetryCollector();
 /** Auto-verify implementation; overridable from the test seam. */
-let autoVerifyFn: typeof autoVerify = autoVerify;
 /** Hard cap for the dynamic context block (chars). Env override for tests/tuning. */
 const DYNAMIC_PROMPT_BUDGET_CHARS = (() => {
   const n = parseInt(process.env["OUROBOROS_DYNAMIC_PROMPT_BUDGET"] ?? "6000", 10);
@@ -141,9 +140,9 @@ const DYNAMIC_PROMPT_BUDGET_CHARS = (() => {
 /** Append an event to the session transcript (no-op if not initialized). Never throws. */
 function logEvent(type: string, payload: any): void {
   try { telemetry.recordEvent(type, payload); } catch { /* telemetry must never break the loop */ }
-  if (!transcript) return;
+  if (!runtimeState.transcript) return;
   try {
-    transcript.append({ eventId: randomUUID(), type: type as any, timestamp: performance.now(), sessionId, causalChainId: randomUUID(), payload } as any);
+    runtimeState.transcript.append({ eventId: randomUUID(), type: type as any, timestamp: performance.now(), sessionId: runtimeState.sessionId, causalChainId: randomUUID(), payload } as any);
   } catch { /* transcript must never break the loop */ }
 }
 
@@ -179,13 +178,12 @@ export type EngineEvent =
   | { type: "notify"; message: string }
   | { type: "error"; message: string };
 
-let engineSink: ((ev: EngineEvent) => void) | null = null;
 /** Attach a streaming event sink (used by the desktop engine child). null = CLI no-op. */
 export function setEngineSink(sink: ((ev: EngineEvent) => void) | null): void {
-  engineSink = sink;
+  runtimeState.engineSink = sink;
 }
 function emitEngine(ev: EngineEvent): void {
-  engineSink?.(ev);
+  runtimeState.engineSink?.(ev);
 }
 
 /** Surface an engine-side failure to the desktop chat as an ⚠ system message
@@ -201,17 +199,15 @@ function errToChat(msg: string): void {
  *  engine's FIFO and pumps it through the full engine protocol — state, tool_use,
  *  done, idle events all reach the desktop. null = CLI, where the controller is inert. */
 export type AutonomyRunner = (input: string, opts?: { source?: "user" | "autonomous" }) => void;
-let autonomyRunner: AutonomyRunner | null = null;
 export function setAutonomyRunner(runner: AutonomyRunner | null): void {
-  autonomyRunner = runner;
+  runtimeState.autonomyRunner = runner;
 }
 /** True while an autonomous query is queued/running in the engine. The Responder's
  *  isBusy() gate consults this too, so it can never start a concurrent LLM call
  *  against the autonomous turn (mainQueryActive latches a moment later, but the
  *  runner sets this synchronously to close that window). */
-let backgroundTaskBusy = false;
 export function setBackgroundBusy(b: boolean): void {
-  backgroundTaskBusy = b;
+  runtimeState.backgroundTaskBusy = b;
 }
 
 /**
@@ -260,12 +256,11 @@ const AUTONOMY_POLL_MS = (() => {
   const n = parseInt(process.env["OUROBOROS_AUTONOMY_POLL_MS"] ?? "4000", 10);
   return Number.isFinite(n) && n > 0 ? n : 4000;
 })();
-let autonomyTimer: ReturnType<typeof setInterval> | null = null;
-let lastAutoAt = 0;   // last autonomous round (message/patrol/always) — resets on restart, acceptable
-let lastPatrolAt = 0; // last patrol round
-let lastChangeFp = ""; // last seen change fingerprint (7×24 mode)
-let lastMessageWakeAt = 0; // last on-message wake (cooldown)
-let autonomyTurnTimes: number[] = []; // rolling-hour wake timestamps (per-process cap)
+   // last autonomous round (message/patrol/always) — resets on restart, acceptable
+ // last patrol round
+ // last seen change fingerprint (7×24 mode)
+ // last on-message wake (cooldown)
+ // rolling-hour wake timestamps (per-process cap)
  // peers whose message woke THIS autonomous turn
  // lead dispatched work but has not called group_report
 const recentAsks = new Map<string, number>(); // target+question → last ask time (loop guard)
@@ -273,9 +268,9 @@ const askBudget = createAskTurnBudget(); // per-turn ask count/target cap (reset
 
 /** Start the autonomy poller. Inert in CLI mode (no runner) and on re-entry. */
 export function startAutonomyController(): void {
-  if (autonomyTimer || !ENGINE_MODE) return;
-  autonomyTimer = setInterval(() => { try { autonomyTick(); } catch { /* never break the loop */ } }, AUTONOMY_POLL_MS);
-  autonomyTimer.unref?.();
+  if (runtimeState.autonomyTimer || !ENGINE_MODE) return;
+  runtimeState.autonomyTimer = setInterval(() => { try { autonomyTick(); } catch { /* never break the loop */ } }, AUTONOMY_POLL_MS);
+  runtimeState.autonomyTimer.unref?.();
 }
 
 /** A compact fingerprint of "observable change" for 7×24 mode: unread notes +
@@ -284,24 +279,24 @@ export function startAutonomyController(): void {
 function autonomyChangeFingerprint(): string {
   const parts: string[] = [];
   try {
-    const notes = (inbox?.readOwnInbox(false) ?? []).filter((m: any) => m.type !== "ask" && m.type !== "reply" && noteWakes(m));
+    const notes = (runtimeState.inbox?.readOwnInbox(false) ?? []).filter((m: any) => m.type !== "ask" && m.type !== "reply" && noteWakes(m));
     if (notes.length > 0) parts.push(`notes:${notes.map((n: any) => n.id).join(",")}`);
-    if (myGroupContext) {
-      const memberSids = new Set(groups.getGroup(myGroupContext.groupId)?.members.map((m) => m.sessionId) ?? []);
-      for (const o of blackboard?.list() ?? []) {
+    if (runtimeState.myGroupContext) {
+      const memberSids = new Set(groups.getGroup(runtimeState.myGroupContext.groupId)?.members.map((m) => m.sessionId) ?? []);
+      for (const o of runtimeState.blackboard?.list() ?? []) {
         if (!memberSids.has(o.sessionId)) continue;
         parts.push(`${o.sessionId}:${o.state}:${o.lastTask || ""}:${o.lastResult || ""}`);
       }
     }
-    if ((subtaskRegistry?.listRunning().length ?? 0) > 0) parts.push("subtasks");
+    if ((runtimeState.subtaskRegistry?.listRunning().length ?? 0) > 0) parts.push("subtasks");
   } catch { /* best-effort */ }
   return parts.join("|");
 }
 
 /** Build the Chinese autonomous-turn directive (role-aware escalation rules). */
 function buildAutonomyDirective(source: "message" | "patrol" | "always", notes: any[]): string {
-  const isLead = myGroupContext?.role === "lead";
-  const groupName = (() => { try { return groups.getGroup(myGroupContext!.groupId)?.name ?? ""; } catch { return ""; } })();
+  const isLead = runtimeState.myGroupContext?.role === "lead";
+  const groupName = (() => { try { return groups.getGroup(runtimeState.myGroupContext!.groupId)?.name ?? ""; } catch { return ""; } })();
   const noteLines = notes.map((m: any) => `- [${m.from.name}@${m.from.device}] ${String(m.text).slice(0, 200)}`).join("\n");
   const round = source === "message" ? "MESSAGE" : source === "patrol" ? "PATROL" : "AUTONOMOUS-CYCLE";
   const wakeNote =
@@ -331,40 +326,40 @@ ${protocolRule}
 
 /** One autonomy tick: decide whether to wake, then push a turn via the runner. */
 function autonomyTick(): void {
-  if (!ENGINE_MODE || !autonomyRunner) return; // CLI / runner-not-wired → inert
+  if (!ENGINE_MODE || !runtimeState.autonomyRunner) return; // CLI / runner-not-wired → inert
   if (runtimeState.mainQueryActive) return;                 // a user query is running or queued
-  if (!myGroupContext) return;                 // only grouped agents self-run
+  if (!runtimeState.myGroupContext) return;                 // only grouped agents self-run
   let g: groups.AgentGroup | null = null;
-  try { g = groups.getGroup(myGroupContext.groupId); } catch { return; }
+  try { g = groups.getGroup(runtimeState.myGroupContext.groupId); } catch { return; }
   if (!g) return;
   const auto = groups.groupAutonomy(g);
   if (auto.mode === "off") return;
   // Members are strictly reactive: only the lead runs patrol/always cycles.
-  if (auto.mode !== "on-message" && myGroupContext.role !== "lead") return;
+  if (auto.mode !== "on-message" && runtimeState.myGroupContext.role !== "lead") return;
 
   const now = Date.now();
 
   // Finalize guard: the lead dispatched work and members are all idle, but the
   // lead never called group_report. Nudge it once instead of leaving the boss
   // with "dispatched / waiting" as the last message.
-  if (runtimeState.pendingGroupFinalize && myGroupContext.role === "lead") {
-    const members = g.members.filter((m) => m.sessionId !== sessionId);
-    const live = new Map((blackboard?.list() ?? []).map((o: any) => [String(o.sessionId), String(o.state ?? "idle")]));
+  if (runtimeState.pendingGroupFinalize && runtimeState.myGroupContext.role === "lead") {
+    const members = g.members.filter((m) => m.sessionId !== runtimeState.sessionId);
+    const live = new Map((runtimeState.blackboard?.list() ?? []).map((o: any) => [String(o.sessionId), String(o.state ?? "idle")]));
     const allIdle = members.length > 0 && members.every((m) => live.get(m.sessionId) !== "reasoning");
     const budget = groupSpendLastHour(g.id, now);
     if (allIdle && budget.turns < auto.maxTurnsPerHour && budget.tokens < auto.maxTokensPerHour) {
       runtimeState.pendingGroupFinalize = false;
       runtimeState.pendingWakePeers = [];
       runtimeState.groupReportCalledThisTurn = false;
-      lastAutoAt = now;
-      autonomyTurnTimes = pruneHour([...autonomyTurnTimes, now], now);
-      try { autonomyRunner("[FINALIZE] 组员都已空闲，但你还没有收口。调用 ouroboros:group_report 一次，用一段话汇报结果与交付物路径；不要发进度消息。", { source: "autonomous" }); } catch { /* never break */ }
+      runtimeState.lastAutoAt = now;
+      runtimeState.autonomyTurnTimes = pruneHour([...runtimeState.autonomyTurnTimes, now], now);
+      try { runtimeState.autonomyRunner("[FINALIZE] 组员都已空闲，但你还没有收口。调用 ouroboros:group_report 一次，用一段话汇报结果与交付物路径；不要发进度消息。", { source: "autonomous" }); } catch { /* never break */ }
       return;
     }
   }
 
   let notes: any[] = [];
-  try { notes = (inbox?.readOwnInbox(false) ?? []).filter((m: any) => m.type !== "ask" && m.type !== "reply" && noteWakes(m)); } catch { return; }
+  try { notes = (runtimeState.inbox?.readOwnInbox(false) ?? []).filter((m: any) => m.type !== "ask" && m.type !== "reply" && noteWakes(m)); } catch { return; }
 
   // Trigger priority: message > patrol > always-cycle. At most one round per tick.
   let source: "message" | "patrol" | "always" | null = null;
@@ -372,25 +367,25 @@ function autonomyTick(): void {
   if (notes.length > 0) {
     if (!canWakeOnMessage({
       now,
-      lastAt: lastMessageWakeAt,
+      lastAt: runtimeState.lastMessageWakeAt,
       cooldownMs: auto.onMessageCooldownSec * 1000,
-      turnTimes: autonomyTurnTimes,
+      turnTimes: runtimeState.autonomyTurnTimes,
       maxTurnsPerHour: auto.maxTurnsPerHour,
     })) return; // leave notes unread; next poll retries cheaply
     source = "message";
   } else if (auto.mode === "patrol") {
     fp = autonomyChangeFingerprint();
-    if (cycleDue({ mode: "patrol", role: myGroupContext.role, now, lastAt: lastPatrolAt, intervalMs: auto.patrolIntervalMin * 60_000, currentFp: fp, lastFp: lastChangeFp })) {
+    if (cycleDue({ mode: "patrol", role: runtimeState.myGroupContext.role, now, lastAt: runtimeState.lastPatrolAt, intervalMs: auto.patrolIntervalMin * 60_000, currentFp: fp, lastFp: runtimeState.lastChangeFp })) {
       source = "patrol";
     }
   } else if (auto.mode === "always") {
     fp = autonomyChangeFingerprint();
-    if (cycleDue({ mode: "always", role: myGroupContext.role, now, lastAt: lastAutoAt, intervalMs: auto.alwaysCooldownMin * 60_000, currentFp: fp, lastFp: lastChangeFp })) {
+    if (cycleDue({ mode: "always", role: runtimeState.myGroupContext.role, now, lastAt: runtimeState.lastAutoAt, intervalMs: auto.alwaysCooldownMin * 60_000, currentFp: fp, lastFp: runtimeState.lastChangeFp })) {
       source = "always";
     }
   }
   if (!source) return;
-  if (pruneHour(autonomyTurnTimes, now).length >= auto.maxTurnsPerHour) return;
+  if (pruneHour(runtimeState.autonomyTurnTimes, now).length >= auto.maxTurnsPerHour) return;
   const usage = groupSpendLastHour(g.id, now);
   if (usage.turns >= auto.maxTurnsPerHour || usage.tokens >= auto.maxTokensPerHour) return;
 
@@ -408,21 +403,20 @@ function autonomyTick(): void {
   }
   runtimeState.groupReportCalledThisTurn = false;
 
-  lastAutoAt = now;
-  if (source === "message") lastMessageWakeAt = now;
-  if (source === "patrol") lastPatrolAt = now;
-  if (fp) lastChangeFp = fp;
-  autonomyTurnTimes = pruneHour([...autonomyTurnTimes, now], now);
-  try { autonomyRunner(buildAutonomyDirective(source, notes), { source: "autonomous" }); } catch { /* never break */ }
+  runtimeState.lastAutoAt = now;
+  if (source === "message") runtimeState.lastMessageWakeAt = now;
+  if (source === "patrol") runtimeState.lastPatrolAt = now;
+  if (fp) runtimeState.lastChangeFp = fp;
+  runtimeState.autonomyTurnTimes = pruneHour([...runtimeState.autonomyTurnTimes, now], now);
+  try { runtimeState.autonomyRunner(buildAutonomyDirective(source, notes), { source: "autonomous" }); } catch { /* never break */ }
 }
 
 /** Decision returned by the permission delegate; mirrors the CLI y/a/A/n prompt. */
 export type PermissionDecision = boolean | "session" | "all";
-let permissionDelegate: ((toolName: string, args: any) => Promise<PermissionDecision>) | null = null;
 /** Attach a decision callback for dangerous-tool prompts (desktop engine child).
  *  Without a delegate, the existing "non-interactive stdin → deny" fallback applies. */
 export function setPermissionDelegate(delegate: ((toolName: string, args: any) => Promise<PermissionDecision>) | null): void {
-  permissionDelegate = delegate;
+  runtimeState.permissionDelegate = delegate;
 }
 
 // ---- ask_user: blocking "ask the user a question" seam ----
@@ -438,9 +432,8 @@ export type AskOutcome =
   | { status: "cancelled"; reason: "user_cancel" | "timeout" };
 
 const MAX_ASK_QUESTIONS = 4;
-let askUserDelegate: ((questions: AskUserQuestion[], context?: string) => Promise<AskOutcome>) | null = null;
 export function setAskUserDelegate(fn: ((questions: AskUserQuestion[], context?: string) => Promise<AskOutcome>) | null): void {
-  askUserDelegate = fn;
+  runtimeState.askUserDelegate = fn;
 }
 
 /** Accept {questions:[...]}, a bare array, or a single question object → normalized
@@ -475,14 +468,14 @@ function normalizeAskQuestions(input: unknown): AskUserQuestion[] {
 
 /** Serialize ask_user delegate calls (concurrent asks → sequential dialogs). */
 function askUserSerial(questions: AskUserQuestion[], context?: string): Promise<AskOutcome> {
-  const run = runtimeState._askChain.then(() => askUserDelegate!(questions, context));
+  const run = runtimeState._askChain.then(() => runtimeState.askUserDelegate!(questions, context));
   runtimeState._askChain = run.then(() => {}, () => {});
   return run;
 }
 
 /** Sync this instance's cross-process blackboard entry (multi-open awareness). */
 export function setInstanceState(state: string, currentTask?: string): void {
-  blackboard?.sync({ state: state as any, currentTask: currentTask ?? "" } as any);
+  runtimeState.blackboard?.sync({ state: state as any, currentTask: currentTask ?? "" } as any);
 }
 
 /** Re-derive group membership from group.yaml and push it to the blackboard.
@@ -490,16 +483,16 @@ export function setInstanceState(state: string, currentTask?: string): void {
  *  spawn → addMember → groupSync) picks up Group Context + the cross-group gate
  *  without a restart. Returns the current membership (null = ungrouped). */
 export function syncGroupContext(): groups.Membership | null {
-  myGroupContext = groups.getMembershipBySessionId(sessionId);
+  runtimeState.myGroupContext = groups.getMembershipBySessionId(runtimeState.sessionId);
   // Adopt the ROSTER name as this instance's blackboard identity — the roster is
   // the single source of truth for grouped agents. Without this, a member whose
   // launch-time instance name drifted from its roster entry would be listed under
   // the wrong name in other agents' ouroboros:instances / /instances view while
   // Group Context calls it by its roster name.
-  const patch: Record<string, unknown> = { groupId: myGroupContext?.groupId, role: myGroupContext?.role };
-  if (myGroupContext) patch.name = myGroupContext.name;
-  blackboard?.sync(patch as any);
-  return myGroupContext;
+  const patch: Record<string, unknown> = { groupId: runtimeState.myGroupContext?.groupId, role: runtimeState.myGroupContext?.role };
+  if (runtimeState.myGroupContext) patch.name = runtimeState.myGroupContext.name;
+  runtimeState.blackboard?.sync(patch as any);
+  return runtimeState.myGroupContext;
 }
 
 /** Current cross-group policy for THIS instance (base-config toggles, default
@@ -509,8 +502,8 @@ export function syncGroupContext(): groups.Membership | null {
  *  is fetched on demand. */
 function currentGroupPolicy(): { allowViewOthers: boolean; allowMessageOthers: boolean } {
   try {
-    if (myGroupContext) {
-      const g0 = groups.getGroup(myGroupContext.groupId);
+    if (runtimeState.myGroupContext) {
+      const g0 = groups.getGroup(runtimeState.myGroupContext.groupId);
       if (g0) return groups.groupPolicy(g0);
     }
   } catch { /* keep open defaults */ }
@@ -525,9 +518,9 @@ function stampOwnerMeta(): void {
   const agentId = process.env.OUROBOROS_AGENT_ID;
   if (!agentId) return;
   try {
-    const mPath = dataPath("sessions", sessionId, "meta.json");
+    const mPath = dataPath("sessions", runtimeState.sessionId, "meta.json");
     const meta = JSON.parse(readFileSync(mPath, "utf-8")) as Record<string, unknown>;
-    meta.owner = { agentId, name: instanceName };
+    meta.owner = { agentId, name: runtimeState.instanceName };
     writeFileSync(mPath, JSON.stringify(meta, null, 2), "utf-8");
   } catch { /* best-effort — never break boot or rename */ }
 }
@@ -539,7 +532,7 @@ function stampOwnerMeta(): void {
 
 function loadPersistentRole(): void {
   try {
-    const mPath = dataPath("sessions", sessionId, "meta.json");
+    const mPath = dataPath("sessions", runtimeState.sessionId, "meta.json");
     const meta = JSON.parse(readFileSync(mPath, "utf-8")) as { role?: unknown };
     if (typeof meta?.role === "string") runtimeState.persistentRole = meta.role;
   } catch { /* meta.json may not exist yet */ }
@@ -552,7 +545,7 @@ function stampRoleMeta(): void {
   const role = process.env.OUROBOROS_ROLE;
   if (role === undefined) return;
   try {
-    const mPath = dataPath("sessions", sessionId, "meta.json");
+    const mPath = dataPath("sessions", runtimeState.sessionId, "meta.json");
     const meta = JSON.parse(readFileSync(mPath, "utf-8")) as Record<string, unknown>;
     meta.role = role;
     writeFileSync(mPath, JSON.stringify(meta, null, 2), "utf-8");
@@ -566,7 +559,7 @@ function stampRoleMeta(): void {
 
 function loadPersistentUsage(): void {
   try {
-    const mPath = dataPath("sessions", sessionId, "meta.json");
+    const mPath = dataPath("sessions", runtimeState.sessionId, "meta.json");
     const meta = JSON.parse(readFileSync(mPath, "utf-8")) as { usage?: typeof runtimeState.persistentUsage };
     if (meta?.usage) {
       runtimeState.persistentUsage.cumulative = meta.usage.cumulative ?? null;
@@ -577,7 +570,7 @@ function loadPersistentUsage(): void {
 
 function persistUsageMeta(): void {
   try {
-    const mPath = dataPath("sessions", sessionId, "meta.json");
+    const mPath = dataPath("sessions", runtimeState.sessionId, "meta.json");
     const meta = JSON.parse(readFileSync(mPath, "utf-8")) as Record<string, unknown>;
     meta.usage = runtimeState.persistentUsage;
     writeFileSync(mPath, JSON.stringify(meta, null, 2), "utf-8");
@@ -593,21 +586,21 @@ function persistUsageMeta(): void {
 function setInstanceName(name: string): void {
   const clean = (name ?? "").trim().slice(0, 40);
   if (!clean) return;
-  instanceName = clean;
-  if (myGroupContext) { syncGroupContext(); return; } // roster name wins for grouped
-  try { blackboard?.sync({ name: clean }); } catch {}
-  try { inbox?.setName?.(clean); } catch {}
+  runtimeState.instanceName = clean;
+  if (runtimeState.myGroupContext) { syncGroupContext(); return; } // roster name wins for grouped
+  try { runtimeState.blackboard?.sync({ name: clean }); } catch {}
+  try { runtimeState.inbox?.setName?.(clean); } catch {}
   stampOwnerMeta();
 }
 
 /** Publish this instance's telemetry snapshot for the cross-instance /api/metrics view. */
 function writeCurrentMetrics(stateOverride?: string): void {
-  if (!sessionId) return;
+  if (!runtimeState.sessionId) return;
   try {
-    const me = blackboard?.me();
+    const me = runtimeState.blackboard?.me();
     writeMetricsSnapshot(dataPath("instances"), makeMetricsSnapshot({
-      sessionId,
-      name: instanceName || me?.name || sessionId.slice(0, 8),
+      sessionId: runtimeState.sessionId,
+      name: runtimeState.instanceName || me?.name || runtimeState.sessionId.slice(0, 8),
       device: me?.device || "",
       state: stateOverride ?? me?.state ?? "idle",
       metrics: telemetry.getMetrics(),
@@ -622,12 +615,12 @@ function writeCurrentMetrics(stateOverride?: string): void {
  */
 function sessionGcTick(reason: string): void {
   try {
-    const gc = config.garbageCollection;
+    const gc = runtimeState.config.garbageCollection;
     const r = runSessionGc({
       sessionsDir: dataPath("sessions"),
       instancesDir: dataPath("instances"),
-      protectedSessionIds: [sessionId],
-      maxSessionSizeBytes: config.storage.maxSessionSizeBytes,
+      protectedSessionIds: [runtimeState.sessionId],
+      maxSessionSizeBytes: runtimeState.config.storage.maxSessionSizeBytes,
       sessionRetentionDays: gc.sessionRetentionDays,
       keepRecentSessions: gc.keepRecentSessions,
       maxTotalSessionBytes: gc.maxTotalSessionBytes,
@@ -656,26 +649,18 @@ function sessionGcTick(reason: string): void {
 export async function finalizeQuery(input: string, loopResult: string): Promise<void> {
   if (loopResult && loopResult.length > 100) {
     try {
-      memoryExtractor?.extract({ taskDescription: input, userInput: input, workerResult: loopResult, agentId: "coordinator", sessionId });
-      memoryStorage?.flushToDisk();
+      runtimeState.memoryExtractor?.extract({ taskDescription: input, userInput: input, workerResult: loopResult, agentId: "coordinator", sessionId: runtimeState.sessionId });
+      runtimeState.memoryStorage?.flushToDisk();
     } catch { /* memory extraction must never break query completion */ }
   }
   saveSessionState();
-  blackboard?.sync({ state: "idle", currentTask: "", lastTask: input.slice(0, 120), lastResult: String(loopResult ?? "").slice(0, 300) } as any);
+  runtimeState.blackboard?.sync({ state: "idle", currentTask: "", lastTask: input.slice(0, 120), lastResult: String(loopResult ?? "").slice(0, 300) } as any);
   syncSubtasks();
   writeCurrentMetrics("idle");
 }
 
 // ---- State ----
-let config:ReturnType<typeof loadConfig>,provider:any,model:string,sessionId:string;
-let instanceName = ""; // this instance's display name (OUROBOROS_INSTANCE_NAME; runtime-renameable)
-let bus:EventBus,transcript:TranscriptWriter,memoryStorage:MemoryStorage,memoryExtractor:MemoryExtractor;
-let projectIndexer:ProjectIndexer,checkpointManager:CheckpointManager;
-let skillRegistry:SkillRegistry,workflowRegistry:WorkflowRegistry,toolRegistry:ToolRegistry,toolExecutor:ToolExecutor;
-let subtaskRegistry:SubtaskRegistry|null=null;
-let workflowEngine:WorkflowEngine|null=null;
-let lifecycle:AgentLifecycleManager,agentRegistry:AgentRegistry,allContracts:AgentContract[];
-let slashParser:SlashParser,skillInstaller:SkillInstaller;
+ // this instance's display name (OUROBOROS_INSTANCE_NAME; runtime-renameable)
 /** The coordinator model's REAL context window (tokens) — resolved from config at
  *  boot (`modelOverrides[…].contextWindow` / `model.contextWindow`). The token
  *  ring and the pre-call auto-compaction gate divide by this, NOT by maxTokens×2.
@@ -693,28 +678,18 @@ function setToolAbortGlobalHook(fn: (()=>void)|null): void { runtimeState.toolAb
 /** Test-only kill switch for both compression paths; production default stays on. */
 /** Consecutive identical tool+args calls after which the loop hard-stops. */
 const REPEATED_TOOL_CALL_LIMIT = 5;
-let projectIndex: any = null; // Cached project index for system prompt
-let _mainRl: readline.Interface | null = null;
-let git: GitIntegration | null = null; // git integration (lazy init)
-let debugServer: DebugServer | null = null; // HTTP observability server (/debug)
-let blackboard: Blackboard | null = null; // cross-instance status (multi-open awareness)
-let inbox: Inbox | null = null;
-let responder: Responder | null = null; // cross-instance messaging
+ // Cached project index for system prompt
+ // git integration (lazy init)
+ // HTTP observability server (/debug)
+ // cross-instance status (multi-open awareness)
+ // cross-instance messaging
 /** This instance's agent-group membership (coordination/groups.ts), null = ungrouped. */
-let myGroupContext: groups.Membership | null = null;
 // Newly wired modules
-let hookRegistry: HookRegistry;
-let jitPermissions: JitPermissionManager;
 /** JIT tokens issued per granted tool (keyed by fqn, or "*" for allow-all). */
 const jitTokenByTool = new Map<string, import("./security/jit-permissions.js").JitToken>();
  // recipes.autoLearn — set from config in main()
  // recipes.sessionAutoLearn — set from config in main()
-let isExiting = false; // guard: session-end summary must not run twice
-let taskRegistry: TaskRegistry;
-let promptHistory: PromptHistory;
-let bashSandbox: BashSandbox;
-let virtualFS: VirtualFileSystem;
-let compactionCache: CompactionCache;
+ // guard: session-end summary must not run twice
 
 // ---- Agent Visualization ----
 const SOURCE_COLORS:Record<string,string>={builtin:"\x1b[35m", "claude-code":"\x1b[36m", openclaw:"\x1b[33m", mcp:"\x1b[32m", generated:"\x1b[34m"};
@@ -752,7 +727,7 @@ function renderAgentPanel():string{
 /** Issue a signed JIT token for a granted tool (mirrors the CLI prompt's grant). */
 function grantJitToken(scope: "one-shot" | "session", tool: string, reason?: string): void {
   try {
-    const tok = jitPermissions?.request("coordinator", tool, reason ?? "User granted", scope);
+    const tok = runtimeState.jitPermissions?.request("coordinator", tool, reason ?? "User granted", scope);
     if (tok) jitTokenByTool.set(tool, tok);
   } catch { /* JIT must never block the permission prompt */ }
 }
@@ -773,9 +748,9 @@ async function askPermission(toolName: string, args: any, mainRl: readline.Inter
   }
   // Engine mode (desktop): delegate the prompt instead of reading stdin. Maps the
   // desktop's allow/session/all decision onto the same JIT tokens + permissionCache.
-  if (permissionDelegate) {
+  if (runtimeState.permissionDelegate) {
     let decision: PermissionDecision = false;
-    try { decision = await permissionDelegate(toolName, args); } catch { return false; }
+    try { decision = await runtimeState.permissionDelegate(toolName, args); } catch { return false; }
     if (decision === "all") { runtimeState.permissionCache.add("*"); grantJitToken("session", "*", "Granted via desktop (all)"); return true; }
     if (decision === "session") { runtimeState.permissionCache.add(toolName); grantJitToken("session", toolName.replace(/_/g, ":"), "Granted via desktop (always)"); return true; }
     if (decision === true) { grantJitToken("one-shot", toolName.replace(/_/g, ":"), "Granted via desktop"); return true; }
@@ -842,10 +817,10 @@ function askPermissionLocked(toolName: string, args: any, mainRl: readline.Inter
 const MAX_CONCURRENT_TOOLS = 6;
 
 function resolveToolFqn(name: string): string {
-  if (toolRegistry.resolve(name)) return name;
+  if (runtimeState.toolRegistry.resolve(name)) return name;
   const alt = name.replace(/:/g, "_");
-  if (toolRegistry.resolve(alt)) return alt;
-  const fuzzy = toolRegistry.listAll().find(t => t.fqn.replace(/:/g, "_") === alt);
+  if (runtimeState.toolRegistry.resolve(alt)) return alt;
+  const fuzzy = runtimeState.toolRegistry.listAll().find(t => t.fqn.replace(/:/g, "_") === alt);
   return fuzzy ? fuzzy.fqn : name;
 }
 
@@ -861,7 +836,7 @@ const WORKER_EXCLUDED_TOOLS = new Set([
   "ouroboros:finish_task",
 ]);
 function workerToolDefs(): any[] {
-  return (toolRegistry?.listAll() ?? [])
+  return (runtimeState.toolRegistry?.listAll() ?? [])
     .filter(t => t.fqn.startsWith("ouroboros:") && !t.dangerous && !WORKER_EXCLUDED_TOOLS.has(t.fqn))
     .map(t => {
       const props: Record<string, any> = {};
@@ -891,14 +866,14 @@ async function realOnDelegate(
   tools: string[],
   _budget?: any,
 ): Promise<{ summary: string; confidence: string; success: boolean; tokensUsed?: number }> {
-  if (!subtaskRegistry) return { summary: "Delegation unavailable (subtasks not initialized).", confidence: "low", success: false };
+  if (!runtimeState.subtaskRegistry) return { summary: "Delegation unavailable (subtasks not initialized).", confidence: "low", success: false };
   const wrapped = `[Recipe step agent: ${agentId}]\n\n${task}`;
-  const ticket = subtaskRegistry.spawn(wrapped, tools);
+  const ticket = runtimeState.subtaskRegistry.spawn(wrapped, tools);
   if (!ticket) return { summary: "Delegation rejected (worker concurrency cap reached).", confidence: "low", success: false };
-  let state = subtaskRegistry.poll(ticket);
+  let state = runtimeState.subtaskRegistry.poll(ticket);
   while (state && state.status === "running") {
     await new Promise((r) => setTimeout(r, 400));
-    state = subtaskRegistry.poll(ticket);
+    state = runtimeState.subtaskRegistry.poll(ticket);
   }
   if (!state) return { summary: "(worker lost)", confidence: "low", success: false };
   if (state.status === "failed") return { summary: state.error || "step failed", confidence: "low", success: false, tokensUsed: state.tokensUsed };
@@ -930,8 +905,8 @@ function gitExecRetry(cmd: string, tries = 5): string {
 /** Publish current running subtasks to the blackboard. Never throws. */
 function syncSubtasks(): void {
   try {
-    const running = subtaskRegistry?.listRunning() ?? [];
-    blackboard?.sync({ activeSubtasks: running.map((s: any) => ({ ticketId: s.ticketId, task: String(s.task || "").slice(0, 80) })) });
+    const running = runtimeState.subtaskRegistry?.listRunning() ?? [];
+    runtimeState.blackboard?.sync({ activeSubtasks: running.map((s: any) => ({ ticketId: s.ticketId, task: String(s.task || "").slice(0, 80) })) });
   } catch { /* best-effort */ }
 }
 
@@ -984,7 +959,7 @@ function renderTodos():string{
 
 // ---- Status Bar ----
 function status(state:string):void{
-  if (state === "idle" || state === "reasoning") blackboard?.sync({ state: state as any });
+  if (state === "idle" || state === "reasoning") runtimeState.blackboard?.sync({ state: state as any });
   if (state !== "idle") return;
   const f=Math.floor(runtimeState.ctxUsage*10);
   const bar = `${runtimeState.ctxUsage>0.9?A.r:runtimeState.ctxUsage>0.8?A.y:A.g}${"█".repeat(f)}${A.dim}${"░".repeat(10-f)}${A.R}`;
@@ -1052,7 +1027,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   // Per-turn ask budget: reset for every turn (user or autonomous).
   resetAskTurnBudget(askBudget);
   let autonomousTokens = 0;
-  const allTools=toolRegistry?.listAll()??[];
+  const allTools=runtimeState.toolRegistry?.listAll()??[];
   // Autonomous turns expose ONLY the restricted read-only + messaging set — the
   // LLM cannot even see (let alone call) write/edit/bash/delegate tools.
   const mkTools=()=>{
@@ -1066,23 +1041,23 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   const prepared = prepareTurnPrompt({
     input,
     isAutonomous,
-    sessionId,
-    instanceName,
+    sessionId: runtimeState.sessionId,
+    instanceName: runtimeState.instanceName,
     envRole: process.env["OUROBOROS_ROLE"] || "",
     persistentRole: runtimeState.persistentRole ?? "",
-    config,
+    config: runtimeState.config,
     activeGoal: runtimeState.activeGoal,
     activeGoalSession: runtimeState.activeGoalSession,
     goalRow: runtimeState.goalRow,
     todoList: runtimeState.todoList,
     conversationHistory: runtimeState.conversationHistory,
-    askEnabled: askUserDelegate !== null,
-    memoryStorage,
-    skillInstaller,
-    subtaskRegistry,
-    inbox,
-    blackboard,
-    myGroupContext,
+    askEnabled: runtimeState.askUserDelegate !== null,
+    memoryStorage: runtimeState.memoryStorage,
+    skillInstaller: runtimeState.skillInstaller,
+    subtaskRegistry: runtimeState.subtaskRegistry,
+    inbox: runtimeState.inbox,
+    blackboard: runtimeState.blackboard,
+    myGroupContext: runtimeState.myGroupContext,
     groups,
     groupPolicy: currentGroupPolicy(),
     toolDefs: builtinTools,
@@ -1102,11 +1077,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   let consecutiveEmptyTurns = 0; // Loop escape detection
   let cleanExit = false; // P2: only learn from clean task completions
   let continuationNudges = 0; // bounded "you still have pending work" pushes
-  let finishRequested = false; // model explicitly called ouroboros:finish_task
-  let finishSummary = "";
-  let finishStatus = "done"; // "done" | "blocked"
-  let verifyFailures = 0; // consecutive failures on the same plan step
-  let verifyStepKey = "";
+  const turn = createTurnState(); // finish_task + auto-verify control state
 
   const ap=renderAgentPanel();if(ap)ln(ap);
   const hasActive=runtimeState.todoList.some(t=>t.status!=="completed");
@@ -1197,9 +1168,9 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         }
         runtimeState.lastCompressionEvents = [];
         if (runtimeState.compressionEnabled && shouldCompress(estTokens, ctxWin, 0.85)) {
-          if (compactionCache) {
-            compactionCache.mark(0, "system_prompt");
-            for (let i = Math.max(0, messages.length - 6); i < messages.length; i++) compactionCache.mark(i, "recent_messages");
+          if (runtimeState.compactionCache) {
+            runtimeState.compactionCache.mark(0, "system_prompt");
+            for (let i = Math.max(0, messages.length - 6); i < messages.length; i++) runtimeState.compactionCache.mark(i, "recent_messages");
           }
           // Escalating pipeline: L1 truncate → L2 snip → L3 microcompact →
           // L4 episode collapse → L5 model summary. Each layer only runs when
@@ -1208,7 +1179,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
             ctxWin,
             estimatedTokens: estTokens,
             taskDescription: input,
-            provider,
+            provider: runtimeState.provider,
           });
           runtimeState.lastCompressionEvents = res.events;
           if (res.compressed) {
@@ -1229,7 +1200,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       } catch { /* compression must never break the loop */ }
       if (stepNum > 1) ln(""); // visually separate each turn's LLM output block
       const model = await runModelCall({
-        provider,
+        provider: runtimeState.provider,
         messages,
         systemPrompt,
         temperature: runtimeState.coordTemp,
@@ -1304,15 +1275,15 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       const batch = await runToolBatch({
         toolCalls,
         isAutonomous,
-        sessionId,
-        myGroupContext,
+        sessionId: runtimeState.sessionId,
+        myGroupContext: runtimeState.myGroupContext,
         groups,
-        toolRegistry,
-        toolExecutor,
+        toolRegistry: runtimeState.toolRegistry,
+        toolExecutor: runtimeState.toolExecutor,
         autonomousToolFqns: AUTONOMOUS_TOOL_FQNS,
         resolveToolFqn,
-        askPermission: (toolName, args) => askPermission(toolName, args, _mainRl!),
-        askPermissionLocked: (toolName, args) => _mainRl ? askPermissionLocked(toolName, args, _mainRl) : Promise.resolve(false),
+        askPermission: (toolName, args) => askPermission(toolName, args, runtimeState._mainRl!),
+        askPermissionLocked: (toolName, args) => runtimeState._mainRl ? askPermissionLocked(toolName, args, runtimeState._mainRl) : Promise.resolve(false),
         printInBox,
         printOutBox,
         sanitizeToolOutput,
@@ -1325,7 +1296,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         onBatchDone: () => { p("\n\x1b[K"); },
         setToolAbortGlobal: setToolAbortGlobalHook,
         isGlobalAborted: () => runtimeState.globalLoopAborted,
-        autoVerify: autoVerifyFn,
+        autoVerify: runtimeState.autoVerifyFn,
         onVerifyFail: (vres) => {
           ln(`  ${A.r}⚠ ${vres.summary}${A.R}`);
           vres.errors.slice(0, 6).forEach((e: string) => ln(`  ${A.D}${e.slice(0, 140)}${A.R}`));
@@ -1337,28 +1308,19 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         messages,
         cwd: process.cwd(),
         maxConcurrentTools: MAX_CONCURRENT_TOOLS,
-        taskRegistry,
+        taskRegistry: runtimeState.taskRegistry,
         getTodoList: () => runtimeState.todoList,
         setTodoList: (list) => { runtimeState.todoList = list; },
         setActiveGoal: (goal) => { runtimeState.activeGoal = goal; },
         setGoalRow: (row) => { runtimeState.goalRow = row; },
-        finishRequested,
-        finishSummary,
-        finishStatus,
-        verifyFailures,
-        verifyStepKey,
+        turn,
         saveSessionState,
       });
-      finishRequested = batch.finishRequested;
-      finishSummary = batch.finishSummary;
-      finishStatus = batch.finishStatus;
-      verifyFailures = batch.verifyFailures;
-      verifyStepKey = batch.verifyStepKey;
       // Explicit completion: the model called ouroboros:finish_task. End the
       // turn now instead of spending another LLM call guessing from text.
-      if (finishRequested) {
+      if (turn.finishRequested) {
         cleanExit = true;
-        if (finishSummary) finalText = finalText || finishSummary;
+        if (turn.finishSummary) finalText = finalText || turn.finishSummary;
         break;
       }
 
@@ -1432,8 +1394,8 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 	      telemetry.recordError(rootCause);
 	      errToChat(`模型调用失败、重试后仍无效：${rootCause}（${errMsg.slice(0,160)}）。`);
 	      try {
-	        memoryStorage?.write({ fact: `Avoid: ${rootCause}`, category: "correction", scope: `project:${sessionId}`, source: { agentId: "coordinator", sessionId }, confidence: "auto_high" } as any);
-	        memoryStorage?.flushToDisk();
+	        runtimeState.memoryStorage?.write({ fact: `Avoid: ${rootCause}`, category: "correction", scope: `project:${runtimeState.sessionId}`, source: { agentId: "coordinator", sessionId: runtimeState.sessionId }, confidence: "auto_high" } as any);
+	        runtimeState.memoryStorage?.flushToDisk();
 	      } catch {}
 	      break;
 	    }
@@ -1459,16 +1421,16 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     isAutonomous,
     input,
     finalText,
-    finishSummary,
+    finishSummary: turn.finishSummary,
     cleanExit,
     persistedTurn,
     autoLearnEnabled: runtimeState.autoLearnEnabled,
-    workflowRegistry,
+    workflowRegistry: runtimeState.workflowRegistry,
     pendingWakePeers: runtimeState.pendingWakePeers,
-    sessionId,
-    myGroupContext,
+    sessionId: runtimeState.sessionId,
+    myGroupContext: runtimeState.myGroupContext,
     groups,
-    inbox,
+    inbox: runtimeState.inbox,
     emitEngine,
     todoList: runtimeState.todoList,
     renderTodos,
@@ -1487,14 +1449,14 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 // Track user inputs for conversation context
 
 function saveSessionState(quiet = false){
-  const dir = dataPath("sessions", sessionId);
+  const dir = dataPath("sessions", runtimeState.sessionId);
   if(!fexists(dir)) { try { mkdirSyncFS(dir, { recursive: true }); } catch { return; } }
   const statePath = join(dir,"session-state.json");
   const recentConversation = runtimeState.userInputs.slice(-10).map((inp,i)=>({role:"user",content:inp}));
-  const tasks = taskRegistry?.getAllTasks?.() ?? [];
-  const state = {savedAt:new Date().toISOString(),sessionId,model,conversationHistory:runtimeState.conversationHistory.slice(-40),userInputs:runtimeState.userInputs.slice(-20),memoryCounts:memoryStorage?.counts(),activeAgentCount:runtimeState.activeAgents,ctxUsage: runtimeState.ctxUsage,tokenRate: runtimeState.tokenRate,goal:runtimeState.activeGoal,todos:runtimeState.todoList,tasks};
+  const tasks = runtimeState.taskRegistry?.getAllTasks?.() ?? [];
+  const state = {savedAt:new Date().toISOString(),sessionId: runtimeState.sessionId,model: runtimeState.model,conversationHistory:runtimeState.conversationHistory.slice(-40),userInputs:runtimeState.userInputs.slice(-20),memoryCounts:runtimeState.memoryStorage?.counts(),activeAgentCount:runtimeState.activeAgents,ctxUsage: runtimeState.ctxUsage,tokenRate: runtimeState.tokenRate,goal:runtimeState.activeGoal,todos:runtimeState.todoList,tasks};
   try{writeFileSync(statePath,JSON.stringify(state,null,2),"utf-8");}catch{/* */};
-  if (!quiet) ln(`${A.D}Saved · ourob continue ${sessionId}${A.R}\n`);
+  if (!quiet) ln(`${A.D}Saved · ourob continue ${runtimeState.sessionId}${A.R}\n`);
 }
 
 /** Restore goal/plan/task table after a transcript resume. */
@@ -1505,10 +1467,10 @@ function applyRunState(sid: string): void {
   // loads it into a fresh sessionId, `continue` pins the old one. Binding to
   // `sid` would make the first queryLoop see activeGoalSession !== sessionId
   // and clear the restored goal.
-  runtimeState.activeGoalSession = sessionId;
+  runtimeState.activeGoalSession = runtimeState.sessionId;
   runtimeState.goalRow = null;
   runtimeState.todoList = s.todos.map((t) => ({ id: t.id, content: t.content, status: t.status }));
-  taskRegistry?.restore(s.tasks);
+  runtimeState.taskRegistry?.restore(s.tasks);
   if (runtimeState.todoList.length > 0) {
     const td = renderTodos();
     if (td) ln(td);
@@ -1516,7 +1478,7 @@ function applyRunState(sid: string): void {
 }
 
 /** Load a skill's full instructions, paging long content instead of cutting it. */
-function handleLoadSkill(a: any, installer: SkillInstaller | null | undefined = skillInstaller) {
+function handleLoadSkill(a: any, installer: SkillInstaller | null | undefined = runtimeState.skillInstaller) {
   const name = String(a?.skill_name ?? "").trim();
   if (!name) return { success: false, output: "", error: "skill_name is required." };
   const content = installer?.loadFullContent(name);
@@ -1537,7 +1499,7 @@ function handleLoadSkill(a: any, installer: SkillInstaller | null | undefined = 
  *    MAX_ASKS_PER_TARGET_PER_TURN per target (reset at queryLoop start).
  */
 async function handleAskTool(a: any) {
-  if (!inbox) return { success: false, output: "", error: "Coordination not initialized." };
+  if (!runtimeState.inbox) return { success: false, output: "", error: "Coordination not initialized." };
   const target = String(a.target || "").trim();
   const question = String(a.question || "").trim();
   if (!target || !question) return { success: false, output: "", error: "Provide both target and question." };
@@ -1549,7 +1511,7 @@ async function handleAskTool(a: any) {
   const blocked = askBudgetBlock(askBudget, target);
   if (blocked) return { success: false, output: "", error: blocked };
   const askedKind: InboxKind = a.kind ? noteKind({ kind: a.kind }) : "question";
-  const r = inbox.sendAsk(target, question, askedKind);
+  const r = runtimeState.inbox.sendAsk(target, question, askedKind);
   if (!r.ok || !r.thread) return { success: false, output: "", error: r.error || "ask failed" };
   // Only a successfully sent ask starts the 2-minute dedupe window; a transient
   // write failure must remain immediately retryable (and must not spend budget).
@@ -1560,14 +1522,14 @@ async function handleAskTool(a: any) {
   recordAskSent(askBudget, target);
   try { emitEngine({ type: "peer_message", direction: "out", peerName: target, peerSessionId: target, text: question, kind: askedKind, isReply: false }); } catch { /* best-effort */ }
   // Block up to 120s for the target's background responder to reply. Aborts with the loop.
-  const reply = await inbox.awaitReply(r.thread, 120_000, () => runtimeState.globalLoopAborted);
+  const reply = await runtimeState.inbox.awaitReply(r.thread, 120_000, () => runtimeState.globalLoopAborted);
   if (!reply) return { success: true, output: `Sent question to ${target}; no reply within 120s. Continue with what you have, or ask the user — do not retry the same instance in a loop.` };
   return { success: true, output: `Reply from ${target}: ${reply.text}` };
 }
 
 /** Lead-only final report — shared by the tool patch and the test seam. */
 function handleGroupReport(a: any) {
-  if (!myGroupContext || myGroupContext.role !== "lead") {
+  if (!runtimeState.myGroupContext || runtimeState.myGroupContext.role !== "lead") {
     return { success: false, output: "", error: "Only the group lead can send the final report." };
   }
   const text = String(a?.text ?? "").trim();
@@ -1579,7 +1541,7 @@ function handleGroupReport(a: any) {
 }
 /** Best-effort session-end summary (P3): ask the LLM to extract reusable workflows from the whole conversation. */
 async function summarizeSessionForRecipes(): Promise<void> {
-  if (!provider || !workflowRegistry) return;
+  if (!runtimeState.provider || !runtimeState.workflowRegistry) return;
   const transcript = buildSessionTranscript(runtimeState.conversationHistory);
   if (!transcript) return;
   ln(`  ${A.m}🧠${A.R} ${A.D}Summarizing session to learn reusable recipes...${A.R}`);
@@ -1587,7 +1549,7 @@ async function summarizeSessionForRecipes(): Promise<void> {
   const timer = setTimeout(() => ac.abort(), 45_000);
   let text = "";
   try {
-    const stream = provider.call({
+    const stream = runtimeState.provider.call({
       messages: [{ role: "user", content: transcript }],
       systemPrompt: SESSION_SUMMARY_SYSTEM,
       temperature: 0.2,
@@ -1600,16 +1562,16 @@ async function summarizeSessionForRecipes(): Promise<void> {
   } catch { /* abort or network error → best-effort */ }
   finally { clearTimeout(timer); }
   if (!text.trim()) return;
-  const learned = learnFromSession(workflowRegistry.listAll(), text, process.cwd());
+  const learned = learnFromSession(runtimeState.workflowRegistry.listAll(), text, process.cwd());
   for (const r of learned) {
     ln(`  ${A.m}🧠${A.R} ${r.action === "update" ? "updated" : "learned"} recipe: ${A.w}${r.trigger}${A.R} ${A.D}(${r.steps} steps)${A.R}`);
   }
-  if (learned.length) workflowRegistry.reload(process.cwd());
+  if (learned.length) runtimeState.workflowRegistry.reload(process.cwd());
 }
 
 async function saveSessionAndExit(): Promise<void> {
-  if (isExiting) return;
-  isExiting = true;
+  if (runtimeState.isExiting) return;
+  runtimeState.isExiting = true;
   if (runtimeState.sessionAutoLearnEnabled) {
     try { await summarizeSessionForRecipes(); } catch { /* never block exit */ }
   }
@@ -1619,9 +1581,9 @@ async function saveSessionAndExit(): Promise<void> {
 
 // ---- Slash Commands ----
 async function slash(input:string):Promise<boolean>{
-  const parsed=slashParser.parse(input);if(!parsed)return false;
+  const parsed=runtimeState.slashParser.parse(input);if(!parsed)return false;
   if(parsed.command==="/help"){
-    if(parsed.args[0]){const h=slashParser.renderHelp(parsed.args[0]);for(const l of h.split("\n"))ln(`  ${A.D}${l}${A.R}`);return true;}
+    if(parsed.args[0]){const h=runtimeState.slashParser.renderHelp(parsed.args[0]);for(const l of h.split("\n"))ln(`  ${A.D}${l}${A.R}`);return true;}
     // Built-in commands
     ln(`  ${A.w}${A.B}Commands${A.R}\n`);
     ln(`  ${A.w}/help${A.R}           ${A.D}Show this help${A.R}`);
@@ -1666,7 +1628,7 @@ async function slash(input:string):Promise<boolean>{
     if(sub==="migrate"){
       if(parsed.args.includes("--rollback")){
         const backup = parsed.args.find(a => a !== "--rollback");
-        const r = memoryStorage.rollbackLegacyMigration(backup);
+        const r = runtimeState.memoryStorage.rollbackLegacyMigration(backup);
         if(r.restored){
           ln(`  ${A.g}✓ Rolled back memory migration${A.R}`);
           ln(`  ${A.D}backup restored: ${r.backupPath} | removed session facts: ${r.removedSessionFacts} | cleared tombstones: ${r.clearedTombstones}${A.R}`);
@@ -1676,7 +1638,7 @@ async function slash(input:string):Promise<boolean>{
         return true;
       }
       const apply = parsed.args.includes("--apply");
-      const r = memoryStorage.migrateLegacy(apply);
+      const r = runtimeState.memoryStorage.migrateLegacy(apply);
       ln(`  ${A.w}Memory migration${apply ? "" : " (dry-run)"}${A.R}`);
       ln(`  ${A.D}legacy facts: ${r.legacyFacts} | shared/skipped: ${r.skippedShared} | migrated: ${r.migrated} | already: ${r.alreadyMigrated}${A.R}`);
       const sessions = Object.entries(r.bySession);
@@ -1689,7 +1651,7 @@ async function slash(input:string):Promise<boolean>{
       return true;
     }
     if(sub==="list"||sub==="recent"){
-      const memories = memoryStorage.query((parsed.args[1]||""), 10);
+      const memories = runtimeState.memoryStorage.query((parsed.args[1]||""), 10);
       if(memories.length===0){ln(`  ${A.D}No memories${A.R}`);return true;}
       ln(`  ${A.w}Recent memories:${A.R}`);
       for(const m of memories.slice(0, 15)){
@@ -1700,14 +1662,14 @@ async function slash(input:string):Promise<boolean>{
       return true;
     }
     if(sub==="count"||sub==="stats"){
-      const c=memoryStorage.counts();
+      const c=runtimeState.memoryStorage.counts();
       const memPath = dataPath("memory");
       ln(`  ${A.D}Working: ${c.working} | Long-term: ${c.longterm} | Path: ${memPath}${A.R}`);
       ln(`  ${A.D}Usage: /memory open [working|longterm]   /memory list [keyword]   /memory count   /memory migrate [--apply|--rollback]${A.R}`);
       return true;
     }
     // Default: show counts + hint
-    const c=memoryStorage.counts();
+    const c=runtimeState.memoryStorage.counts();
     ln(`  ${A.D}Working: ${c.working} | Long-term: ${c.longterm}${A.R}`);
     ln(`  ${A.D}/memory open [working|longterm] — edit in text editor${A.R}`);
     ln(`  ${A.D}/memory list [keyword] — show recent memories${A.R}`);
@@ -1715,18 +1677,18 @@ async function slash(input:string):Promise<boolean>{
     ln(`  ${A.D}/memory migrate --rollback [backup] — restore legacy file and undo migrated session facts${A.R}`);
     return true;
   }
-  if(parsed.command==="/checkpoint"){const c=checkpointManager.create({messages:runtimeState.conversationHistory.slice(),sharedState:{},budgets:{},label:`REPL-${Date.now()}`});ln(`  ${A.g}✓ Checkpoint: ${c.checkpointId}${A.R} ${A.D}(${runtimeState.conversationHistory.length} messages)${A.R}`);return true;}
+  if(parsed.command==="/checkpoint"){const c=runtimeState.checkpointManager.create({messages:runtimeState.conversationHistory.slice(),sharedState:{},budgets:{},label:`REPL-${Date.now()}`});ln(`  ${A.g}✓ Checkpoint: ${c.checkpointId}${A.R} ${A.D}(${runtimeState.conversationHistory.length} messages)${A.R}`);return true;}
   if(parsed.command==="/install"&&parsed.args[0]){const name=parsed.args[0];ln(`  ${A.y}Installing: ${name}...${A.R}`);
-    const meta=skillInstaller.installFromGitHub(name);if(meta){ln(`  ${A.g}✓ ${meta.name} — ${meta.description.slice(0,60)}${A.R}`);}else{ln(`  ${A.r}✕ Failed. Check: https://github.com/anthropics/skills${A.R}`);}return true;}
-  if(parsed.command==="/skills"){const report=skillInstaller.loadReport();ln(`  ${A.D}Skills (${report.installed.length}):${A.R}`);for(const s of report.installed)ln(`  ${A.D}  - ${s.name}: ${s.description.slice(0,60)}${A.R}`);if(report.invalid.length>0){ln(`  ${A.y}⚠ ${report.invalid.length} invalid skill director${report.invalid.length===1?"y":"ies"}:${A.R}`);for(const b of report.invalid)ln(`  ${A.r}  - ${b.name}: ${b.reason}${A.R} ${A.D}${b.path}${A.R}`);}return true;}
+    const meta=runtimeState.skillInstaller.installFromGitHub(name);if(meta){ln(`  ${A.g}✓ ${meta.name} — ${meta.description.slice(0,60)}${A.R}`);}else{ln(`  ${A.r}✕ Failed. Check: https://github.com/anthropics/skills${A.R}`);}return true;}
+  if(parsed.command==="/skills"){const report=runtimeState.skillInstaller.loadReport();ln(`  ${A.D}Skills (${report.installed.length}):${A.R}`);for(const s of report.installed)ln(`  ${A.D}  - ${s.name}: ${s.description.slice(0,60)}${A.R}`);if(report.invalid.length>0){ln(`  ${A.y}⚠ ${report.invalid.length} invalid skill director${report.invalid.length===1?"y":"ies"}:${A.R}`);for(const b of report.invalid)ln(`  ${A.r}  - ${b.name}: ${b.reason}${A.R} ${A.D}${b.path}${A.R}`);}return true;}
   if(parsed.command==="/sessions"){const dir=dataPath("sessions");if(fexists(dir)){const{readdirSync:ls}=await import("node:fs");const items=ls(dir).filter((d:any)=>fexists(join(dir,d,"meta.json"))).slice(-10).reverse();ln(`  ${A.D}Recent sessions:${A.R}`);for(const s of items){try{const m=JSON.parse(readFileSync(join(dir,s,"meta.json"),"utf-8"));const hasState=fexists(join(dir,s,"session-state.json"));ln(`  ${A.D}  ${s.slice(0,20)} | ${m.createdAt?.slice(0,16)||"?"} | ${hasState?"💾 resumable":"📄 transcript-only"}${A.R}`);}catch{ln(`  ${A.D}  ${s}${A.R}`);}}}else{ln(`  ${A.D}No sessions found${A.R}`);}return true;}
   if(parsed.command==="/resume"&&parsed.args[0]){
     // Interactive workflow resume takes priority over session resume
-    const wfState=workflowEngine?.getState(parsed.args[0]);
+    const wfState=runtimeState.workflowEngine?.getState(parsed.args[0]);
     if(wfState){
       if(wfState.status==="paused"){
         const feedback=parsed.args.slice(1).join(" ")||"continue";
-        workflowEngine!.resume(wfState.instanceId,feedback);
+        runtimeState.workflowEngine!.resume(wfState.instanceId,feedback);
         ln(`  ${A.g}✓ Resumed workflow ${wfState.instanceId}${A.R} ${A.D}(feedback: "${feedback.slice(0,40)}")${A.R}`);
       }else{
         ln(`  ${A.y}Workflow ${wfState.instanceId} is ${wfState.status} — only paused workflows can resume${A.R}`);
@@ -1746,7 +1708,7 @@ async function slash(input:string):Promise<boolean>{
     } catch(e: any) { ln(`  ${A.r}✕ Failed: ${e.message}${A.R}`); }
     return true;
   }
-  if(parsed.command==="/diff"){if(!git)git=new GitIntegration(process.cwd());ln(`  ${git.getDiff(40)}`);return true;}
+  if(parsed.command==="/diff"){if(!runtimeState.git)runtimeState.git=new GitIntegration(process.cwd());ln(`  ${runtimeState.git.getDiff(40)}`);return true;}
   if(parsed.command==="/session"||parsed.command==="/switch-session"){
     const dir=dataPath("sessions");
     if(!fexists(dir)){ln(`  ${A.D}No sessions${A.R}`);return true;}
@@ -1759,16 +1721,16 @@ async function slash(input:string):Promise<boolean>{
     }
     const{readdirSync:ls}=await import("node:fs");const items=ls(dir).filter((d:any)=>fexists(join(dir,d,"session-state.json"))).slice(-10).reverse();
     ln(`  ${A.D}Sessions (continue with: ourob continue <id> after exit):${A.R}`);
-    for(const s of items){try{const m=JSON.parse(readFileSync(join(dir,s,"meta.json"),"utf-8"));const isCurrent=s===sessionId;ln(`  ${isCurrent?A.g+"●":A.D}  ${s.slice(0,20)} | ${m.createdAt?.slice(0,16)||"?"}${A.R}`);}catch{ln(`  ${A.D}  ${s}${A.R}`);}}
+    for(const s of items){try{const m=JSON.parse(readFileSync(join(dir,s,"meta.json"),"utf-8"));const isCurrent=s===runtimeState.sessionId;ln(`  ${isCurrent?A.g+"●":A.D}  ${s.slice(0,20)} | ${m.createdAt?.slice(0,16)||"?"}${A.R}`);}catch{ln(`  ${A.D}  ${s}${A.R}`);}}
     return true;
   }
-  if(parsed.command==="/tasks"){const tasks = taskRegistry.getAllTasks(); if(tasks.length===0){ln(`  ${A.D}No active tasks${A.R}`);}else{ln(`  ${A.w}Task Tree (${tasks.length}):${A.R}`); for(const t of tasks){const icon = t.status==="completed"?"✓":t.status==="failed"?"✗":"○"; ln(`  ${icon} ${t.taskId} | ${t.status} | ${t.description?.slice(0,50)||""}`);}} return true;}
-  if(parsed.command==="/history"){try { const h = (promptHistory as any).entries || []; if(h.length===0){ln(`  ${A.D}No history${A.R}`);}else{ln(`  ${A.w}History (last 15):${A.R}`); for(let i=Math.max(0,h.length-15);i<h.length;i++) ln(`  ${A.D}${(h[i] as any).input?.slice(0,80)||""}${A.R}`);} } catch { ln(`  ${A.y}History not available${A.R}`); } return true;}
-  if(parsed.command==="/sandbox"){ln(`  ${A.w}Bash Sandbox${A.R}`); ln(`  ${A.D}Status: active — classifying all bash commands (dangerous → blocked)${A.R}`); ln(`  ${A.D}Rules: ${bashSandbox?.dangerousRuleCount() ?? 0} dangerous patterns (incl. config permissions.dangerousCommands)${A.R}`); ln(`  ${A.D}Workspace: ${getWorkspaceRoot()}${A.R}`); ln(`  ${A.D}Write guard: outside-workspace writes require permission; system paths always blocked${A.R}`); return true;}
+  if(parsed.command==="/tasks"){const tasks = runtimeState.taskRegistry.getAllTasks(); if(tasks.length===0){ln(`  ${A.D}No active tasks${A.R}`);}else{ln(`  ${A.w}Task Tree (${tasks.length}):${A.R}`); for(const t of tasks){const icon = t.status==="completed"?"✓":t.status==="failed"?"✗":"○"; ln(`  ${icon} ${t.taskId} | ${t.status} | ${t.description?.slice(0,50)||""}`);}} return true;}
+  if(parsed.command==="/history"){try { const h = (runtimeState.promptHistory as any).entries || []; if(h.length===0){ln(`  ${A.D}No history${A.R}`);}else{ln(`  ${A.w}History (last 15):${A.R}`); for(let i=Math.max(0,h.length-15);i<h.length;i++) ln(`  ${A.D}${(h[i] as any).input?.slice(0,80)||""}${A.R}`);} } catch { ln(`  ${A.y}History not available${A.R}`); } return true;}
+  if(parsed.command==="/sandbox"){ln(`  ${A.w}Bash Sandbox${A.R}`); ln(`  ${A.D}Status: active — classifying all bash commands (dangerous → blocked)${A.R}`); ln(`  ${A.D}Rules: ${runtimeState.bashSandbox?.dangerousRuleCount() ?? 0} dangerous patterns (incl. config permissions.dangerousCommands)${A.R}`); ln(`  ${A.D}Workspace: ${getWorkspaceRoot()}${A.R}`); ln(`  ${A.D}Write guard: outside-workspace writes require permission; system paths always blocked${A.R}`); return true;}
   if(parsed.command==="/fork"){
     try {
       saveSessionState();
-      const fork = forkSession(config, detectCapabilities(), process.cwd(), runtimeState.conversationHistory as any, {});
+      const fork = forkSession(runtimeState.config, detectCapabilities(), process.cwd(), runtimeState.conversationHistory as any, {});
       writeForkTranscript(fork.newSessionId, runtimeState.conversationHistory as any);
       ln(`  ${A.g}✓ Forked session: ${fork.newSessionId}${A.R} ${A.D}(${fork.messageCount} messages → ${fork.path})${A.R}`);
       ln(`  ${A.D}Continue it with: ourob continue ${fork.newSessionId}${A.R}`);
@@ -1776,7 +1738,7 @@ async function slash(input:string):Promise<boolean>{
     return true;
   }
   if(parsed.command==="/rewind"){
-    const cs = checkpointManager.list();
+    const cs = runtimeState.checkpointManager.list();
     if(cs.length===0){ln(`  ${A.y}No checkpoints available${A.R}`);return true;}
     if(!parsed.args[0]){
       ln(`  ${A.D}Checkpoints (use /rewind <id> to restore):${A.R}`);
@@ -1786,7 +1748,7 @@ async function slash(input:string):Promise<boolean>{
     const target = cs.find((c:any)=>(c as any).id===parsed.args[0]||(c as any).checkpointId===parsed.args[0]);
     if(!target){ln(`  ${A.r}✕ Checkpoint not found: ${parsed.args[0]}${A.R}`);return true;}
     const stateRef = { contentLines: [] as string[], sharedState: {} as Record<string, unknown>, messages: [] as any[] };
-    const res = rewindTo((target as any).id ?? (target as any).checkpointId, checkpointManager, bus, transcript, sessionId, stateRef);
+    const res = rewindTo((target as any).id ?? (target as any).checkpointId, runtimeState.checkpointManager, runtimeState.bus, runtimeState.transcript, runtimeState.sessionId, stateRef);
     if(res.success){
       runtimeState.conversationHistory.length = 0;
       runtimeState.conversationHistory.push(...stateRef.messages);
@@ -1805,21 +1767,21 @@ async function slash(input:string):Promise<boolean>{
     return true;
   }
   if(parsed.command==="/debug"){
-    if(!debugServer){
+    if(!runtimeState.debugServer){
       try{
-        debugServer=new DebugServer({agentRegistry,bus,tasks:taskRegistry,hookRegistry,telemetry,audit:{getRecent:(n?:number)=>telemetry.getAudit(n??50)},sessionId,instanceName,device:blackboard?.me()?.device,instancesDir:dataPath("instances")},9877);
-        debugServer.start((p)=>{
+        runtimeState.debugServer=new DebugServer({agentRegistry: runtimeState.agentRegistry,bus: runtimeState.bus,tasks:runtimeState.taskRegistry,hookRegistry: runtimeState.hookRegistry,telemetry,audit:{getRecent:(n?:number)=>telemetry.getAudit(n??50)},sessionId: runtimeState.sessionId,instanceName: runtimeState.instanceName,device:runtimeState.blackboard?.me()?.device,instancesDir:dataPath("instances")},9877);
+        runtimeState.debugServer.start((p)=>{
           ln(`  ${A.g}✓ Debug server started${A.R}`);
-          ln(`  ${A.D}Dashboard: http://localhost:${p}/?token=${debugServer!.getAuthToken()}${A.R}`);
+          ln(`  ${A.D}Dashboard: http://localhost:${p}/?token=${runtimeState.debugServer!.getAuthToken()}${A.R}`);
           ln(`  ${A.D}API (Authorization: Bearer <token>): /api/agents · /api/tasks · /api/metrics · /api/audit · /api/hooks${A.R}`);
         });
       }catch(e:any){ln(`  ${A.r}✕ Failed to start: ${e.message}${A.R}`);}
-    }else{ln(`  ${A.D}Debug server already running: http://localhost:${debugServer.getPort()}/?token=${debugServer.getAuthToken()}${A.R}`);}
+    }else{ln(`  ${A.D}Debug server already running: http://localhost:${runtimeState.debugServer.getPort()}/?token=${runtimeState.debugServer.getAuthToken()}${A.R}`);}
     return true;
   }
   if(parsed.command==="/instances"){
-    const me = blackboard?.me();
-    const others = blackboard?.list() ?? [];
+    const me = runtimeState.blackboard?.me();
+    const others = runtimeState.blackboard?.list() ?? [];
     const now = Date.now();
     const fmt = (i: InstanceInfo, isSelf: boolean) => {
       const age = Math.round((now - (i.heartbeat||0))/1000);
@@ -1838,7 +1800,7 @@ async function slash(input:string):Promise<boolean>{
     const all = groups.listGroups();
     if(all.length === 0){ln(`  ${A.D}No agent groups exist yet.${A.R}`);ln(`  ${A.D}Manage groups in the desktop app — 代理组管理请使用桌面 App${A.R}`);return true;}
     ln(`  ${A.w}Agent groups (${all.length}):${A.R}`);
-    const me = myGroupContext;
+    const me = runtimeState.myGroupContext;
     for(const g of all){
       const role = me && me.groupId === g.id ? ` ${A.y}← you (${me.role})${A.R}` : "";
       ln(`  ${A.B}◈${A.R} ${A.w}${g.name}${A.R} ${A.D}${g.id}${A.R} — ${g.members.length} members${role}`);
@@ -1856,16 +1818,16 @@ async function slash(input:string):Promise<boolean>{
   // boot → note your sessionId → hand-write group.yaml → /group-sync → you're in.
   if(parsed.command==="/group-sync"){
     const m = syncGroupContext();
-    if(!m) ln(`  ${A.D}No group membership for this session (sessionId: ${sessionId.slice(0,8)}…).${A.R}`);
+    if(!m) ln(`  ${A.D}No group membership for this session (sessionId: ${runtimeState.sessionId.slice(0,8)}…).${A.R}`);
     else ln(`  ${A.g}✓ Synced — you are ${m.role} of ${m.name} (${m.groupId})${A.R}`);
     return true;
   }
   if(parsed.command==="/send"){
-    if(!inbox){ln(`  ${A.D}Inbox not initialized${A.R}`);return true;}
+    if(!runtimeState.inbox){ln(`  ${A.D}Inbox not initialized${A.R}`);return true;}
     const target = parsed.args[0];
     const text = parsed.args.slice(1).join(" ");
     if(!target || !text){ln(`  ${A.y}Usage: /send <session-id> <message>${A.R}`);return true;}
-    const r = inbox.send(target, text);
+    const r = runtimeState.inbox.send(target, text);
     if(r.ok) ln(`  ${A.g}✓ Sent to ${target}${A.R}`);
     else ln(`  ${A.r}✕ ${r.error || "failed"}${A.R}`);
     return true;
@@ -1875,7 +1837,7 @@ async function slash(input:string):Promise<boolean>{
   if(parsed.command==="/recipe"){
     const sub=parsed.args[0];
     if(sub==="list"){
-      const wfs=workflowRegistry.listAll();
+      const wfs=runtimeState.workflowRegistry.listAll();
       if(wfs.length===0){ln(`  ${A.D}No recipes found. Try /recipe new to create a template.${A.R}`);return true;}
       ln(`  ${A.w}Recipes (${wfs.length}):${A.R}`);
       for(const w of wfs){
@@ -1887,12 +1849,12 @@ async function slash(input:string):Promise<boolean>{
     }
     if(sub==="run"){
       const trigger=parsed.args[1];
-      const wf=workflowRegistry.getByTrigger(trigger?trigger.startsWith("/")?trigger:`/${trigger}`:"");
+      const wf=runtimeState.workflowRegistry.getByTrigger(trigger?trigger.startsWith("/")?trigger:`/${trigger}`:"");
       if(!wf){ln(`  ${A.r}✕ Recipe not found: ${trigger}${A.R}`);return true;}
-      if(!workflowEngine){ln(`  ${A.r}✕ Workflow engine not ready${A.R}`);return true;}
+      if(!runtimeState.workflowEngine){ln(`  ${A.r}✕ Workflow engine not ready${A.R}`);return true;}
       ln(`\n${A.m}${A.B}⟳${A.R} ${A.w}Recipe: ${wf.definition.name}${A.R} ${A.D}(${wf.definition.steps.length} steps, ${wf.definition.type})${A.R}`);
       const rparsed={command:wf.definition.trigger,args:parsed.args.slice(2),flags:parsed.flags,raw:parsed.raw};
-      const r=await workflowEngine.invoke(wf.definition,rparsed as any);
+      const r=await runtimeState.workflowEngine.invoke(wf.definition,rparsed as any);
       if(r.status==="paused"){
         const pausedAt=r.steps.findIndex(s=>s.status!=="completed");
         ln(`  ${A.y}⏸ Paused after step ${pausedAt<0?r.steps.length:pausedAt}. Type: /resume ${r.instanceId} [feedback]${A.R}`);
@@ -1907,7 +1869,7 @@ async function slash(input:string):Promise<boolean>{
       const desc=(parsed.flags.desc as string)||"Saved from session trace";
       try{
         const path=saveRecipeFromTrace(runtimeState.conversationHistory,runtimeState.userInputs,name,desc);
-        workflowRegistry.reload(process.cwd()); // P2: make it usable immediately
+        runtimeState.workflowRegistry.reload(process.cwd()); // P2: make it usable immediately
         ln(`  ${A.g}✓ Saved recipe: ${path}${A.R}`);
         ln(`  ${A.D}Loaded into the registry — /recipe run ${name} now works.${A.R}`);
       }catch(e:any){ln(`  ${A.r}✕ Failed to save: ${e.message}${A.R}`);}
@@ -1915,11 +1877,11 @@ async function slash(input:string):Promise<boolean>{
     }
     if(sub==="forget"){
       const trigger=parsed.args[1];
-      const wf=workflowRegistry.getByTrigger(trigger?trigger.startsWith("/")?trigger:`/${trigger}`:"");
+      const wf=runtimeState.workflowRegistry.getByTrigger(trigger?trigger.startsWith("/")?trigger:`/${trigger}`:"");
       if(!wf){ln(`  ${A.r}✕ Recipe not found: ${trigger}${A.R}`);return true;}
       try{
         unlinkSync(wf.path);
-        workflowRegistry.reload(process.cwd());
+        runtimeState.workflowRegistry.reload(process.cwd());
         ln(`  ${A.g}✓ Forgot recipe: ${wf.definition.trigger}${A.R}`);
       }catch(e:any){ln(`  ${A.r}✕ Failed to delete ${wf.path}: ${e.message}${A.R}`);}
       return true;
@@ -1935,10 +1897,10 @@ async function slash(input:string):Promise<boolean>{
     ln(`  ${A.y}Usage: /recipe [list | run <trigger> | save <name> [--desc ...] | forget <trigger> | new]${A.R}`);
     return true;
   }
-  const wf=workflowRegistry.getByTrigger(parsed.command);
+  const wf=runtimeState.workflowRegistry.getByTrigger(parsed.command);
   if(wf){ln(`\n${A.m}${A.B}⟳${A.R} ${A.w}Workflow: ${wf.definition.name}${A.R} ${A.D}(${wf.definition.steps.length} steps, ${wf.definition.type})${A.R}`);
-    if(!workflowEngine){ln(`  ${A.r}✕ Workflow engine not ready${A.R}`);return true;}
-    const r=await workflowEngine.invoke(wf.definition,parsed);
+    if(!runtimeState.workflowEngine){ln(`  ${A.r}✕ Workflow engine not ready${A.R}`);return true;}
+    const r=await runtimeState.workflowEngine.invoke(wf.definition,parsed);
     if(r.status==="paused"){
       const pausedAt=r.steps.findIndex(s=>s.status!=="completed");
       ln(`  ${A.y}⏸ Paused after step ${pausedAt<0?r.steps.length:pausedAt}. Type: /resume ${r.instanceId} [feedback]${A.R}`);
@@ -1946,7 +1908,7 @@ async function slash(input:string):Promise<boolean>{
       ln(`  ${r.status==="completed"?A.g+"✓":A.r+"✗"}${A.R} ${A.D}Workflow ${r.status}${A.R}\n`);
     }
     return true;}
-  const sug=workflowRegistry.suggestCorrection(parsed.command);ln(`  ${A.y}Unknown: ${parsed.command}${A.R}`+(sug?` Did you mean: ${sug}?`:"\n"));return true;
+  const sug=runtimeState.workflowRegistry.suggestCorrection(parsed.command);ln(`  ${A.y}Unknown: ${parsed.command}${A.R}`+(sug?` Did you mean: ${sug}?`:"\n"));return true;
 }
 
 // ---- Main ----
@@ -2012,13 +1974,13 @@ async function main():Promise<void>{
  *  closed sessions are rebuilt from the shared append-only transcript by the
  *  hidden system engine instead (that path never overlays live state). */
 export function engineTaskTree(): TaskTreeData {
-  const rebuilt = rebuildTaskTreeFromTranscript(dataPath("sessions", sessionId, "transcript.jsonl"), sessionId);
+  const rebuilt = rebuildTaskTreeFromTranscript(dataPath("sessions", runtimeState.sessionId, "transcript.jsonl"), runtimeState.sessionId);
   // todoList is cleared once every task completes — only overlay when the live
   // lists actually hold something, or the rebuilt history would be replaced by an
   // empty live list.
   const liveTodos = runtimeState.todoList.length > 0 ? runtimeState.todoList.map((t) => ({ id: t.id, content: t.content, status: t.status })) : null;
-  const liveSubtasks = subtaskRegistry && subtaskRegistry.listAll().length > 0 ? subtaskRegistry.listAll().map(subtaskToNode) : null;
-  return { sessionId, ...overlayLive(rebuilt, liveTodos, liveSubtasks) };
+  const liveSubtasks = runtimeState.subtaskRegistry && runtimeState.subtaskRegistry.listAll().length > 0 ? runtimeState.subtaskRegistry.listAll().map(subtaskToNode) : null;
+  return { sessionId: runtimeState.sessionId, ...overlayLive(rebuilt, liveTodos, liveSubtasks) };
 }
 
 /** Write a minimal transcript.jsonl for a fork so `resume <newId>` rebuilds the
@@ -2058,7 +2020,7 @@ function writeForkTranscript(newSessionId: string, messages: any[]): void {
 /** Desktop `checkpoint_create` — mirror of the /checkpoint slash command. */
 export function engineCreateCheckpoint(label?: string): { ok: boolean; checkpoint?: { id: string; createdAt: number; label: string }; error?: string } {
   try {
-    const c = checkpointManager.create({
+    const c = runtimeState.checkpointManager.create({
       messages: runtimeState.conversationHistory.slice(),
       sharedState: {},
       budgets: {},
@@ -2073,7 +2035,7 @@ export function engineCreateCheckpoint(label?: string): { ok: boolean; checkpoin
 /** Desktop `checkpoint_list` — all checkpoints for this session (newest first). */
 export function engineListCheckpoints(): { ok: boolean; checkpoints?: Array<{ id: string; createdAt: number; label: string }>; error?: string } {
   try {
-    return { ok: true, checkpoints: checkpointManager.list() };
+    return { ok: true, checkpoints: runtimeState.checkpointManager.list() };
   } catch (e: any) {
     return { ok: false, error: e?.message ?? String(e) };
   }
@@ -2084,7 +2046,7 @@ export function engineListCheckpoints(): { ok: boolean; checkpoints?: Array<{ id
 export function engineRewind(checkpointId: string): { ok: boolean; checkpointId: string; messagesRestored: number; messages?: any[]; error?: string } {
   try {
     const stateRef = { contentLines: [] as string[], sharedState: {} as Record<string, unknown>, messages: [] as any[] };
-    const res = rewindTo(checkpointId, checkpointManager, bus, transcript, sessionId, stateRef);
+    const res = rewindTo(checkpointId, runtimeState.checkpointManager, runtimeState.bus, runtimeState.transcript, runtimeState.sessionId, stateRef);
     if (!res.success) return { ok: false, checkpointId, messagesRestored: 0, error: res.error || "rewind failed" };
     runtimeState.conversationHistory.length = 0;
     runtimeState.conversationHistory.push(...stateRef.messages);
@@ -2103,8 +2065,8 @@ export function engineRewind(checkpointId: string): { ok: boolean; checkpointId:
  *  cleanly, and the session dir / meta.json owner identity / checkpoints are
  *  kept — the agent contact never disappears, only its messages do. */
 export function engineClearHistory(sid: string): { ok: boolean; live?: boolean; error?: string } {
-  const target = sid && sid.trim() ? sid.trim() : sessionId;
-  const own = target === sessionId;
+  const target = sid && sid.trim() ? sid.trim() : runtimeState.sessionId;
+  const own = target === runtimeState.sessionId;
   if (own) {
     if (runtimeState.mainQueryActive) return { ok: false, error: "代理正在回复中，请稍后再清空聊天记录。" };
     runtimeState.conversationHistory.length = 0;
@@ -2120,7 +2082,7 @@ export function engineClearHistory(sid: string): { ok: boolean; live?: boolean; 
   if (own) {
     // Rebuild the file index from the fresh (empty) transcript next time it is
     // asked for — otherwise its byte watermark still points into the archived file.
-    resetSessionFileIndex(sessionId);
+    resetSessionFileIndex(runtimeState.sessionId);
     try { saveSessionState(); } catch {}
   }
   return { ok: true, live: own };
@@ -2146,7 +2108,7 @@ function archiveSessionData(sid: string): void {
 export function engineFork(): { ok: boolean; newSessionId?: string; messageCount?: number; error?: string } {
   try {
     saveSessionState();
-    const fork = forkSession(config, detectCapabilities(), process.cwd(), runtimeState.conversationHistory as any, {});
+    const fork = forkSession(runtimeState.config, detectCapabilities(), process.cwd(), runtimeState.conversationHistory as any, {});
     writeForkTranscript(fork.newSessionId, runtimeState.conversationHistory as any);
     return { ok: true, newSessionId: fork.newSessionId, messageCount: fork.messageCount };
   } catch (e: any) {
@@ -2156,18 +2118,18 @@ export function engineFork(): { ok: boolean; newSessionId?: string; messageCount
 
 /** Desktop `instances_list` — live blackboard view (self + other instances). */
 export function engineListInstances(): any[] {
-  try { return (blackboard?.list() ?? []).map((o) => o as any); } catch { return []; }
+  try { return (runtimeState.blackboard?.list() ?? []).map((o) => o as any); } catch { return []; }
 }
 
 /** Desktop `permissions_list` — active JIT tokens. */
 export function engineListJitTokens(): any[] {
-  try { return jitPermissions.listActive().map((t) => t as any); } catch { return []; }
+  try { return runtimeState.jitPermissions.listActive().map((t) => t as any); } catch { return []; }
 }
 
 /** Desktop `permissions_revoke` — revoke a JIT token. */
 export function engineRevokeJitToken(tokenId: string): { ok: boolean; error?: string } {
   try {
-    return jitPermissions.revoke(tokenId) ? { ok: true } : { ok: false, error: "token not found" };
+    return runtimeState.jitPermissions.revoke(tokenId) ? { ok: true } : { ok: false, error: "token not found" };
   } catch (e: any) {
     return { ok: false, error: e?.message ?? String(e) };
   }
@@ -2176,10 +2138,10 @@ export function engineRevokeJitToken(tokenId: string): { ok: boolean; error?: st
 /** Desktop `memory_list` — keyword search or recent entries + tier counts. */
 export function engineListMemory(keyword?: string): { entries: any[]; counts: { working: number; longterm: number } } {
   try {
-    const counts = memoryStorage.counts();
+    const counts = runtimeState.memoryStorage.counts();
     const entities = keyword && keyword.trim()
-      ? memoryStorage.query(keyword.trim(), 30)
-      : memoryStorage.recent(30);
+      ? runtimeState.memoryStorage.query(keyword.trim(), 30)
+      : runtimeState.memoryStorage.recent(30);
     return {
       entries: entities.map((m: any) => ({
         id: m.id,
@@ -2201,11 +2163,11 @@ export function engineListMemory(keyword?: string): { entries: any[]; counts: { 
  *  away so every OTHER live engine picks the edit up via reloadIfChanged. */
 export function engineUpdateMemory(id: string, patch: { fact?: string; category?: string }): { ok: boolean; error?: string } {
   try {
-    const r = memoryStorage.updateMemory(id, {
+    const r = runtimeState.memoryStorage.updateMemory(id, {
       fact: patch.fact,
       ...(patch.category !== undefined ? { category: patch.category as MemoryCategory } : {}),
     });
-    if (r.ok) memoryStorage.flushToDisk();
+    if (r.ok) runtimeState.memoryStorage.flushToDisk();
     return r;
   } catch (e: any) {
     return { ok: false, error: e?.message ?? String(e) };
@@ -2215,8 +2177,8 @@ export function engineUpdateMemory(id: string, patch: { fact?: string; category?
 /** Desktop `memory_delete` — remove one memory by id (terminal for that fact). */
 export function engineDeleteMemory(id: string): { ok: boolean; error?: string } {
   try {
-    const r = memoryStorage.removeMemory(id);
-    if (r.ok) memoryStorage.flushToDisk();
+    const r = runtimeState.memoryStorage.removeMemory(id);
+    if (r.ok) runtimeState.memoryStorage.flushToDisk();
     return r;
   } catch (e: any) {
     return { ok: false, error: e?.message ?? String(e) };
@@ -2228,7 +2190,7 @@ export function engineDeleteMemory(id: string): { ok: boolean; error?: string } 
  *  draw from the same registry). */
 export function engineListWorkflows(): any[] {
   try {
-    return workflowRegistry.listAll().map((w: any) => ({
+    return runtimeState.workflowRegistry.listAll().map((w: any) => ({
       name: w?.definition?.name ?? w?.id ?? "",
       description: w?.definition?.description ?? "",
       triggers: [w?.definition?.trigger].filter(Boolean),
@@ -2246,7 +2208,7 @@ export function engineCreateWorkflow(opts: { name: string; description?: string;
     const name = String(opts?.name ?? "").trim();
     const r = saveUserWorkflow({ name, description: opts?.description, steps: opts?.steps ?? [] });
     if (!r.ok || !r.path) return { ok: false, error: r.error ?? "failed to save workflow" };
-    workflowRegistry.reload(process.cwd());
+    runtimeState.workflowRegistry.reload(process.cwd());
     return { ok: true, name, trigger: `/${slugify(name)}`, path: r.path };
   } catch (e: any) {
     return { ok: false, error: e?.message ?? String(e) };
@@ -2264,7 +2226,7 @@ export function engineSetWorkspace(dir: string): { ok: boolean; root: string; er
     const abs = resolvePath(dir || "");
     if (!abs) return { ok: false, root: getWorkspaceRoot(), error: "empty path" };
     if (!fexists(abs) || !statSync(abs).isDirectory()) return { ok: false, root: getWorkspaceRoot(), error: "directory does not exist" };
-    setSecurityPathsConfig({ ...(config.security ?? {}), workspaceRoot: abs });
+    setSecurityPathsConfig({ ...(runtimeState.config.security ?? {}), workspaceRoot: abs });
     setSelectedWorkspace(abs);
     return { ok: true, root: abs };
   } catch (e: any) {
@@ -2298,13 +2260,13 @@ export async function engineTranslate(
 ): Promise<{ ok: boolean; text?: string; error?: string }> {
   const src = typeof text === "string" ? text.trim() : "";
   if (!src) return { ok: false, error: "空文本，无需翻译" };
-  if (!provider) return { ok: false, error: "当前没有可用的模型" };
+  if (!runtimeState.provider) return { ok: false, error: "当前没有可用的模型" };
   const dir = target === "zh" ? "简体中文 (Simplified Chinese)" : "English (英文)";
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 30_000);
   try {
     let out = "";
-    const stream = provider.call({
+    const stream = runtimeState.provider.call({
       messages: [
         {
           role: "system",
@@ -2409,7 +2371,7 @@ export function engineFilePreview(path: string): FilePreviewResult {
  *  engine's own session; a foreign sessionId (system-engine path) is answered by
  *  rebuilding from that session's transcript on disk. */
 export function engineSessionFiles(sessionIdArg?: string): SessionFileDTO[] {
-  const sid = sessionIdArg && sessionIdArg.trim() ? sessionIdArg : sessionId;
+  const sid = sessionIdArg && sessionIdArg.trim() ? sessionIdArg : runtimeState.sessionId;
   const transcriptPath = dataPath("sessions", sid, "transcript.jsonl");
   return listSessionFiles(sid, transcriptPath);
 }
@@ -2455,18 +2417,18 @@ export async function bootstrap(): Promise<EngineHandle> {
     ln(`\x1b[35;1m  Ouroboros\x1b[0m ${D}v1.0 — The Agent OS\x1b[0m\n`);
   }
 
-  config=loadConfig();
-  runtimeState.permissionMode = normalizePermissionMode(config.permissions?.defaultMode);
+  runtimeState.config=loadConfig();
+  runtimeState.permissionMode = normalizePermissionMode(runtimeState.config.permissions?.defaultMode);
   // P1-D: wire security config into the tool-level guards (workspace root, injection mode)
-  setSecurityPathsConfig(config.security ?? {});
+  setSecurityPathsConfig(runtimeState.config.security ?? {});
   // The CLI's default workspace IS its project root — select it explicitly so
   // the new "no selection → writes denied" default never silently breaks the
   // normal flow. Desktop can override later via workspace_set.
-  setSelectedWorkspace(config.security?.workspaceRoot ?? getWorkspaceRoot());
-  setInjectionMode(config.security?.promptInjection ?? "tag");
+  setSelectedWorkspace(runtimeState.config.security?.workspaceRoot ?? getWorkspaceRoot());
+  setInjectionMode(runtimeState.config.security?.promptInjection ?? "tag");
   // P2: auto-learn recipes after complex tasks (default on)
-  runtimeState.autoLearnEnabled = config.recipes?.autoLearn ?? true;
-  runtimeState.sessionAutoLearnEnabled = config.recipes?.sessionAutoLearn ?? true;
+  runtimeState.autoLearnEnabled = runtimeState.config.recipes?.autoLearn ?? true;
+  runtimeState.sessionAutoLearnEnabled = runtimeState.config.recipes?.sessionAutoLearn ?? true;
   // Read API key from environment — never hardcoded
   const apiKey = process.env["DEEPSEEK_API_KEY"];
   // Load .env — all variables (not just API key)
@@ -2482,17 +2444,17 @@ export async function bootstrap(): Promise<EngineHandle> {
     ln(`\x1b[2m    DEEPSEEK_API_KEY=sk-your-key\x1b[0m\n`);
     process.exit(1);
   }
-  const provs=createProviders(config);
+  const provs=createProviders(runtimeState.config);
   // Resolve model per agent type: Coordinator → pro, Worker → flash
-  const coordModel = resolveModel(config, "builtin:coordinator", "Coordinator");
-  const workerModel = resolveModel(config, "worker", "Worker");
-  provider=coordModel.provider;model=coordModel.model;
+  const coordModel = resolveModel(runtimeState.config, "builtin:coordinator", "Coordinator");
+  const workerModel = resolveModel(runtimeState.config, "worker", "Worker");
+  runtimeState.provider=coordModel.provider;runtimeState.model=coordModel.model;
   runtimeState.coordTemp=coordModel.temperature;runtimeState.coordMaxTok=coordModel.maxTokens;runtimeState.coordThinking=coordModel.thinking ?? "auto";
   runtimeState.coordCtxWin = coordModel.contextWindow && coordModel.contextWindow > 0 ? coordModel.contextWindow : 0;
-  if(!provider){ln(`\x1b[31;1m  ✕ No LLM provider configured\x1b[0m\n`);process.exit(1);}
-  const caps=detectCapabilities();const sess=initSession(config,caps,process.cwd());sessionId=sess.meta.sessionId;
+  if(!runtimeState.provider){ln(`\x1b[31;1m  ✕ No LLM provider configured\x1b[0m\n`);process.exit(1);}
+  const caps=detectCapabilities();const sess=initSession(runtimeState.config,caps,process.cwd());runtimeState.sessionId=sess.meta.sessionId;
   // ---- Multi-instance coordination (blackboard + inbox) ----
-  instanceName = process.env["OUROBOROS_INSTANCE_NAME"] || (config as any).coordination?.name || sessionId.slice(0, 8);
+  runtimeState.instanceName = process.env["OUROBOROS_INSTANCE_NAME"] || (runtimeState.config as any).coordination?.name || runtimeState.sessionId.slice(0, 8);
   // Owner identity: persist which desktop agent owns this session (agentId + its
   // display name) into meta.json — see stampOwnerMeta().
   stampOwnerMeta();
@@ -2505,27 +2467,27 @@ export async function bootstrap(): Promise<EngineHandle> {
   // cumulative column survives app restarts (see loadPersistentUsage).
   loadPersistentUsage();
   const deviceName = process.env["OUROBOROS_DEVICE"] || hostname();
-  blackboard = new Blackboard(sessionId, { name: instanceName, device: deviceName });
-  inbox = new Inbox({ sessionId, name: instanceName, device: deviceName });
-  try { inbox.pruneRead(); } catch { /* retention is best-effort */ }
-  blackboard.setExtras({ model });
+  runtimeState.blackboard = new Blackboard(runtimeState.sessionId, { name: runtimeState.instanceName, device: deviceName });
+  runtimeState.inbox = new Inbox({ sessionId: runtimeState.sessionId, name: runtimeState.instanceName, device: deviceName });
+  try { runtimeState.inbox.pruneRead(); } catch { /* retention is best-effort */ }
+  runtimeState.blackboard.setExtras({ model: runtimeState.model });
   const bbPorts: { wechat?: number } = {};
-  blackboard.register(bbPorts);
+  runtimeState.blackboard.register(bbPorts);
   // Agent-group membership: derive from group.yaml (by this sessionId) so the
   // system prompt can inject Group Context and the cross-group gate can apply.
   syncGroupContext();
   // Exit hook: publish final metrics, then mark exited so peers stop treating us as live.
-  process.on("exit", () => { try { writeCurrentMetrics("exited"); } catch {} try { blackboard?.markExited(); } catch {} try { responder?.stop(); } catch {} });
-  transcript=new TranscriptWriter(sess.paths.transcriptPath);bus=new EventBus(sessionId);
-  memoryStorage=new MemoryStorage(process.cwd(), sessionId);memoryExtractor=new MemoryExtractor(memoryStorage,sessionId);
+  process.on("exit", () => { try { writeCurrentMetrics("exited"); } catch {} try { runtimeState.blackboard?.markExited(); } catch {} try { runtimeState.responder?.stop(); } catch {} });
+  runtimeState.transcript=new TranscriptWriter(sess.paths.transcriptPath);runtimeState.bus=new EventBus(runtimeState.sessionId);
+  runtimeState.memoryStorage=new MemoryStorage(process.cwd(), runtimeState.sessionId);runtimeState.memoryExtractor=new MemoryExtractor(runtimeState.memoryStorage,runtimeState.sessionId);
   // Periodically consolidate similar working memories into long-term
-  setInterval(() => { try { memoryStorage.consolidate(); } catch {} }, 600_000);
+  setInterval(() => { try { runtimeState.memoryStorage.consolidate(); } catch {} }, 600_000);
   // Inbox retention: read messages older than 7 days are pruned hourly; unread stay.
-  setInterval(() => { try { inbox?.pruneRead(); } catch {} }, 60 * 60 * 1000).unref?.();
+  setInterval(() => { try { runtimeState.inbox?.pruneRead(); } catch {} }, 60 * 60 * 1000).unref?.();
   // Group budget ledger: drop records older than the rolling hour.
-  setInterval(() => { try { if (myGroupContext) compactGroupLedger(myGroupContext.groupId); } catch {} }, 60 * 60 * 1000).unref?.();
+  setInterval(() => { try { if (runtimeState.myGroupContext) compactGroupLedger(runtimeState.myGroupContext.groupId); } catch {} }, 60 * 60 * 1000).unref?.();
   // Heartbeat: keep the blackboard record fresh so other instances see us alive
-  setInterval(() => blackboard?.touch(), 30_000);
+  setInterval(() => runtimeState.blackboard?.touch(), 30_000);
   // Metrics snapshot for the cross-instance /api/metrics view: periodic, turn-end
   // (finalizeQuery) and exit; stale/dead snapshots are pruned hourly.
   try { pruneStaleMetrics(dataPath("instances")); } catch { /* retention is best-effort */ }
@@ -2534,31 +2496,31 @@ export async function bootstrap(): Promise<EngineHandle> {
   setInterval(() => { try { pruneStaleMetrics(dataPath("instances")); } catch {} }, 60 * 60 * 1000).unref?.();
   // Session retention/checkpoint pruning/size warnings: startup + configurable sweep.
   sessionGcTick("startup");
-  setInterval(() => sessionGcTick("interval"), Math.max(1, config.garbageCollection.sweepIntervalMinutes || 60) * 60_000).unref?.();
-  projectIndexer=new ProjectIndexer(process.cwd());projectIndex=projectIndexer.scan();
-  checkpointManager=new CheckpointManager(sess.paths.sessionDir);
+  setInterval(() => sessionGcTick("interval"), Math.max(1, runtimeState.config.garbageCollection.sweepIntervalMinutes || 60) * 60_000).unref?.();
+  runtimeState.projectIndexer=new ProjectIndexer(process.cwd());runtimeState.projectIndex=runtimeState.projectIndexer.scan();
+  runtimeState.checkpointManager=new CheckpointManager(sess.paths.sessionDir);
 
-  toolRegistry=new ToolRegistry();
+  runtimeState.toolRegistry=new ToolRegistry();
   // Register all built-in tools (~20 tools from src/tools/builtin-tools.ts)
-  toolRegistry.registerAll(builtinTools);
+  runtimeState.toolRegistry.registerAll(builtinTools);
   // Register claude-code namespace aliases for ecosystem compatibility
   for(const t of builtinTools){
-    if(t.fqn.startsWith("ouroboros:")) toolRegistry.register({...t,fqn:t.fqn.replace("ouroboros:","claude-code:"),source:"skill"as any});
+    if(t.fqn.startsWith("ouroboros:")) runtimeState.toolRegistry.register({...t,fqn:t.fqn.replace("ouroboros:","claude-code:"),source:"skill"as any});
   }
   // Patch placeholder tools (defined in builtin-tools.ts) with REPL state
-  const patchT=(fqn:string,fn:any)=>{const t=toolRegistry.resolve(fqn);if(t)(t as any).execute=fn;};
+  const patchT=(fqn:string,fn:any)=>{const t=runtimeState.toolRegistry.resolve(fqn);if(t)(t as any).execute=fn;};
   patchT("ouroboros:load_skill",async(a:any)=>handleLoadSkill(a));
-  patchT("ouroboros:memory",async(a:any)=>{const op=a.operation as string||"search";const r:string[]=[];if(op==="search"||op==="recall"){const m=memoryStorage?.query((a.query as string)||"",(a.limit as number)||5)||[];r.push(...m.map((x:any)=>`[${x.confidence.replace(/_/g," ")}] ${x.fact}`));}if(op==="list"){const c=memoryStorage?.counts();r.push(`Working: ${c?.working||0}, Long-term: ${c?.longterm||0}`);}return{success:true,output:r.length>0?r.join("\n"):"No memories found."};});
-  patchT("ouroboros:plan_tasks",async(a:any)=>{const items=JSON.parse(a.tasks as string);runtimeState.todoList=items.map((t:any,i:number)=>({id:i+1,content:t.content||t,status:"pending"as const}));items.forEach((t:any,i:number)=>taskRegistry.createTask({taskId:String(i+1),description:t.content||t,expectedDeliverable:"summary" as any})); try{saveSessionState(true);}catch{}; try{emitEngine({type:"todo",todos:runtimeState.todoList.map(t=>({id:t.id,content:t.content,status:t.status}))});}catch{} return{success:true,output:`Plan: ${runtimeState.todoList.length} tasks.\n`+runtimeState.todoList.map(t=>`  ${t.id}. [ ] ${t.content}`).join("\n")};});
-  patchT("ouroboros:update_todo",async(a:any)=>{const id=a.id as number,st=a.status as string,t=runtimeState.todoList.find(x=>x.id===id);if(!t)return{success:false,output:"",error:`Task #${id} not found`};t.status=st as any;taskRegistry.updateStatus(String(id),st as any); try{saveSessionState(true);}catch{}; try{emitEngine({type:"todo",todos:runtimeState.todoList.map(tt=>({id:tt.id,content:tt.content,status:tt.status}))});}catch{} return{success:true,output:`${st==="completed"?"✓":"◉"} Task #${id}: ${t.content} → ${st}`};});
-  patchT("ouroboros:save_memory",async(a:any)=>{const s:any=(a.scope as string)||((a.category as string)==="user_preference"?"global":`project:${sessionId}`);const m=memoryStorage.write({fact:a.fact as string,category:(a.category as any)||"general",scope:s,source:{agentId:"coordinator",sessionId},confidence:"auto_high"} as any);memoryStorage.flushToDisk();return{success:true,output:`Saved: [${m.category}] ${m.fact}`};});
-  patchT("ouroboros:correct_memory",async(a:any)=>{const n=memoryStorage.forget(a.old_pattern as string);memoryStorage.write({fact:a.corrected_fact as string,category:"correction",scope:`project:${sessionId}`,source:{agentId:"coordinator",sessionId},confidence:"auto_high"} as any);memoryStorage.flushToDisk();return{success:true,output:`Corrected: removed ${n} old memories, saved new fact.`};});
+  patchT("ouroboros:memory",async(a:any)=>{const op=a.operation as string||"search";const r:string[]=[];if(op==="search"||op==="recall"){const m=runtimeState.memoryStorage?.query((a.query as string)||"",(a.limit as number)||5)||[];r.push(...m.map((x:any)=>`[${x.confidence.replace(/_/g," ")}] ${x.fact}`));}if(op==="list"){const c=runtimeState.memoryStorage?.counts();r.push(`Working: ${c?.working||0}, Long-term: ${c?.longterm||0}`);}return{success:true,output:r.length>0?r.join("\n"):"No memories found."};});
+  patchT("ouroboros:plan_tasks",async(a:any)=>{const items=JSON.parse(a.tasks as string);runtimeState.todoList=items.map((t:any,i:number)=>({id:i+1,content:t.content||t,status:"pending"as const}));items.forEach((t:any,i:number)=>runtimeState.taskRegistry.createTask({taskId:String(i+1),description:t.content||t,expectedDeliverable:"summary" as any})); try{saveSessionState(true);}catch{}; try{emitEngine({type:"todo",todos:runtimeState.todoList.map(t=>({id:t.id,content:t.content,status:t.status}))});}catch{} return{success:true,output:`Plan: ${runtimeState.todoList.length} tasks.\n`+runtimeState.todoList.map(t=>`  ${t.id}. [ ] ${t.content}`).join("\n")};});
+  patchT("ouroboros:update_todo",async(a:any)=>{const id=a.id as number,st=a.status as string,t=runtimeState.todoList.find(x=>x.id===id);if(!t)return{success:false,output:"",error:`Task #${id} not found`};t.status=st as any;runtimeState.taskRegistry.updateStatus(String(id),st as any); try{saveSessionState(true);}catch{}; try{emitEngine({type:"todo",todos:runtimeState.todoList.map(tt=>({id:tt.id,content:tt.content,status:tt.status}))});}catch{} return{success:true,output:`${st==="completed"?"✓":"◉"} Task #${id}: ${t.content} → ${st}`};});
+  patchT("ouroboros:save_memory",async(a:any)=>{const s:any=(a.scope as string)||((a.category as string)==="user_preference"?"global":`project:${runtimeState.sessionId}`);const m=runtimeState.memoryStorage.write({fact:a.fact as string,category:(a.category as any)||"general",scope:s,source:{agentId:"coordinator",sessionId: runtimeState.sessionId},confidence:"auto_high"} as any);runtimeState.memoryStorage.flushToDisk();return{success:true,output:`Saved: [${m.category}] ${m.fact}`};});
+  patchT("ouroboros:correct_memory",async(a:any)=>{const n=runtimeState.memoryStorage.forget(a.old_pattern as string);runtimeState.memoryStorage.write({fact:a.corrected_fact as string,category:"correction",scope:`project:${runtimeState.sessionId}`,source:{agentId:"coordinator",sessionId: runtimeState.sessionId},confidence:"auto_high"} as any);runtimeState.memoryStorage.flushToDisk();return{success:true,output:`Corrected: removed ${n} old memories, saved new fact.`};});
   // Workspace write gate (P1-D): system paths hard-blocked; out-of-workspace → permission prompt.
   const writeGate = async (p: string): Promise<string | null> => {
     const sys = isSystemWriteBlocked(p);
     if (sys) return `Blocked: cannot write to ${sys}: ${p}`;
     if (isInsideWorkspace(p) || isAllowedOutsideWrite(p)) return null;
-    const ok = _mainRl ? await askPermissionLocked("write_outside_workspace", { path: p }, _mainRl) : false;
+    const ok = runtimeState._mainRl ? await askPermissionLocked("write_outside_workspace", { path: p }, runtimeState._mainRl) : false;
     return ok ? null : `Denied: outside workspace — ${p}`;
   };
   patchT("ouroboros:write", async (a: any) => {
@@ -2581,40 +2543,40 @@ export async function bootstrap(): Promise<EngineHandle> {
       return { success: true, output: `Created: ${a.path}` };
     } catch (e: any) { return { success: false, output: "", error: e.message }; }
   });
-  toolExecutor=new ToolExecutor(toolRegistry,bus,sessionId);
+  runtimeState.toolExecutor=new ToolExecutor(runtimeState.toolRegistry,runtimeState.bus,runtimeState.sessionId);
   // Background responder: auto-answer `ask` messages from other instances while idle.
-  if ((config as any).coordination?.autoReply !== false) {
-    responder = new Responder({
-      inbox,
-      blackboard,
-      provider,
-      model,
-      name: instanceName,
+  if ((runtimeState.config as any).coordination?.autoReply !== false) {
+    runtimeState.responder = new Responder({
+      inbox: runtimeState.inbox,
+      blackboard: runtimeState.blackboard,
+      provider: runtimeState.provider,
+      model: runtimeState.model,
+      name: runtimeState.instanceName,
       device: deviceName,
-      isBusy: () => runtimeState.mainQueryActive || backgroundTaskBusy,
+      isBusy: () => runtimeState.mainQueryActive || runtimeState.backgroundTaskBusy,
       // Live read of THIS instance's group membership at answer time — so a lead
       // whose roster changed (demoted/re-lead) answers role questions correctly.
       getGroupContext: () => {
-        if (!myGroupContext) return null;
-        const g = groups.getGroup(myGroupContext.groupId);
+        if (!runtimeState.myGroupContext) return null;
+        const g = groups.getGroup(runtimeState.myGroupContext.groupId);
         if (!g) return null;
         const purpose = groups.groupPurpose(g).slice(0, 300);
-        if (myGroupContext.role === "lead") return { groupName: g.name, role: "lead", purpose };
+        if (runtimeState.myGroupContext.role === "lead") return { groupName: g.name, role: "lead", purpose };
         const lead = g.members.find((m) => m.role === "lead");
         return { groupName: g.name, role: "member", purpose, leadName: lead?.name, leadSessionId: lead?.sessionId };
       },
-      executeTool: (fqn, args) => toolExecutor.execute(fqn, args, { agentId: "responder", instanceId: "responder", emit: () => {}, getBudget: () => ({ turnsUsed: 0, tokensUsed: 0 }) }),
-      toolDefs: toolRegistry.listAll(),
+      executeTool: (fqn, args) => runtimeState.toolExecutor.execute(fqn, args, { agentId: "responder", instanceId: "responder", emit: () => {}, getBudget: () => ({ turnsUsed: 0, tokensUsed: 0 }) }),
+      toolDefs: runtimeState.toolRegistry.listAll(),
     });
-    responder.start();
+    runtimeState.responder.start();
   }
 
   // ---- B-layer: SubtaskRegistry (delegate + ticket) ----
-  subtaskRegistry = new SubtaskRegistry({
-    provider: () => provider,
+  runtimeState.subtaskRegistry = new SubtaskRegistry({
+    provider: () => runtimeState.provider,
     buildWorkerTools: workerToolDefs,
     executeTool: async (fqn, args) => {
-      const r = await toolExecutor.execute(fqn, args, { agentId: "worker", instanceId: "delegate", emit: () => {}, getBudget: () => ({ turnsUsed: 0, tokensUsed: 0 }) });
+      const r = await runtimeState.toolExecutor.execute(fqn, args, { agentId: "worker", instanceId: "delegate", emit: () => {}, getBudget: () => ({ turnsUsed: 0, tokensUsed: 0 }) });
       return { success: !!r.success, output: r.output || "", error: r.error || "" };
     },
     systemPromptFor: workerSystemPrompt,
@@ -2623,23 +2585,23 @@ export async function bootstrap(): Promise<EngineHandle> {
     const task = (a.task as string) || "";
     if (!task) return { success: false, output: "", error: "Provide a task." };
     const extra = ((a.tools as string) || "").split(",").map((s: string) => s.trim()).filter(Boolean);
-    const ticketId = subtaskRegistry!.spawn(task, extra);
+    const ticketId = runtimeState.subtaskRegistry!.spawn(task, extra);
     syncSubtasks();
-    try{emitEngine({type:"subtask",subtasks:subtaskRegistry!.listAll().map(subtaskToNode)});}catch{}
+    try{emitEngine({type:"subtask",subtasks:runtimeState.subtaskRegistry!.listAll().map(subtaskToNode)});}catch{}
     return { success: true, output: `Delegated → ticket ${ticketId}\nContinue your main work; check back with ouroboros_poll(ticketId="${ticketId}") or ouroboros_subtasks.` };
   });
   patchT("ouroboros:poll", async (a: any) => {
-    const s = subtaskRegistry!.poll((a.ticketId as string) || "");
+    const s = runtimeState.subtaskRegistry!.poll((a.ticketId as string) || "");
     if (!s) return { success: false, output: "", error: `Unknown ticket: ${a.ticketId}` };
     const secs = s.completedAt ? ((s.completedAt - s.startedAt) / 1000).toFixed(0) : Math.round((Date.now() - s.startedAt) / 1000);
     let out = `[${s.ticketId}] ${s.status} (${secs}s, ${s.tokensUsed} tokens)`;
     if (s.result) out += `\n${s.result.slice(0, 4000)}`;
     if (s.error) out += `\nError: ${s.error}`;
-    try{emitEngine({type:"subtask",subtasks:subtaskRegistry!.listAll().map(subtaskToNode)});}catch{}
+    try{emitEngine({type:"subtask",subtasks:runtimeState.subtaskRegistry!.listAll().map(subtaskToNode)});}catch{}
     return { success: true, output: out };
   });
   patchT("ouroboros:subtasks", async () => {
-    const running = subtaskRegistry!.listRunning();
+    const running = runtimeState.subtaskRegistry!.listRunning();
     if (running.length === 0) return { success: true, output: "No running subtasks." };
     return { success: true, output: running.map(s => `- ${s.ticketId}: ${s.task.slice(0, 60)} (${Math.round((Date.now() - s.startedAt) / 1000)}s)`).join("\n") };
   });
@@ -2648,7 +2610,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   // toast (PowerShell/osascript/notify-send) is preserved untouched — this only
   // adds an event on top.
   {
-    const notifyOrig = toolRegistry.resolve("ouroboros:notify")?.execute as ((a: any) => Promise<any>) | undefined;
+    const notifyOrig = runtimeState.toolRegistry.resolve("ouroboros:notify")?.execute as ((a: any) => Promise<any>) | undefined;
     patchT("ouroboros:notify", async (a: any) => {
       const r = notifyOrig ? await notifyOrig(a) : { success: false, output: "", error: "notify unavailable" };
       try { emitEngine({ type: "notify", message: String(a?.message ?? "") }); } catch { /* notify must never break */ }
@@ -2656,15 +2618,15 @@ export async function bootstrap(): Promise<EngineHandle> {
     });
   }
   patchT("ouroboros:send_message", async (a: any) => {
-    if (!inbox) return { success: false, output: "", error: "Coordination not initialized." };
+    if (!runtimeState.inbox) return { success: false, output: "", error: "Coordination not initialized." };
     const target = String(a.target || "").trim();
     const message = String(a.message || "").trim();
     if (!target || !message) return { success: false, output: "", error: "Provide both target and message." };
     const kind = noteKind({ kind: a.kind });
-    const r = inbox.send(target, message, kind);
+    const r = runtimeState.inbox.send(target, message, kind);
     if (r.ok) {
       try { emitEngine({ type: "peer_message", direction: "out", peerName: target, peerSessionId: target, text: message, kind }); } catch { /* best-effort */ }
-      if (myGroupContext?.role === "lead" && kind === "task" && target !== sessionId) runtimeState.pendingGroupFinalize = true;
+      if (runtimeState.myGroupContext?.role === "lead" && kind === "task" && target !== runtimeState.sessionId) runtimeState.pendingGroupFinalize = true;
     }
     return r.ok ? { success: true, output: `Message sent to ${target} (${kind}).` } : { success: false, output: "", error: r.error || "send failed" };
   });
@@ -2675,7 +2637,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   // Both namespace aliases must be patched — the alias objects were spread from the
   // builtin definitions and never share this execute reference.
   const askUserToolExec = async (a: any): Promise<any> => {
-    if (!askUserDelegate) {
+    if (!runtimeState.askUserDelegate) {
       return { success: false, output: "", error: "当前环境无法向用户弹窗提问（ask_user 仅在桌面端可用）。请基于已有信息自行决策推进，必要时改用 ouroboros:notify 提醒用户。" };
     }
     let questions: AskUserQuestion[];
@@ -2699,12 +2661,12 @@ export async function bootstrap(): Promise<EngineHandle> {
   patchT("ouroboros:ask_user", askUserToolExec);
   patchT("claude-code:ask_user", askUserToolExec);
   patchT("ouroboros:instances", async () => {
-    if (!blackboard) return { success: false, output: "", error: "Coordination not initialized." };
+    if (!runtimeState.blackboard) return { success: false, output: "", error: "Coordination not initialized." };
     // Same group-visibility gate the old injected Active Instances list enforced:
     // a restricted group agent only sees its own group's instances; ungrouped
     // instances carry no groupId → excluded for isolated groups.
     const policy = currentGroupPolicy();
-    const others = blackboard.list().filter((i) => policy.allowViewOthers || i.groupId === myGroupContext?.groupId);
+    const others = runtimeState.blackboard.list().filter((i) => policy.allowViewOthers || i.groupId === runtimeState.myGroupContext?.groupId);
     if (others.length === 0) return { success: true, output: "No other instances running." };
     const now = Date.now();
     const lines = others.map((i) => {
@@ -2719,7 +2681,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   patchT("ouroboros:groups", async () => {
     const all = groups.listGroups();
     if (all.length === 0) return { success: true, output: "No agent groups exist yet." };
-    const me = myGroupContext;
+    const me = runtimeState.myGroupContext;
     const lines = all.map((g) => {
       const role = me && me.groupId === g.id ? ` (you: ${me.role})` : "";
       return `- ${g.name} (id: ${g.id})${role}: ${g.members.length} members, autonomy ${groups.groupAutonomy(g).mode}`;
@@ -2732,9 +2694,9 @@ export async function bootstrap(): Promise<EngineHandle> {
     const g = groups.getGroup(gid);
     if (!g) return { success: false, output: "", error: `Group not found: ${gid}` };
     const purpose = groups.groupPurpose(g);
-    const me = blackboard?.me()?.sessionId;
+    const me = runtimeState.blackboard?.me()?.sessionId;
     const memberLines = g.members.map((m) => {
-      const online = m.sessionId === me ? " (you)" : blackboard?.list().some((o) => o.sessionId === m.sessionId) ? " (online)" : "";
+      const online = m.sessionId === me ? " (you)" : runtimeState.blackboard?.list().some((o) => o.sessionId === m.sessionId) ? " (online)" : "";
       return `- ${m.name} (id: ${m.sessionId}, role: ${m.role})${online}`;
     });
     // Bounded transcript excerpts per member (title/preview/msgCount only) — the
@@ -2755,20 +2717,20 @@ export async function bootstrap(): Promise<EngineHandle> {
   });
 
   // ---- C-layer: shared WorkflowEngine with a REAL onDelegate (isolated workers) ----
-  workflowEngine = new WorkflowEngine(bus, sessionId, {
+  runtimeState.workflowEngine = new WorkflowEngine(runtimeState.bus, runtimeState.sessionId, {
     onDelegate: realOnDelegate,
     onRender: (t) => { ln(`  ${A.D}${t}${A.R}`); },
   });
   patchT("ouroboros:run_recipe", async (a: any) => {
     const trigger = (a.recipe as string) || "";
     // Reload so a workflow the user just built (desktop 自建) is runnable right away.
-    try { workflowRegistry?.reload(process.cwd()); } catch { /* never break a run */ }
-    const wf = workflowRegistry?.getByTrigger(trigger.startsWith("/") ? trigger : `/${trigger}`);
-    if (!wf || !workflowEngine) return { success: false, output: "", error: `Recipe not found: ${trigger}` };
+    try { runtimeState.workflowRegistry?.reload(process.cwd()); } catch { /* never break a run */ }
+    const wf = runtimeState.workflowRegistry?.getByTrigger(trigger.startsWith("/") ? trigger : `/${trigger}`);
+    if (!wf || !runtimeState.workflowEngine) return { success: false, output: "", error: `Recipe not found: ${trigger}` };
     let flags: Record<string, string | boolean> = {};
     try { flags = (a.args as string) ? JSON.parse(a.args as string) : {}; } catch { /* ignore malformed args */ }
     const parsed = { command: wf.definition.trigger, args: [], flags, raw: wf.definition.trigger };
-    const r = await workflowEngine.invoke(wf.definition, parsed);
+    const r = await runtimeState.workflowEngine.invoke(wf.definition, parsed);
     const lines = r.steps.map((s, i) => `Step ${i + 1} [${s.status}] ${s.name}\n  ${(s.result?.summary || s.error || "").slice(0, 300)}`);
     const last = r.sharedState[`steps[${r.steps.length - 1}].output.summary`] as string | undefined;
     return {
@@ -2779,61 +2741,61 @@ export async function bootstrap(): Promise<EngineHandle> {
 
   // ---- Wire previously dead modules ----
   // 1. Hooks system — enables plugins and extensibility
-  hookRegistry = new HookRegistry();
+  runtimeState.hookRegistry = new HookRegistry();
   try {
-    const pl = new PluginLoader(hookRegistry);
-    const loaded = pl.loadAll(config.plugins ?? []);
+    const pl = new PluginLoader(runtimeState.hookRegistry);
+    const loaded = pl.loadAll(runtimeState.config.plugins ?? []);
     if (loaded > 0) ln(`  ${A.m}🔌${A.R} ${loaded} plugin(s) loaded`);
   } catch (e: any) { process.stderr.write(`[PluginLoader] ${e?.message ?? e}\n`); }
   // 2. JIT Permissions — enhanced security tokens
-  jitPermissions = new JitPermissionManager();
+  runtimeState.jitPermissions = new JitPermissionManager();
   // 3. Task Registry — tracks parent-child task relationships
-  taskRegistry = new TaskRegistry();
+  runtimeState.taskRegistry = new TaskRegistry();
   // 4. Prompt History — arrow-key navigation
-  promptHistory = new PromptHistory();
+  runtimeState.promptHistory = new PromptHistory();
   // 5. Bash Sandbox — safe command execution
   // Merge config permissions.dangerousCommands into the classifier (activates the dead config).
-  const extraPatterns = (config.permissions?.dangerousCommands ?? [])
+  const extraPatterns = (runtimeState.config.permissions?.dangerousCommands ?? [])
     .map((s: string) => {
       try { return { pattern: new RegExp(s, "i"), reason: `config rule: ${s.slice(0, 40)}` }; }
       catch { return null; }
     })
     .filter((x: unknown): x is { pattern: RegExp; reason: string } => x !== null);
-  bashSandbox = new BashSandbox(process.cwd(), extraPatterns);
-  setBashClassifier((cmd) => bashSandbox.classifyCommand(cmd));
+  runtimeState.bashSandbox = new BashSandbox(process.cwd(), extraPatterns);
+  setBashClassifier((cmd) => runtimeState.bashSandbox.classifyCommand(cmd));
   // 6. Virtual Filesystem — workspace isolation
-  virtualFS = new VirtualFileSystem(process.cwd());
+  runtimeState.virtualFS = new VirtualFileSystem(process.cwd());
   // 7. Compaction Cache — prompt caching optimization
-  compactionCache = new CompactionCache();
+  runtimeState.compactionCache = new CompactionCache();
   // 8. Hook invocation wrappers for tool execution
-  const origExecute = toolExecutor.execute.bind(toolExecutor);
-  toolExecutor.execute = async (fqn: string, args: any, ctx: any) => {
-    await hookRegistry.run("pre-tool-execute", { fqn, args, agentId: ctx.agentId });
-    if (fqn.includes(":bash")) await hookRegistry.run("pre-bash-execute", { command: args.command });
-    if (fqn.includes(":write")) await hookRegistry.run("pre-file-write", { path: args.path });
+  const origExecute = runtimeState.toolExecutor.execute.bind(runtimeState.toolExecutor);
+  runtimeState.toolExecutor.execute = async (fqn: string, args: any, ctx: any) => {
+    await runtimeState.hookRegistry.run("pre-tool-execute", { fqn, args, agentId: ctx.agentId });
+    if (fqn.includes(":bash")) await runtimeState.hookRegistry.run("pre-bash-execute", { command: args.command });
+    if (fqn.includes(":write")) await runtimeState.hookRegistry.run("pre-file-write", { path: args.path });
     // JIT permission enforcement: tools granted via askPermission carry a signed token.
     // No token (never prompted, e.g. non-dangerous tools) → pass through unchanged.
     const token = jitTokenByTool.get(fqn) || jitTokenByTool.get("*");
     if (token) {
-      const v = jitPermissions.validate(token.tokenId, fqn);
+      const v = runtimeState.jitPermissions.validate(token.tokenId, fqn);
       if (!v.valid) {
         jitTokenByTool.delete(fqn);
         return { success: false, output: "", error: `Permission denied: ${v.reason}` };
       }
     }
     const result = await origExecute(fqn, args, ctx);
-    await hookRegistry.run("post-tool-result", { fqn, result, agentId: ctx.agentId });
+    await runtimeState.hookRegistry.run("post-tool-result", { fqn, result, agentId: ctx.agentId });
     return result;
   };
   // MCP server connections
-  const mcpConfigs = (config as any).mcpServers || [];
+  const mcpConfigs = (runtimeState.config as any).mcpServers || [];
   for (const sc of mcpConfigs) {
     try {
       const client = new McpClient(sc);
       await client.connect();
       const tools = client.tools;
       for (const t of tools) {
-        toolRegistry.register({
+        runtimeState.toolRegistry.register({
           fqn: `mcp:${sc.name}:${t.name}`,
           description: t.description || `MCP tool: ${t.name}`,
           parameters: (t.inputSchema?.properties ? Object.entries(t.inputSchema.properties as Record<string,any>).map(([k,v]:[string,any]) => ({name:k,type:v.type||"string",description:v.description||"",required:(t.inputSchema?.required as string[])?.includes(k)||false})) : []),
@@ -2844,15 +2806,15 @@ export async function bootstrap(): Promise<EngineHandle> {
       ln(`${A.g}MCP:${sc.name}${A.R} ${A.D}(${tools.length} tools)${A.R}`);
     } catch (e: any) { /* MCP server not available */ }
   }
-  skillInstaller=new SkillInstaller();
+  runtimeState.skillInstaller=new SkillInstaller();
 
-  lifecycle=new AgentLifecycleManager(bus,sessionId);agentRegistry=new AgentRegistry(bus,lifecycle,sessionId,transcript);
-  skillRegistry=new SkillRegistry(bus,sessionId);await skillRegistry.discover(config,process.cwd());allContracts=skillRegistry.getAllContracts();
-  for(const c of allContracts)agentRegistry.registerContract(c);
-  blackboard?.setExtras({ skills: allContracts.map((c:any)=>c.identity.name) });
-  workflowRegistry=new WorkflowRegistry(allContracts);workflowRegistry.discover(process.cwd());
-  slashParser=new SlashParser(workflowRegistry);
-  const coord=agentRegistry.spawn("builtin:coordinator:v1");if(coord){agentRegistry.activate(coord.instanceId);runtimeState.activeAgents=1;}
+  runtimeState.lifecycle=new AgentLifecycleManager(runtimeState.bus,runtimeState.sessionId);runtimeState.agentRegistry=new AgentRegistry(runtimeState.bus,runtimeState.lifecycle,runtimeState.sessionId,runtimeState.transcript);
+  runtimeState.skillRegistry=new SkillRegistry(runtimeState.bus,runtimeState.sessionId);await runtimeState.skillRegistry.discover(runtimeState.config,process.cwd());runtimeState.allContracts=runtimeState.skillRegistry.getAllContracts();
+  for(const c of runtimeState.allContracts)runtimeState.agentRegistry.registerContract(c);
+  runtimeState.blackboard?.setExtras({ skills: runtimeState.allContracts.map((c:any)=>c.identity.name) });
+  runtimeState.workflowRegistry=new WorkflowRegistry(runtimeState.allContracts);runtimeState.workflowRegistry.discover(process.cwd());
+  runtimeState.slashParser=new SlashParser(runtimeState.workflowRegistry);
+  const coord=runtimeState.agentRegistry.spawn("builtin:coordinator:v1");if(coord){runtimeState.agentRegistry.activate(coord.instanceId);runtimeState.activeAgents=1;}
 
   // Start WeChat Work server + Cloudflare tunnel (set up before TUI so status shows it).
   // Engine children skip it: the desktop manages channels centrally (one WeChat
@@ -2869,7 +2831,7 @@ export async function bootstrap(): Promise<EngineHandle> {
       },
     }, wechatPort, (p) => {
       bbPorts.wechat = p;
-      blackboard?.sync({ ports: { ...bbPorts } });
+      runtimeState.blackboard?.sync({ ports: { ...bbPorts } });
       ln(`${A.g}WeChat  :${p}  (AgentID: ${process.env["WECHAT_AGENT_ID"] || "?"})${A.R}`);
       try {
         const cf = spawn("cloudflared", ["tunnel", "--url", `http://localhost:${p}`, "--no-autoupdate"], {
@@ -2887,7 +2849,7 @@ export async function bootstrap(): Promise<EngineHandle> {
     });
   }
   ln(`${A.D}Coordinator: ${coordModel.provider.name}/${coordModel.model} | Worker: ${workerModel.provider.name}/${workerModel.model}${A.R}`);
-  ln(`${A.D}Tools: ${toolCount} built-in | Skills: ${skillInstaller.listInstalled().length} installed | Project: ${projectIndex?.fileCount||0} files${A.R}`);
+  ln(`${A.D}Tools: ${toolCount} built-in | Skills: ${runtimeState.skillInstaller.listInstalled().length} installed | Project: ${runtimeState.projectIndex?.fileCount||0} files${A.R}`);
   // Resume mode — supports partial ID matching
   const cliArgs = process.argv.slice(2);
   const isContinue = cliArgs[0] === "continue";
@@ -2952,7 +2914,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   // File-index warm-up: bind this session's transcript and consume it once, so
   // historical write/edit/read TOOL_CALLs seed the "files in this conversation"
   // list from byte 0 (an empty session costs one stat). Live tools keep it fresh.
-  try { scanSessionTranscript(sessionId, sess.paths.transcriptPath); } catch { /* index is best-effort */ }
+  try { scanSessionTranscript(runtimeState.sessionId, sess.paths.transcriptPath); } catch { /* index is best-effort */ }
   status("idle");
 
   // Hot-reload config
@@ -2973,10 +2935,10 @@ export async function bootstrap(): Promise<EngineHandle> {
   }
 
   return {
-    sessionId,
-    config,
+    sessionId: runtimeState.sessionId,
+    config: runtimeState.config,
     query: (input: string, source?: "user" | "autonomous") => enqueueQuery(input, source ?? "user"),
-    completions: (prefix: string) => slashParser.getCompletions(prefix),
+    completions: (prefix: string) => runtimeState.slashParser.getCompletions(prefix),
     abort: () => {
       // Mirror the REPL's Ctrl+C: stop the LLM call and any running tools.
       runtimeState.globalLoopAborted = true;
@@ -2985,7 +2947,7 @@ export async function bootstrap(): Promise<EngineHandle> {
       runtimeState.abortCurrent = null;
       runtimeState.toolAbortGlobal = null;
     },
-    queryMemory: (q: string, limit = 5) => memoryStorage?.query(q, limit) ?? [],
+    queryMemory: (q: string, limit = 5) => runtimeState.memoryStorage?.query(q, limit) ?? [],
     history: () =>
       runtimeState.conversationHistory
         .filter((m: any) => m && typeof m.content === "string" && m.content.length > 0)
@@ -2994,24 +2956,24 @@ export async function bootstrap(): Promise<EngineHandle> {
     syncGroupContext: () => syncGroupContext(),
     setInstanceName: (name: string) => setInstanceName(name),
     gitStatus: () => {
-      if (!git) git = new GitIntegration(process.cwd());
-      return git.getStatusStructured();
+      if (!runtimeState.git) runtimeState.git = new GitIntegration(process.cwd());
+      return runtimeState.git.getStatusStructured();
     },
     gitFileDiff: (file: string) => {
-      if (!git) git = new GitIntegration(process.cwd());
-      return git.getFileDiff(file);
+      if (!runtimeState.git) runtimeState.git = new GitIntegration(process.cwd());
+      return runtimeState.git.getFileDiff(file);
     },
     gitCommit: (message: string) => {
-      if (!git) git = new GitIntegration(process.cwd());
-      return git.commitAll(message);
+      if (!runtimeState.git) runtimeState.git = new GitIntegration(process.cwd());
+      return runtimeState.git.commitAll(message);
     },
     gitPush: () => {
-      if (!git) git = new GitIntegration(process.cwd());
-      return git.pushAll();
+      if (!runtimeState.git) runtimeState.git = new GitIntegration(process.cwd());
+      return runtimeState.git.pushAll();
     },
     gitInit: () => {
-      if (!git) git = new GitIntegration(process.cwd());
-      return git.initRepo();
+      if (!runtimeState.git) runtimeState.git = new GitIntegration(process.cwd());
+      return runtimeState.git.initRepo();
     },
   };
 }
@@ -3028,7 +2990,7 @@ function runRepl(): void {
         for (const c of cmds) if (c.startsWith(line)) hits.push(c);
       }
       // Tool names
-      const tools = toolRegistry?.listAll().map((t:any) => t.fqn.replace(/:/g,"_")) || [];
+      const tools = runtimeState.toolRegistry?.listAll().map((t:any) => t.fqn.replace(/:/g,"_")) || [];
       for (const t of tools) if (t.startsWith(line)) hits.push(t);
       // File paths
       try {
@@ -3044,20 +3006,20 @@ function runRepl(): void {
       return [hits.slice(0, 20), line];
     },
   });
-  _mainRl = rl;
+  runtimeState._mainRl = rl;
   rl.setPrompt(`${A.bl}${A.B}◇${A.R} ${A.D}You${A.R} ${A.B}>${A.R} `);
   rl.prompt();
   rl.on("line",async(line:string)=>{
 
-    if(isExiting)return; // session-end summary in progress → ignore further input
+    if(runtimeState.isExiting)return; // session-end summary in progress → ignore further input
     const input=line.trim();
     if(!input){rl.prompt();return;}
-    if(input.startsWith("/")){promptHistory.add(input, sessionId);const h=await slash(input);status("idle");rl.prompt();if(h)return;}
-    promptHistory.add(input, sessionId);
+    if(input.startsWith("/")){runtimeState.promptHistory.add(input, runtimeState.sessionId);const h=await slash(input);status("idle");rl.prompt();if(h)return;}
+    runtimeState.promptHistory.add(input, runtimeState.sessionId);
     // Auto-title: first user input becomes session title
     if (runtimeState.userInputs.length === 0) {
       try {
-        const metaPath = dataPath("sessions", sessionId, "meta.json");
+        const metaPath = dataPath("sessions", runtimeState.sessionId, "meta.json");
         if (fexists(metaPath)) {
           const meta = JSON.parse(readFileSync(metaPath, "utf-8"));
           meta.title = input.slice(0, 80);
@@ -3071,13 +3033,13 @@ function runRepl(): void {
     // current message twice and store it twice.
 
     status("reasoning");
-    blackboard?.sync({ state: "reasoning", currentTask: input.slice(0, 120) });
+    runtimeState.blackboard?.sync({ state: "reasoning", currentTask: input.slice(0, 120) });
     const loopResult = await enqueueQuery(input);
     (rl as any).line="";(rl as any).cursor=0;
     // Auto-extract memories only after substantial tasks (not casual chat)
     if (loopResult && loopResult.length > 100) {
-      memoryExtractor?.extract({taskDescription:input,userInput:input,workerResult:loopResult,agentId:"coordinator",sessionId});
-      memoryStorage?.flushToDisk();
+      runtimeState.memoryExtractor?.extract({taskDescription:input,userInput:input,workerResult:loopResult,agentId:"coordinator",sessionId: runtimeState.sessionId});
+      runtimeState.memoryStorage?.flushToDisk();
       // Auto git commit to track project progress
       try {
         const nullDev = process.platform === "win32" ? "2>nul" : "2>/dev/null";
@@ -3117,13 +3079,13 @@ function runRepl(): void {
     }
     saveSessionState(); // Auto-save after each completed task
     // Keep a durable record of what we just did — others answer "对方刚才干了什么" from this.
-    blackboard?.sync({ state: "idle", currentTask: "", lastTask: input.slice(0, 120), lastResult: String(loopResult ?? "").slice(0, 300) });
+    runtimeState.blackboard?.sync({ state: "idle", currentTask: "", lastTask: input.slice(0, 120), lastResult: String(loopResult ?? "").slice(0, 300) });
     syncSubtasks();
     status("idle");rl.prompt();
   });
   rl.on("SIGINT", ()=>{
     // Session-end summary in progress → second Ctrl+C exits immediately
-    if(isExiting){process.exit(0);return;}
+    if(runtimeState.isExiting){process.exit(0);return;}
     // Priority 1: Abort running tool (bash, etc.)
     if(runtimeState.toolAbortGlobal){
       runtimeState.globalLoopAborted = true;
@@ -3141,10 +3103,10 @@ function runRepl(): void {
       status("idle");rl.prompt();return;
     }
     // If main readline is paused (waiting for permission), resume it — don't exit
-    if (_mainRl && (_mainRl as any).paused) {
-      _mainRl.resume();
+    if (runtimeState._mainRl && (runtimeState._mainRl as any).paused) {
+      runtimeState._mainRl.resume();
       process.stdout.write("\r\x1b[K");
-      status("idle"); _mainRl.prompt(); return;
+      status("idle"); runtimeState._mainRl.prompt(); return;
     }
     // Nothing to abort → save and exit
     saveSessionAndExit();
@@ -3170,13 +3132,13 @@ if (process.env.OUROBOROS_TEST === "1") {
   (globalThis as any).__ouroborosTest = {
     queryLoop,
     setDeps(d: any) {
-      if (d.provider !== undefined) provider = d.provider;
-      if (d.toolRegistry !== undefined) toolRegistry = d.toolRegistry;
-      if (d.toolExecutor !== undefined) toolExecutor = d.toolExecutor;
-      if (d.memoryStorage !== undefined) memoryStorage = d.memoryStorage;
-      if (d.workflowRegistry !== undefined) workflowRegistry = d.workflowRegistry;
-      if (d.checkpointManager !== undefined) checkpointManager = d.checkpointManager;
-      if (d.bus !== undefined) bus = d.bus;
+      if (d.provider !== undefined) runtimeState.provider = d.provider;
+      if (d.toolRegistry !== undefined) runtimeState.toolRegistry = d.toolRegistry;
+      if (d.toolExecutor !== undefined) runtimeState.toolExecutor = d.toolExecutor;
+      if (d.memoryStorage !== undefined) runtimeState.memoryStorage = d.memoryStorage;
+      if (d.workflowRegistry !== undefined) runtimeState.workflowRegistry = d.workflowRegistry;
+      if (d.checkpointManager !== undefined) runtimeState.checkpointManager = d.checkpointManager;
+      if (d.bus !== undefined) runtimeState.bus = d.bus;
     },
     resetHistory() { runtimeState.conversationHistory.length = 0; runtimeState.userInputs.length = 0; runtimeState.ctxUsage = 0; runtimeState.tokenRate = 0; runtimeState.globalLoopAborted = false; runtimeState.coordCtxWin = 0; runtimeState.lastCompressionEvents = []; runtimeState.activeGoal = ""; runtimeState.activeGoalSession = ""; runtimeState.goalRow = null; runtimeState.lastPrefixHash = ""; },
     history() { return runtimeState.conversationHistory; },
@@ -3186,17 +3148,17 @@ if (process.env.OUROBOROS_TEST === "1") {
     setCompressionEnabled(v: boolean) { runtimeState.compressionEnabled = !!v; },
     setCoord(temp: number, maxTok: number) { runtimeState.coordTemp = temp; runtimeState.coordMaxTok = maxTok; },
     setThinking(mode: ThinkingMode) { runtimeState.coordThinking = mode; },
-    setSessionId(id: string) { sessionId = id; },
-    setInbox(ib: any) { inbox = ib; },
-    setTranscript(t: any) { transcript = t; },
-    setBlackboard(bb: any) { blackboard = bb; },
-    setGroupContext(ctx: any) { myGroupContext = ctx; },
+    setSessionId(id: string) { runtimeState.sessionId = id; },
+    setInbox(ib: any) { runtimeState.inbox = ib; },
+    setTranscript(t: any) { runtimeState.transcript = t; },
+    setBlackboard(bb: any) { runtimeState.blackboard = bb; },
+    setGroupContext(ctx: any) { runtimeState.myGroupContext = ctx; },
     setPendingWakePeers(peers: any[]) { runtimeState.pendingWakePeers = peers; },
     setPendingGroupFinalize(v: boolean) { runtimeState.pendingGroupFinalize = !!v; },
     pendingGroupFinalize() { return runtimeState.pendingGroupFinalize; },
-    setAutonomyRunner(r: any) { autonomyRunner = r; },
+    setAutonomyRunner(r: any) { runtimeState.autonomyRunner = r; },
     autonomyTick() { autonomyTick(); },
-    setAutoVerify(fn: any) { autoVerifyFn = typeof fn === "function" ? fn : autoVerify; },
+    setAutoVerify(fn: any) { runtimeState.autoVerifyFn = typeof fn === "function" ? fn : autoVerify; },
     workerToolNames() { return workerToolDefs().map((t: any) => String(t.name)); },
     writeMetricsNow() { writeCurrentMetrics(); },
     interruptLLM() { runtimeState.abortCurrent?.(); },
@@ -3223,11 +3185,11 @@ if (process.env.OUROBOROS_TEST === "1") {
     resetAskBudget() { resetAskTurnBudget(askBudget); },
     resetAskState() { recentAsks.clear(); resetAskTurnBudget(askBudget); },
     resetAutonomyState() {
-      lastMessageWakeAt = 0;
-      lastPatrolAt = 0;
-      lastAutoAt = 0;
-      autonomyTurnTimes = [];
-      lastChangeFp = "";
+      runtimeState.lastMessageWakeAt = 0;
+      runtimeState.lastPatrolAt = 0;
+      runtimeState.lastAutoAt = 0;
+      runtimeState.autonomyTurnTimes = [];
+      runtimeState.lastChangeFp = "";
       runtimeState.pendingWakePeers = [];
       runtimeState.pendingGroupFinalize = false;
       runtimeState.groupReportCalledThisTurn = false;
@@ -3240,7 +3202,7 @@ if (process.env.OUROBOROS_TEST === "1") {
     activeGoalSession() { return runtimeState.activeGoalSession; },
     todos() { return runtimeState.todoList; },
     slash(input: string) {
-      if (!slashParser) slashParser = new SlashParser({} as any); // test seam only
+      if (!runtimeState.slashParser) runtimeState.slashParser = new SlashParser({} as any); // test seam only
       return slash(input);
     },
     saveSessionState() { saveSessionState(); },

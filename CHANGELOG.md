@@ -26,14 +26,20 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
   - `runtimeState` is the live instance; `createRuntimeState()` / `resetRuntimeState()` give fresh defaults. Top-level `let` **lines 63 → 37** (remaining 37 are bootstrap services/config/connectors + a few flags for Phase 5b).
   - `src/repl.ts` **3275 → 3250 lines**; `queryLoop` unchanged at 439 lines.
   - `runtime-state.test.ts` proves seam mutators write through and resets clear state; mutation covers disconnected permission-mode read.
-- **Coverage gates extended** to `runtime/prompt.ts`, `runtime/post-turn.ts`, `runtime/model-call.ts`, `runtime/tool-batch.ts` and `runtime/state.ts` (13 modules total); mutation checks extended with tool-batch permission-prepass, finish_task todo-clear and runtime-state permission-mode mutants (10 checks).
+- **Phase 5b RuntimeState/TurnState completion**:
+  - Remaining **50 top-level `let` variables** (bootstrap services/config/connectors, delegates, autonomy timers, registries, tools, debug/inbox/blackboard, etc.) migrated into `RuntimeState`; **top-level `let` lines 37 → 0** (63 → 0 across Phase 5).
+  - Key service fields typed (`ToolRegistry`, `ToolExecutor`, `WorkflowRegistry`, `WorkflowEngine`, `SubtaskRegistry`, `SlashParser`, `SkillInstaller`, `JitPermissionManager`, `DebugServer`, `Blackboard`, `AgentContract[]`, `groups.Membership`); 458 references rewritten by the checker codemod.
+  - Per-turn `finishRequested/finishSummary/finishStatus/verifyFailures/verifyStepKey` moved into explicit `TurnState` (`createTurnState()`), shared by queryLoop and tool-batch; `finish_task` control state no longer passed as 5 loose fields.
+  - `src/repl.ts` **3250 → 3212 lines**; `queryLoop` **439 → 426 lines**; `runtime/state.ts` 240 lines; top-level `let` 0.
+  - Remaining: incremental reset helpers (`resetHistory`/`resetAutonomyState`/`resetAskState`…) kept for test compatibility; error classification/recovery still in queryLoop.
+- **Coverage gates extended** to `runtime/prompt.ts`, `runtime/post-turn.ts`, `runtime/model-call.ts`, `runtime/tool-batch.ts` and `runtime/state.ts` (13 modules total); mutation checks extended with tool-batch permission-prepass, finish_task todo-clear, runtime-state permission-mode and finish_task TurnState mutants (11 checks).
 
 ### Verification
 
 - `tests2`：430 tests / 418 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过（120 turns + 20 group cycles）。
-- Coverage (main, post-Phase 5a): 76.03% lines / 75.32% branches / 73.14% functions；`runtime/prompt.ts` 99.14/82.72/100；`runtime/post-turn.ts` 99.15/86.11/100；`runtime/model-call.ts` 100/88.23/100；`runtime/tool-batch.ts` 93.7/71.27/100；`runtime/state.ts` 100/100/100；`repl.ts` 55.66/65.71/61.36 (moved-out lines; trend only).
-- `npm run test:mutation`: 10/10 mutants killed.
-- **No release tag for this entry**: Phases 2–5a are internal refactoring with no behavior change; `v1.2.1` remains the latest release. Will ship with the next user-visible/Phase 5b release.
+- Coverage (main, post-Phase 5b): 76.13% lines / 75.33% branches / 73.17% functions；`runtime/prompt.ts` 99.14/82.72/100；`runtime/post-turn.ts` 99.15/86.11/100；`runtime/model-call.ts` 100/88.23/100；`runtime/tool-batch.ts` 93.55/71.27/100；`runtime/state.ts` 100/100/100；`repl.ts` 55.13/65.71/61.36 (moved-out lines; trend only).
+- `npm run test:mutation`: 11/11 mutants killed.
+- **No release tag for this entry**: Phases 2–5 are internal refactoring with no behavior change; `v1.2.1` remains the latest release. Will ship with the next user-visible/Phase 6 release.
 
 ## [1.2.1] — 2026-12-19
 
