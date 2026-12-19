@@ -1,19 +1,20 @@
 # `repl.ts` / `queryLoop` refactor plan (incremental)
 
-Status: **Phase 1 and Phase 2 complete** (v1.2.1 + unreleased Phase 2); Phase 3 next. `repl.ts` is still the wiring/turn orchestration monolith, but prompt preparation and post-turn side effects now live in dedicated modules. Treating raw line count as the only target would still be the wrong metric.
+Status: **Phases 1–3 complete** (v1.2.1 + unreleased Phase 2/3); Phase 4 next. `repl.ts` is still the wiring/turn orchestration monolith, but prompt, post-turn and model-call lifecycle now live in dedicated modules. Treating raw line count as the only target would still be the wrong metric.
 
-## Baseline (2026-12-19, after Phase 2 extraction)
+## Baseline (2026-12-20, after Phase 3 extraction)
 
 | Metric | Value |
 |---|---|
-| `src/repl.ts` lines | **3454** (Phase 2 moved ~360 lines out) |
-| `queryLoop` span | L1065–L1689 (**624 lines**) |
+| `src/repl.ts` lines | **3421** (Phases 2–3 moved ~390 lines out) |
+| `queryLoop` span | L1066–L1656 (**590 lines**) |
 | top-level `let` declarations | **63** |
 | additional mutable top-level state | many (`conversationHistory`, `recentAsks`, `askBudget`, `permissionCache`, `pendingWakePeers`, `telemetry`, …) |
-| `repl.ts` coverage | **57.49% lines / 64.9% branches / 60.76% funcs** (moved-out lines; trend only) |
+| `repl.ts` coverage | **57.11% lines / 63.73% branches / 61.06% funcs** (moved-out lines; trend only) |
 | `runtime/prompt.ts` | 469 lines; **99.14% / 82.72% / 100%** |
 | `runtime/post-turn.ts` | 118 lines; **99.15% / 86.11% / 100%** |
-| total `tests2` coverage | **75.57% lines / 74.80% branches / 72.90% funcs** |
+| `runtime/model-call.ts` | 197 lines; **100% / 88.23% / 100%** |
+| total `tests2` coverage | **75.75% lines / 74.97% branches / 72.98% funcs** |
 
 Coverage baseline command: `npm run test:coverage` (c8; output in `coverage/`, nightly artifact; per-module gates in `scripts/check-coverage.mjs`). See `tests2/README.md` for full per-area numbers.
 
@@ -21,6 +22,7 @@ Coverage baseline command: `npm run test:coverage` (c8; output in `coverage/`, n
 
 - `src/runtime/prompt.ts` — turn prompt preparation (static prefix, role, goal, dynamic budget block, sections, history/messages)
 - `src/runtime/post-turn.ts` — auto-learn, completed-todo clear, auto-receipt/CC, group spend
+- `src/runtime/model-call.ts` — AbortController/stream/text/tool/usage/abort detection/token-cache logs/telemetry/persistent usage
 - `src/coordination/auto-receipt.ts` — pure auto-receipt/CC plan (queryLoop only executes it)
 - `src/coordination/group-protocol.ts`, `ask-dedupe.ts` — wake/ACK/CC/ask-budget decisions
 - `src/security/permission-mode.ts` — `ask` / `accept-edits` / `bypass` policy
@@ -59,10 +61,11 @@ src/runtime/state.ts     # explicit session/turn state object (replaces module g
 - `post-turn.test.ts` covers auto-learn save/update/skip/throw, todo clearing, ACK/CC rules, spend; `group-loop-guards`, `p2-finalize`, soak green.
 - `finish_task` handler itself remains in the tool-execution block for Phase 3/4 (`tool-batch` extraction).
 
-### Phase 3 — model-call extraction
-- `callModel(ctx, provider, params)` owns AbortController/timer/stream/turn usage/telemetry; queryLoop no longer touches `abortCurrent` directly.
-- Tests: `abort-signal`, `retry`, `prefix-stability`, `loop`.
-- This should make timeout/abort behavior testable without the monolithic loop.
+### Phase 3 — model-call extraction (done)
+- `src/runtime/model-call.ts` owns the provider stream lifecycle: AbortController hook, text/tool/usage accumulation, abort detection (thrown + cleanly-ended), token/cache summary callbacks, telemetry, `LLM_RESPONSE_COMPLETE`, persistent usage and autonomous token accounting.
+- `queryLoop` no longer touches `abortCurrent` directly; it passes `setAbortCurrentHook` and an `isGlobalAborted` getter.
+- Tests: `model-call.test.ts` + `abort-signal.test.ts` + `loop.test.ts` + `prefix-stability`; mutation covers clean-abort ignoring.
+- **Not moved here**: `classifyError` and recovery/backoff decisions (context rollback, transient backoff, strategy switch) stay in `queryLoop` for Phase 4/5, because they control the loop (`continue`/`break`) and share recovery state.
 
 ### Phase 4 — tool batch extraction
 - `runToolBatch(ctx, plan)` owns permission pre-pass, concurrency (`withConcurrency`), file-index side effects, auto-verify, shell output redaction.

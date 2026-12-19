@@ -11,14 +11,18 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
   - `src/runtime/post-turn.ts` — auto-learn recipe, completed-todo clearing, auto-receipt/lead-CC, group spend (order preserved; callbacks keep repl formatting).
   - `src/repl.ts` **3814 → 3454 lines**; `queryLoop` **982 → 624 lines**; top-level `let` count unchanged at 63 (Phase 5 target).
 - **Characterization tests before the move**: `tests2/fixtures/turn-prompt-golden.json` locks exact system prompt + normalized dynamic messages for plain, continuation and autonomous scenarios; the extracted code must match byte-for-byte.
-- **Coverage gates extended** to `runtime/prompt.ts` and `runtime/post-turn.ts` (10 modules total); mutation checks extended with a prompt-golden drift mutant (6 checks).
+- **Phase 3 extraction from `queryLoop`** (behavior-preserving):
+  - `src/runtime/model-call.ts` — one provider-stream lifecycle: AbortController registration/clear, text/tool/usage accumulation, abort detection (thrown error + cleanly-ended aborted stream), token/cache summary callbacks, per-call telemetry, `LLM_RESPONSE_COMPLETE`, persistent usage and autonomous token accounting.
+  - `queryLoop` no longer touches `abortCurrent` directly (uses `setAbortCurrentHook`/`model-call`); error classification/backoff recovery stays in `queryLoop` for now.
+  - `src/repl.ts` **3454 → 3421 lines**; `queryLoop` **624 → 590 lines**; `model-call.ts` 197 lines; top-level `let` count still 63.
+- **Coverage gates extended** to `runtime/prompt.ts`, `runtime/post-turn.ts` and `runtime/model-call.ts` (11 modules total); mutation checks extended with prompt-golden drift and model-call clean-abort mutants (7 checks).
 
 ### Verification
 
-- `tests2`：415 tests / 403 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过（120 turns + 20 group cycles）。
-- Coverage (main, post-Phase 2): 75.57% lines / 74.80% branches / 72.90% functions；`runtime/prompt.ts` 99.14/82.72/100；`runtime/post-turn.ts` 99.15/86.11/100；`repl.ts` 57.49/64.9/60.76 (moved-out lines; trend only).
-- `npm run test:mutation`: 6/6 mutants killed.
-- **No release tag for this entry**: Phase 2 is internal refactoring with no behavior change; `v1.2.1` remains the latest release. Will ship with the next user-visible/Phase 3 release.
+- `tests2`：422 tests / 410 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过（120 turns + 20 group cycles）。
+- Coverage (main, post-Phase 3): 75.75% lines / 74.97% branches / 72.98% functions；`runtime/prompt.ts` 99.14/82.72/100；`runtime/post-turn.ts` 99.15/86.11/100；`runtime/model-call.ts` 100/88.23/100；`repl.ts` 57.11/63.73/61.06 (moved-out lines; trend only).
+- `npm run test:mutation`: 7/7 mutants killed.
+- **No release tag for this entry**: Phases 2–3 are internal refactoring with no behavior change; `v1.2.1` remains the latest release. Will ship with the next user-visible/Phase 4 release.
 
 ## [1.2.1] — 2026-12-19
 

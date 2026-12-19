@@ -61,6 +61,13 @@ const MUTATIONS = [
     to: "- THINK after acting:",
     test: "tests2/prompt-golden.test.ts",
   },
+  {
+    name: "model-call clean abort ignored",
+    file: "src/runtime/model-call.ts",
+    from: "if (ac.signal.aborted || input.isGlobalAborted()) {",
+    to: "if (false) {",
+    test: "tests2/model-call.test.ts",
+  },
 ];
 
 let failed = 0;

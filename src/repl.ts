@@ -80,6 +80,7 @@ import { sanitizeMessages } from "./session/message-sanitize.js";
 import { runSessionGc } from "./session/session-gc.js";
 import { prepareTurnPrompt } from "./runtime/prompt.js";
 import { runPostTurn } from "./runtime/post-turn.js";
+import { runModelCall } from "./runtime/model-call.js";
 import {
   registerSessionFile,
   registerBashCommand,
@@ -691,6 +692,8 @@ function effectiveCoordCtxWin(): number {
   return coordCtxWin > 0 ? coordCtxWin : Math.max(coordMaxTok * 2, 32000);
 }
 let abortCurrent: (()=>void)|null = null;
+/** Model-call lifecycle registers/clears the REASON-phase Ctrl+C hook via this seam. */
+function setAbortCurrentHook(fn: (()=>void)|null): void { abortCurrent = fn; }
 let toolAbortGlobal: (()=>void)|null = null; // Tool abort (separate from LLM abort)
 let globalLoopAborted = false;
 /** Compression layers that fired on the most recent pre-call gate — surfaced
@@ -1194,7 +1197,6 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     // === REASON phase ===
 
     let spin: any = null;
-    let turnText="",toolCalls:any[]=[],turnTokens=0,turnPromptTokens=0,turnCompletionTokens=0,turnCacheHitTokens=0,turnCacheMissTokens=0;
     try{
       const tools=mkTools();
       // Sanitize messages before LLM call to prevent 400 format errors
@@ -1246,80 +1248,47 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
           }
         }
       } catch { /* compression must never break the loop */ }
-      // AbortController for Ctrl+C interrupt
-      const ac=new AbortController(); abortCurrent=()=>ac.abort();
       if (stepNum > 1) ln(""); // visually separate each turn's LLM output block
-      const llmStart = Date.now();
-      const s=provider.call({messages,systemPrompt,temperature:coordTemp,maxTokens:coordMaxTok,thinking:coordThinking,tools:tools.length>0?tools:undefined,toolChoice:"auto",signal:ac.signal});
-      try{
-        for await(const c of s){
-          if(c.type==="text_delta"){const d=(c as any).delta??"";turnText+=d;p(d);tokenRate++;emitEngine({type:"text_delta",delta:d});}
-          if(c.type==="tool_use_start"){const id=String((c as any).id??"");const name=desanitizeToolName(String((c as any).name??""));p(`\n  ${A.y}${A.B}▸${A.R} ${A.w}${name}${A.R} ${A.y}⟳${A.R}`);emitEngine({type:"tool_use_start",id,name});}
-          if(c.type==="tool_use_stop"&&(c as any).parsedArgs){const id=String((c as any).id??"");const name=desanitizeToolName(String((c as any).name??""));const args=(c as any).parsedArgs;toolCalls.push({id,name,args});logEvent("TOOL_CALL",{id,name,args});emitEngine({type:"tool_use_stop",id,name,args});}
-          if(c.type==="usage"){
-            const tt=(c as any).totalTokens||0;
-            const hit=(c as any).cacheHitTokens??0;
-            const miss=(c as any).cacheMissTokens??0;
-            turnTokens+=tt;turnPromptTokens+=(c as any).promptTokens??0;turnCompletionTokens+=(c as any).completionTokens??0;
-            turnCacheHitTokens+=hit;turnCacheMissTokens+=miss;
-            const ctxWin=effectiveCoordCtxWin();ctxUsage=Math.min(1,tt/ctxWin);
-            emitEngine({type:"usage",totalTokens:tt,promptTokens:(c as any).promptTokens??0,completionTokens:(c as any).completionTokens??0,...(hit>0?{cacheHitTokens:hit}:{}),...(miss>0?{cacheMissTokens:miss}:{}),ctxUsage,ctxWin});
-          }
-        }
-      }catch(e2:any){
-        const aborted = ac.signal.aborted || e2?.name === "AbortError" || e2?.name === "APIUserAbortError"
-          || (typeof e2?.message === "string" && /aborted/i.test(e2.message));
-        if (aborted) { abortCurrent = null; ln(`  ${A.y}Interrupted${A.R}`); break; }
-        throw e2;
-      }
-      // Some SDK/stream paths end the iterator cleanly when the signal aborts
-      // instead of throwing. Treat that as an interrupt too, so a cancelled turn
-      // never proceeds into tool execution / another loop iteration.
-      if (ac.signal.aborted || globalLoopAborted) { abortCurrent = null; ln(`  ${A.y}Interrupted${A.R}`); break; }
-      p("\n");abortCurrent=null;
-      const llmMs = Date.now() - llmStart;
-      finalText+=turnText;
-      if (turnTokens > 0) ln(`  ${A.dim}⧗ turn: ${turnTokens} tokens${A.R}`);
-      if (turnCacheHitTokens > 0) {
-        const denom = turnCacheHitTokens + turnCacheMissTokens;
-        const pct = denom > 0 ? Math.round((turnCacheHitTokens / denom) * 100) : 0;
-        ln(`  ${A.dim}⧗ prefix cache: ${turnCacheHitTokens}/${denom} (${pct}%)${A.R}`);
-      }
-      // Record the turn's token usage in the transcript (LLM_RESPONSE_COMPLETE) and
-      // on the live assistant message, so renames / restarts can't erase the
-      // desktop's per-message token footer.
-      const turnUsage = turnTokens > 0 ? {
-        promptTokens: turnPromptTokens,
-        completionTokens: turnCompletionTokens,
-        totalTokens: turnTokens,
-        ...(turnCacheHitTokens > 0 ? { cacheHitTokens: turnCacheHitTokens } : {}),
-        ...(turnCacheMissTokens > 0 ? { cacheMissTokens: turnCacheMissTokens } : {}),
-      } : undefined;
-      telemetry.recordLlmCall({
-        promptTokens: turnPromptTokens,
-        completionTokens: turnCompletionTokens,
-        totalTokens: turnTokens,
-        cacheHitTokens: turnCacheHitTokens,
-        cacheMissTokens: turnCacheMissTokens,
-        durationMs: llmMs,
+      const model = await runModelCall({
+        provider,
+        messages,
+        systemPrompt,
+        temperature: coordTemp,
+        maxTokens: coordMaxTok,
+        thinking: coordThinking,
+        tools: tools.length > 0 ? tools : undefined,
+        toolChoice: "auto",
+        prefixHash,
+        isAutonomous,
+        autonomousTokens,
+        setAbortCurrent: setAbortCurrentHook,
+        isGlobalAborted: () => globalLoopAborted,
+        callbacks: {
+          onStreamComplete: () => p("\n"),
+          onTextDelta: (d) => { p(d); tokenRate++; emitEngine({ type: "text_delta", delta: d }); },
+          onToolUseStart: (id, name) => { p(`\n  ${A.y}${A.B}▸${A.R} ${A.w}${name}${A.R} ${A.y}⟳${A.R}`); emitEngine({ type: "tool_use_start", id, name }); },
+          onToolUseStop: (id, name, args) => { emitEngine({ type: "tool_use_stop", id, name, args }); },
+          onUsage: (u) => {
+            const ctxWin = effectiveCoordCtxWin();
+            ctxUsage = Math.min(1, u.totalTokens / ctxWin);
+            emitEngine({ type: "usage", totalTokens: u.totalTokens, promptTokens: u.promptTokens, completionTokens: u.completionTokens, ...(u.cacheHitTokens > 0 ? { cacheHitTokens: u.cacheHitTokens } : {}), ...(u.cacheMissTokens > 0 ? { cacheMissTokens: u.cacheMissTokens } : {}), ctxUsage, ctxWin });
+          },
+          onTokenSummary: (tokens) => ln(`  ${A.dim}⧗ turn: ${tokens} tokens${A.R}`),
+          onCacheSummary: (hit, miss) => {
+            const denom = hit + miss;
+            const pct = denom > 0 ? Math.round((hit / denom) * 100) : 0;
+            ln(`  ${A.dim}⧗ prefix cache: ${hit}/${denom} (${pct}%)${A.R}`);
+          },
+        },
+        logEvent,
+        telemetry,
+        persistentUsage,
+        persistUsageMeta,
       });
-      logEvent("LLM_RESPONSE_COMPLETE", { fullText: turnText, finishReason: toolCalls.length > 0 ? "tool_calls" : "stop", prefixHash, ...(turnUsage ? { usage: turnUsage } : {}) });
-      // Persist the running per-session total in meta.json so the desktop budget
-      // dashboard's cumulative/last columns survive app restarts.
-      if (turnUsage) {
-        persistentUsage.cumulative = persistentUsage.cumulative
-          ? {
-              promptTokens: persistentUsage.cumulative.promptTokens + turnUsage.promptTokens,
-              completionTokens: persistentUsage.cumulative.completionTokens + turnUsage.completionTokens,
-              totalTokens: persistentUsage.cumulative.totalTokens + turnUsage.totalTokens,
-              cacheHitTokens: (persistentUsage.cumulative.cacheHitTokens ?? 0) + (turnUsage.cacheHitTokens ?? 0),
-              cacheMissTokens: (persistentUsage.cumulative.cacheMissTokens ?? 0) + (turnUsage.cacheMissTokens ?? 0),
-            }
-          : turnUsage;
-        persistentUsage.last = turnUsage;
-        persistUsageMeta();
-      }
-      if (isAutonomous && turnUsage) autonomousTokens += turnUsage.totalTokens;
+      if (model.aborted) { ln(`  ${A.y}Interrupted${A.R}`); break; }
+      const { turnText, toolCalls, turnUsage } = model;
+      finalText += turnText;
+      autonomousTokens = model.autonomousTokens;
 
       const tcForMsg=toolCalls.map((tc:any)=>({id:tc.id,type:"function"as const,function:{name:tc.name.replace(/:/g,"_"),arguments:JSON.stringify(tc.args)}}));
       messages.push(tcForMsg.length>0?{role:"assistant",content:turnText||"",toolCalls:tcForMsg,...(turnUsage?{usage:turnUsage}:{})}:{role:"assistant",content:turnText||" ",...(turnUsage?{usage:turnUsage}:{})});
@@ -1565,7 +1534,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         break;
       }
 
-	    } catch(e:any){abortCurrent=null; toolAbortGlobal=null; try { clearInterval(spin); } catch {}
+	    } catch(e:any){toolAbortGlobal=null; try { clearInterval(spin); } catch {}
 	      const cls = classifyError(e);
 	      const errMsg = cls.message || e?.message || String(e);
 	      ln(`  ${A.y}⟳ ${errMsg.slice(0,80)}${A.R}`);

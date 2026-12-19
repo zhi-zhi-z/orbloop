@@ -27,6 +27,7 @@ export const THRESHOLDS = {
   "src/llm/openai-provider.ts": { lines: 75, branches: 65, functions: 80 },
   "src/runtime/prompt.ts": { lines: 90, branches: 75, functions: 95 },
   "src/runtime/post-turn.ts": { lines: 90, branches: 75, functions: 95 },
+  "src/runtime/model-call.ts": { lines: 90, branches: 80, functions: 95 },
 };
 
 function normalizePath(p) {
