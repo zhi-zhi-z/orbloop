@@ -1,0 +1,204 @@
+// =============================================================================
+// Unit coverage for the extracted turn-prompt builder (src/runtime/prompt.ts).
+// Golden integration output is locked separately in prompt-golden.test.ts.
+// =============================================================================
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { prepareTurnPrompt } from "../src/runtime/prompt.js";
+import { TRUNCATED_MARK } from "../src/session/prompt-budget.js";
+
+const NOW = new Date(2026, 11, 19, 12, 34, 56); // local time, deterministic
+const NOW_STR = "2026-12-19 12:34:56 Sat";
+const TOOL_DEFS = [{ fqn: "ouroboros:read", description: "Read a text file" }];
+
+function baseInput(overrides: Record<string, any> = {}): any {
+  return {
+    input: "hello world",
+    isAutonomous: false,
+    sessionId: "sess-1",
+    instanceName: "Agent One",
+    envRole: "",
+    persistentRole: "",
+    config: {},
+    activeGoal: "",
+    activeGoalSession: "",
+    goalRow: null,
+    todoList: [],
+    conversationHistory: [],
+    askEnabled: false,
+    memoryStorage: { query: () => [] },
+    skillInstaller: null,
+    subtaskRegistry: null,
+    inbox: null,
+    blackboard: null,
+    myGroupContext: null,
+    groups: { getGroup: () => null, groupPurpose: () => "" },
+    groupPolicy: { allowViewOthers: true, allowMessageOthers: true },
+    toolDefs: TOOL_DEFS,
+    autonomousToolNames: "ouroboros_read",
+    dynamicBudgetChars: 6000,
+    emitEngine: () => {},
+    now: NOW,
+    ...overrides,
+  };
+}
+
+test("plain turn: stable prefix, goal anchor, dynamic time, message order, prefix hash", () => {
+  const res = prepareTurnPrompt(baseInput());
+  assert.ok(res.systemPrompt.startsWith("You are Ouroboros"));
+  assert.ok(res.systemPrompt.includes("## Available Tools"));
+  assert.ok(res.systemPrompt.includes("- ouroboros:read: Read a text file"));
+  assert.ok(res.systemPrompt.includes("CURRENT GOAL"));
+  assert.ok(res.systemPrompt.includes("hello world"));
+  assert.ok(res.systemPrompt.includes('You are "Agent One" (id: sess-1).'));
+  assert.ok(!res.systemPrompt.includes("Current time:"));
+  assert.equal(res.activeGoal, "hello world");
+  assert.equal(res.activeGoalSession, "sess-1");
+  assert.equal(res.inputMsg.role, "user");
+  assert.equal(res.inputMsg.content, "hello world");
+  assert.equal(res.inputMsg.pin, true);
+  assert.equal(res.goalRow, res.inputMsg);
+  assert.equal(res.messages.length, 2);
+  assert.equal(res.messages[0].role, "user");
+  assert.ok(res.messages[0].content.includes("DYNAMIC CONTEXT"));
+  assert.ok(res.messages[0].content.includes(`Current time: ${NOW_STR}`));
+  assert.equal(res.messages[1], res.inputMsg);
+  assert.equal(res.turnStartIdx, 1);
+  assert.equal(res.prefixHash, createHash("sha256").update(res.systemPrompt).digest("hex").slice(0, 12));
+  assert.equal(res.prefixLength, res.systemPrompt.length);
+  assert.equal(res.dynamicLength, res.messages[0].content.length);
+});
+
+test("continuation keeps the active goal and does not re-pin the input", () => {
+  const priorGoal = { role: "user", content: "old goal", pin: true };
+  const res = prepareTurnPrompt(baseInput({
+    input: "继续",
+    activeGoal: "old goal",
+    activeGoalSession: "sess-1",
+    goalRow: priorGoal,
+  }));
+  assert.equal(res.activeGoal, "old goal");
+  assert.equal(res.goalRow, priorGoal);
+  assert.equal(res.inputMsg.pin, undefined);
+  assert.ok(res.systemPrompt.includes("old goal"));
+  assert.ok(!res.systemPrompt.includes("CURRENT GOAL (当前任务目标) ====================\n继续\n"));
+});
+
+test("group/lead turn: role, group context, inbox surfacing, memory, failures, skills, subtasks, ask directive", () => {
+  const g = {
+    id: "grp-1",
+    name: "Team",
+    purpose: "Ship the feature",
+    members: [
+      { sessionId: "sess-1", name: "Lead One", role: "lead" },
+      { sessionId: "sess-2", name: "Member Two", role: "member" },
+    ],
+  };
+  const events: any[] = [];
+  const inboxMsgs = [
+    { id: "m1", from: { name: "Member Two", sessionId: "sess-2", device: "pc" }, text: "TASK: build it", kind: "task" },
+    { id: "m2", from: { name: "Member Two", sessionId: "sess-2", device: "pc" }, text: "STATUS: half", kind: "status" },
+    { id: "m3", from: { name: "Member Two", sessionId: "sess-2", device: "pc" }, text: "CHAT_SECRET", kind: "chat" },
+    { id: "m4", from: { name: "Member Two", sessionId: "sess-2", device: "pc" }, text: "ASK_SECRET", kind: "question", type: "ask" },
+  ];
+  const memCalls: string[] = [];
+  const memoryStorage = {
+    query: (q: string) => {
+      memCalls.push(q);
+      if (q === "Avoid:") return [{ fact: "Avoid: infinite retries", confidence: "auto_high", scope: "project:x", category: "correction" }];
+      return [
+        { fact: "prefers tea", category: "pref", confidence: "user_confirmed", scope: "project:x", timestamp: 2 },
+        { fact: "prefers coffee", category: "pref", confidence: "user_confirmed", scope: "project:x", timestamp: 1 },
+      ];
+    },
+  };
+  const res = prepareTurnPrompt(baseInput({
+    input: "patrol",
+    isAutonomous: true,
+    myGroupContext: { groupId: "grp-1", role: "lead", name: "Lead One" },
+    groups: { getGroup: (id: string) => (id === "grp-1" ? g : null), groupPurpose: (x: any) => x.purpose },
+    groupPolicy: { allowViewOthers: true, allowMessageOthers: false },
+    blackboard: {
+      me: () => ({ sessionId: "sess-1", state: "reasoning" }),
+      list: () => [{ sessionId: "sess-2", state: "idle" }],
+    },
+    inbox: { readOwnInbox: () => inboxMsgs },
+    memoryStorage,
+    skillInstaller: { buildSkillIndex: () => "\n## Skills\n- docx" },
+    subtaskRegistry: { listRunning: () => [{ ticketId: "T1", task: "research", startedAt: Date.now() - 5000 }] },
+    askEnabled: false,
+    emitEngine: (e: any) => events.push(e),
+  }));
+  const sp = res.systemPrompt;
+  const dyn = res.messages[0].content;
+  assert.match(sp, /ROLE \(角色定位\)/);
+  assert.match(sp, /You are the LEAD of agent group "Team" \(id: grp-1\)/);
+  assert.match(sp, /AUTONOMOUS MODE/);
+  assert.match(sp, /ONLY use these tools: ouroboros_read/);
+  assert.match(dyn, /Group Context/);
+  assert.match(dyn, /Member Two \(id: sess-2\) \[idle\]/);
+  assert.match(dyn, /Messaging agents outside your group is BLOCKED/);
+  assert.ok(!sp.includes("ASKING THE USER"), "autonomous turn has no ask directive");
+  assert.match(dyn, /## Relevant Memories/);
+  assert.match(dyn, /prefers tea/);
+  assert.match(dyn, /\[PREFER: newer\]/);
+  assert.match(dyn, /## Failed Strategies/);
+  assert.match(dyn, /Avoid: infinite retries/);
+  assert.match(dyn, /## Skills/);
+  assert.match(dyn, /## Running Subtasks/);
+  assert.match(dyn, /T1: research/);
+  assert.match(dyn, /## Incoming Messages/);
+  assert.match(dyn, /\[task\] \[Member Two@pc\] TASK: build it/);
+  assert.match(dyn, /\[status\] \[Member Two@pc\] STATUS: half/);
+  assert.ok(!dyn.includes("CHAT_SECRET"), "chat is surfaced-marked but excluded from prompt");
+  assert.ok(!dyn.includes("ASK_SECRET"), "ask messages are owned by Responder");
+  assert.deepEqual(events.map((e) => e.kind).sort(), ["status", "task"], "peer events emitted for visible messages only");
+  assert.equal(res.messages[res.messages.length - 1].role, "system", "autonomous input is a system message");
+  assert.ok(memCalls.includes("Avoid:"));
+});
+
+test("dynamic budget truncation marks cuts, and inbox burst reports omitted older messages", () => {
+  const many = Array.from({ length: 25 }, (_, i) => ({
+    id: `m${i + 1}`,
+    from: { name: "Sender", sessionId: "s2", device: "d" },
+    text: `TASK_${i + 1}_` + "x".repeat(180),
+    kind: "task",
+  }));
+  many.push({ id: "chat", from: { name: "Sender", sessionId: "s2", device: "d" }, text: "CHAT_ONLY", kind: "chat" });
+  const res = prepareTurnPrompt(baseInput({
+    input: "burst",
+    inbox: { readOwnInbox: () => many },
+    dynamicBudgetChars: 1500,
+  }));
+  const dyn = res.messages[0].content;
+  assert.ok(dyn.length <= 1500, `budget exceeded: ${dyn.length}`);
+  assert.match(dyn, /TASK_25_/, "newest message must survive");
+  assert.match(dyn, /earlier message\(s\) omitted/, "omitted older messages must be reported");
+  assert.ok(!dyn.includes("CHAT_ONLY"));
+  assert.ok(dyn.includes(TRUNCATED_MARK), "budget cuts are visible");
+});
+
+test("history is sanitized, resume note appears for long history, ask directive appears when enabled", () => {
+  const history: any[] = [
+    { role: "user", content: "u1" },
+    { role: "assistant", content: "a1" },
+    { role: "user", content: "u2" },
+    { role: "assistant", content: "a2" },
+    { role: "assistant", content: "", toolCalls: [{ id: "orphan", name: "ouroboros_read", args: {} }] },
+  ];
+  const res = prepareTurnPrompt(baseInput({
+    input: "now ask me",
+    conversationHistory: history,
+    askEnabled: true,
+    activeGoal: "old goal",
+    activeGoalSession: "sess-1",
+  }));
+  assert.equal(history[history.length - 1].toolCalls, undefined, "orphaned tool_calls stripped from history");
+  const dyn = res.messages.find((m: any) => String(m.content).includes("DYNAMIC CONTEXT"));
+  assert.ok(dyn?.content.includes("Previous session restored"), "resume note for >4 history messages");
+  assert.ok(res.systemPrompt.includes("ASKING THE USER"));
+  assert.ok(res.messages.some((m: any) => m.role === "assistant" && m.content === "a2"));
+  assert.equal(res.messages[res.messages.length - 1], res.inputMsg);
+});

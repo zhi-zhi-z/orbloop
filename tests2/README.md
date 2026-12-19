@@ -1,6 +1,6 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-19 状态：`tests2` **404 条：392 通过 / 12 跳过 / 0 失败**；
+> 2026-12-19 状态：`tests2` **415 条：403 通过 / 12 跳过 / 0 失败**；
 > `tests/` **15/15 通过**；`tsc --noEmit` 通过；`test:soak` 通过；`npm run test:coverage`（含 per-module gates）与 `npm run test:mutation` 通过。
 
 ## 为什么这样组织
@@ -147,6 +147,9 @@
 | `permission-mode-bootstrap.test.ts` | 🟢 | 子进程跑**真 `bootstrap()` + 真 ConfigLoader/env**：项目 YAML `defaultMode: bypass` 生效；`OUROBOROS_PERMISSION_MODE=accept-edits` 覆盖 YAML `ask`，放行 write、拒绝 bash；不调用 seam.setPermissionMode |
 | `tool-allowlist-consistency.test.ts` | 🟢 | Responder allowlist 与 README 工具表里的 `ouroboros:*` 必须真实注册（防 `ouroboros:cat` 类幽灵工具） |
 | `coverage-gates.test.ts` | 🟢 | per-module 覆盖率门槛：达标通过、行/分支回退失败、缺模块失败、`repl.ts` 不被硬门槛绑定 |
+| `prompt-golden.test.ts` | 🟢 | Phase 2 特征测试：plain / second turn / autonomous 三种场景的 systemPrompt、规范化动态块与 messages 与重构前 fixture **逐字节一致** |
+| `prompt-module.test.ts` | 🟢 | 抽出的 `runtime/prompt.ts`：前缀/目标锚/角色/群组/记忆/失败/技能/子任务/inbox/预算截断/ask 指令/history 清洗 |
+| `post-turn.test.ts` | 🟢 | 抽出的 `runtime/post-turn.ts`：auto-learn 顺序与跳过条件、todo 清理、自动回执/CC、group spend |
 
 > 安全相关的跨文件断言还在：`subtasks-security.test.ts`（注入守卫、工作区写/读门禁）、
 > `concurrency-sandbox.test.ts`（危险命令）、`auto-verify.test.ts`（失败输出不污染上下文）。
@@ -209,6 +212,8 @@
 | `/switch` 空闲 TTL、env 写入 API 移除 | `config-server-security.test.ts` |
 | `permissions.defaultMode` 实际生效（bootstrap/env/YAML/硬门禁） | `permission-mode.test.ts`、`permission-mode-bootstrap.test.ts` |
 | per-module 覆盖率门槛 | `coverage-gates.test.ts` + `npm run test:coverage` |
+| prompt 抽取行为不变 | `prompt-golden.test.ts` + `prompt-module.test.ts` |
+| finish/auto-learn/receipt/spend 抽取 | `post-turn.test.ts` + `group-loop-guards.test.ts` + `soak-groups.ts` |
 | 真实 telemetry + `/metrics` + debug API | `telemetry.test.ts` |
 | 长跑下 history/heap/audit/transcript 有界且可 resume | `soak-loop.ts` + CI soak 步骤 |
 | 组协议长跑：3 成员、3 turns/cycle、member-result 不 ACK、ledger/prune | `soak-groups.ts` + CI soak 步骤 |
@@ -253,7 +258,7 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**404 / 392 pass / 12 skip / 0 fail**（2026-12-19）。
+- `tests2`：**415 / 403 pass / 12 skip / 0 fail**（2026-12-19）。
 - `tests`：**15 / 15 pass**（删除 `tests/assembler.test.ts` 后）。
 - `test:soak`：默认 120 轮 + 20 个 3 成员 group cycles（=60 turns）通过；实测 loop 20/60/120/500 轮、group 5/20 cycles（CI 60+20 cycles、nightly 500+50 cycles）；120 轮含 transcript 822 行/318KB 且 resume 480 msgs；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
 - 12 条 skip 全部是 N/A 规格，不是隐藏失败：
@@ -265,9 +270,9 @@ npx tsx tests2/smoke-multi.ts
 
 `npm run test:coverage`（c8，跑全部 `tests2`，输出 `coverage/` + text/json summary；nightly 上传 artifact）。**这是风险基线，不是全局门槛**：
 
-- 全量：**75.26% lines / 74.38% branches / 72.80% functions**
-- 关键模块：`config-server.ts` 98.32% / 75.47% / 93.33%；`session-gc.ts` 96.32% / 77.67% / 100%；`message-sanitize.ts` 95.65% / 83.33% / 100%；`resume.ts` 97.31% / 77.5% / 100%；`auto-receipt.ts` 100% / 91.66% / 100%；`permission-mode.ts` 100% / 94.73% / 100%；`openai-provider.ts` 81.27% / 70.76% / 88.88%；`builtin-tools.ts` 68.93% / 70.58% / 90.9%；`repl.ts` 61.09% / 65.96% / 60.76%。
-- **per-module gates**（`scripts/check-coverage.mjs`，`npm run test:coverage` 末尾执行；nightly 同样执行）覆盖上述除 `repl.ts` 外的 8 个安全/协议模块；低于门槛即失败。`repl.ts` 只做趋势，不设硬阈值。
+- 全量：**75.57% lines / 74.80% branches / 72.90% functions**
+- 关键模块：`config-server.ts` 98.32% / 75.47% / 93.33%；`session-gc.ts` 96.32% / 77.67% / 100%；`message-sanitize.ts` 95.65% / 87.5% / 100%；`resume.ts` 97.31% / 77.5% / 100%；`auto-receipt.ts` 100% / 91.66% / 100%；`permission-mode.ts` 100% / 94.73% / 100%；`openai-provider.ts` 81.27% / 70.76% / 88.88%；`builtin-tools.ts` 68.93% / 70.58% / 90.9%；`runtime/prompt.ts` 99.14% / 82.72% / 100%；`runtime/post-turn.ts` 99.15% / 86.11% / 100%；`repl.ts` 57.49% / 64.9% / 60.76%（Phase 2 把约 360 行移出，文件覆盖率分母变小；抽取模块自身 >99%，全量覆盖率上升）。
+- **per-module gates**（`scripts/check-coverage.mjs`，`npm run test:coverage` 末尾执行；nightly 同样执行）覆盖上述除 `repl.ts` 外的 **10** 个安全/协议/抽取模块；低于门槛即失败。`repl.ts` 只做趋势，不设硬阈值。
 - 大型单体 `repl.ts` 只作为趋势跟踪，不设硬阈值；下一步按 `docs/repl-refactor-plan.md` 渐进抽模块后，再对抽出的模块设 per-module 门槛。
 
 ## 已知缺口（下一批要补）
@@ -284,7 +289,7 @@ npx tsx tests2/smoke-multi.ts
 10. **resume/continue 语义**：`resume` 是 fork 到新 session，`continue` 是复用旧 session；两者会长期并存，需在命令帮助里保持区分。
 11. **单 session 硬上限**：`maxSessionSizeBytes` 目前只触发 checkpoint 保留与 oversized 告警；**不截断活跃 transcript、不做 segment 轮转**（已评估：会牵动 file-index watermark / clear_history `.bak` / archive / fork / `continue` 语义，等真实长会话出现再做）。回放侧已由 4MB 尾部窗口兜底；P1 已补截断边界、行首保留、resume orphan 自清理与 task-tree 截断标记。
 12. **GC 并发/恢复边界**：P1 已覆盖坏心跳保守保护、foreign/链接目标不跟删、trash 冲突不覆盖、二次幂等、future mtime、run-state 非隐式 pin、trash TTL 从移入时间计算。仍保留：没有全局 GC 锁（并发靠原子 rename + warning）、没有 CLI restore（`.trash/<sid>-<ts>` 人工移回）、无 paused-workflow pin（paused 状态本就不持久化）；metrics `pruneStaleMetrics` 只删 `metrics.json`、不碰 inbox。
-13. **`repl` 单体/重构**：已抽出 auto-receipt 计划、permission-mode、message-sanitize、transcript-io 等纯模块，但 `repl.ts` 仍 **3814 行**、`queryLoop` **982 行**、**63 个顶层 `let`**（另有多个可变 `const` 单例）；覆盖率 `repl.ts` 61.09% line / 65.96% branch / 60.76% funcs（较 52.46% 提升，含新 bootstrap 子进程覆盖；仍作为趋势指标而非硬阈值）。分阶段计划（prompt 抽取 → finish/spend → model-call → tool-batch → 显式状态对象 → slash 拆分）见 [docs/repl-refactor-plan.md](../docs/repl-refactor-plan.md)，本轮未做大爆炸式拆分。
+13. **`repl` 单体/重构**：Phase 1 完成后又完成了 Phase 2：`runtime/prompt.ts`（469 行）与 `runtime/post-turn.ts`（118 行）已抽出，`repl.ts` 从 **3814 → 3454 行**、`queryLoop` 从 **982 → 624 行**；顶层 `let` 仍 **63 个**（Phase 5 目标，另有可变 `const` 单例）。覆盖率 `repl.ts` 57.49% line / 64.9% branch / 60.76% funcs（移出 360 行导致分母变化；抽取模块 99.14% / 99.15% line，全量 75.58% / 74.81% / 72.90%）；`repl.ts` 仍只做趋势。Phase 3（model-call → tool-batch → 显式 RuntimeState → slash 拆分）见 [docs/repl-refactor-plan.md](../docs/repl-refactor-plan.md)。
 14. **配置/文件工具残余**：`/switch` 已加 30m 空闲 TTL（`OUROBOROS_SWITCH_TTL_MS`）并移除 env 写入 API；`read`/`edit`/`write`（含 append）已统一 8MB 上限；`read`/`edit`/`write` 对 >8MB 直接拒绝，未做流式 offset/大文件分块；`bypass` 仅跳过 permission prompt，硬门禁仍依赖原路径（已由 bootstrap E2E + 系统路径/危险 bash 测试钉住）；coverage 已有 per-module gates + nightly artifact，仍无 PR 全局阈值。
 15. **P2 metrics 加固**：`/api/metrics` 对畸形 `updatedAt`/异常字段的健壮性、跨设备/时序存储仍未做；`pruneStaleMetrics` 与实例启动的竞态未测。
 

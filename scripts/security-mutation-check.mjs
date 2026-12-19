@@ -54,6 +54,13 @@ const MUTATIONS = [
     to: "if (false) {",
     test: "tests2/file-tool-limits.test.ts",
   },
+  {
+    name: "prompt golden drift",
+    file: "src/runtime/prompt.ts",
+    from: "- THINK before acting:",
+    to: "- THINK after acting:",
+    test: "tests2/prompt-golden.test.ts",
+  },
 ];
 
 let failed = 0;

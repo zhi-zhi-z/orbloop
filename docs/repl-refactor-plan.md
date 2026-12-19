@@ -1,22 +1,26 @@
 # `repl.ts` / `queryLoop` refactor plan (incremental)
 
-Status: **not a big-bang refactor**. This batch extracted the easy pure pieces and established a coverage baseline so the next steps can be measured. `repl.ts` is still the wiring/turn orchestration monolith; treating line count as a target would be the wrong metric.
+Status: **Phase 1 and Phase 2 complete** (v1.2.1 + unreleased Phase 2); Phase 3 next. `repl.ts` is still the wiring/turn orchestration monolith, but prompt preparation and post-turn side effects now live in dedicated modules. Treating raw line count as the only target would still be the wrong metric.
 
-## Baseline (2026-12-19, before the next extraction phase)
+## Baseline (2026-12-19, after Phase 2 extraction)
 
 | Metric | Value |
 |---|---|
-| `src/repl.ts` lines | **3814** |
-| `queryLoop` span | L1065–L2046 (**982 lines**) |
+| `src/repl.ts` lines | **3454** (Phase 2 moved ~360 lines out) |
+| `queryLoop` span | L1065–L1689 (**624 lines**) |
 | top-level `let` declarations | **63** |
 | additional mutable top-level state | many (`conversationHistory`, `recentAsks`, `askBudget`, `permissionCache`, `pendingWakePeers`, `telemetry`, …) |
-| `repl.ts` coverage | **61.09% lines / 65.96% branches / 60.76% funcs** (includes new bootstrap-probe coverage) |
-| total `tests2` coverage | **75.26% lines / 74.38% branches / 72.80% funcs** |
+| `repl.ts` coverage | **57.49% lines / 64.9% branches / 60.76% funcs** (moved-out lines; trend only) |
+| `runtime/prompt.ts` | 469 lines; **99.14% / 82.72% / 100%** |
+| `runtime/post-turn.ts` | 118 lines; **99.15% / 86.11% / 100%** |
+| total `tests2` coverage | **75.57% lines / 74.80% branches / 72.90% funcs** |
 
 Coverage baseline command: `npm run test:coverage` (c8; output in `coverage/`, nightly artifact; per-module gates in `scripts/check-coverage.mjs`). See `tests2/README.md` for full per-area numbers.
 
 ## Already extracted (this batch + recent P0/P1 work)
 
+- `src/runtime/prompt.ts` — turn prompt preparation (static prefix, role, goal, dynamic budget block, sections, history/messages)
+- `src/runtime/post-turn.ts` — auto-learn, completed-todo clear, auto-receipt/CC, group spend
 - `src/coordination/auto-receipt.ts` — pure auto-receipt/CC plan (queryLoop only executes it)
 - `src/coordination/group-protocol.ts`, `ask-dedupe.ts` — wake/ACK/CC/ask-budget decisions
 - `src/security/permission-mode.ts` — `ask` / `accept-edits` / `bypass` policy
@@ -33,7 +37,8 @@ src/runtime/turn.ts      # queryLoop pipeline (calls phase modules with an expli
 src/runtime/prompt.ts    # stable prefix + dynamic sections + history prep
 src/runtime/model-call.ts# abort/retry/telemetry/stream accumulation
 src/runtime/tool-batch.ts# permission pre-pass, concurrency, file indexing, auto-verify
-src/runtime/finish.ts    # finish_task, auto-receipt plan, group spend, auto-learn
+src/runtime/post-turn.ts # auto-learn, todo clear, auto-receipt/CC, group spend (done)
+src/runtime/finish.ts    # finish_task handler (next)
 src/runtime/state.ts     # explicit session/turn state object (replaces module globals)
 ```
 
@@ -44,16 +49,15 @@ src/runtime/state.ts     # explicit session/turn state object (replaces module g
 - Keep P0/P1 mutation evidence as the regression gate for protocol/transcript/GC changes.
 - No feature work mixed with a purely mechanical move unless the move is tiny and reviewed.
 
-### Phase 1 — prompt assembly extraction (highest leverage, low behavior risk)
-- Move static prefix + dynamic block construction into `src/runtime/prompt.ts` (or `src/prompt/`).
-- Inputs: explicit snapshot object (`sessionId`, `role`, `goal`, `time`, `memories`, `skills`, `subtasks`, `coordination`, `contextNote`, …). No module globals.
-- Test: byte-identical prompt for fixed fixtures vs current `queryLoop` output; `prefix-stability`; dynamic budget tests; group integration tests.
-- Delete the corresponding ~300 lines from `queryLoop`.
+### Phase 1 — prompt assembly extraction (done)
+- `src/runtime/prompt.ts` takes an explicit `TurnPromptInput` snapshot and returns prompt/messages/goal state.
+- Golden fixture (`tests2/fixtures/turn-prompt-golden.json`) proves byte-identical output for plain / continuation / autonomous scenarios; `prompt-module.test.ts` covers role/group/inbox/memory/budget/history paths.
+- `prefix-stability`, `prompt-budget-wire`, group suites and golden test all green.
 
-### Phase 2 — finish/auto-receipt/spend/auto-learn extraction
-- Auto-receipt already planned; move finish_task cleanup (`todo/taskRegistry/activeGoal`), group spend, and conditional auto-learn behind `postTurn()`.
-- `finish_task` handler becomes a small pure state transition + side-effect list.
-- Tests: `completion`, `p4-finish-edges`, `group-loop-guards`, `soak-groups`.
+### Phase 2 — finish/auto-receipt/spend/auto-learn extraction (done)
+- `src/runtime/post-turn.ts` runs auto-learn → completed-todo clear → auto-receipt/CC → group spend in the exact old order; callbacks keep repl logging.
+- `post-turn.test.ts` covers auto-learn save/update/skip/throw, todo clearing, ACK/CC rules, spend; `group-loop-guards`, `p2-finalize`, soak green.
+- `finish_task` handler itself remains in the tool-execution block for Phase 3/4 (`tool-batch` extraction).
 
 ### Phase 3 — model-call extraction
 - `callModel(ctx, provider, params)` owns AbortController/timer/stream/turn usage/telemetry; queryLoop no longer touches `abortCurrent` directly.

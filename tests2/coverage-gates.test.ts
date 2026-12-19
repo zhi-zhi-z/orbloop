@@ -46,6 +46,8 @@ test("hardened module set stays covered by gates", () => {
     "src/session/session-gc.ts",
     "src/session/resume.ts",
     "src/llm/openai-provider.ts",
+    "src/runtime/prompt.ts",
+    "src/runtime/post-turn.ts",
   ]) {
     assert.ok(required in THRESHOLDS, `${required} must have a coverage gate`);
   }
