@@ -68,6 +68,20 @@ const MUTATIONS = [
     to: "if (false) {",
     test: "tests2/model-call.test.ts",
   },
+  {
+    name: "tool-batch permission pre-pass ignored",
+    file: "src/runtime/tool-batch.ts",
+    from: "if (item.dangerous) {",
+    to: "if (false) {",
+    test: "tests2/permission-mode.test.ts",
+  },
+  {
+    name: "finish_task todo clear skipped",
+    file: "src/runtime/tool-batch.ts",
+    from: "input.setTodoList([]);",
+    to: "/* todo clear skipped */",
+    test: "tests2/tool-batch.test.ts",
+  },
 ];
 
 let failed = 0;

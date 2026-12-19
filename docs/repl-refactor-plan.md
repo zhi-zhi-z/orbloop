@@ -1,20 +1,21 @@
 # `repl.ts` / `queryLoop` refactor plan (incremental)
 
-Status: **Phases 1–3 complete** (v1.2.1 + unreleased Phase 2/3); Phase 4 next. `repl.ts` is still the wiring/turn orchestration monolith, but prompt, post-turn and model-call lifecycle now live in dedicated modules. Treating raw line count as the only target would still be the wrong metric.
+Status: **Phases 1–4 complete** (v1.2.1 + unreleased Phase 2/3/4); Phase 5 next. `repl.ts` is still the wiring/turn orchestration monolith, but prompt, post-turn, model-call and tool-batch now live in dedicated modules. Treating raw line count as the only target would still be the wrong metric.
 
-## Baseline (2026-12-20, after Phase 3 extraction)
+## Baseline (2026-12-20, after Phase 4 extraction)
 
 | Metric | Value |
 |---|---|
-| `src/repl.ts` lines | **3421** (Phases 2–3 moved ~390 lines out) |
-| `queryLoop` span | L1066–L1656 (**590 lines**) |
+| `src/repl.ts` lines | **3275** (Phases 2–4 moved ~540 lines out) |
+| `queryLoop` span | L1071–L1510 (**439 lines**) |
 | top-level `let` declarations | **63** |
 | additional mutable top-level state | many (`conversationHistory`, `recentAsks`, `askBudget`, `permissionCache`, `pendingWakePeers`, `telemetry`, …) |
-| `repl.ts` coverage | **57.11% lines / 63.73% branches / 61.06% funcs** (moved-out lines; trend only) |
+| `repl.ts` coverage | **56.00% lines / 65.71% branches / 61.36% funcs** (moved-out lines; trend only) |
 | `runtime/prompt.ts` | 469 lines; **99.14% / 82.72% / 100%** |
 | `runtime/post-turn.ts` | 118 lines; **99.15% / 86.11% / 100%** |
 | `runtime/model-call.ts` | 197 lines; **100% / 88.23% / 100%** |
-| total `tests2` coverage | **75.75% lines / 74.97% branches / 72.98% funcs** |
+| `runtime/tool-batch.ts` | 300 lines; **93.7% / 71.27% / 100%** |
+| total `tests2` coverage | **75.95% lines / 75.30% branches / 73.06% funcs** |
 
 Coverage baseline command: `npm run test:coverage` (c8; output in `coverage/`, nightly artifact; per-module gates in `scripts/check-coverage.mjs`). See `tests2/README.md` for full per-area numbers.
 
@@ -23,6 +24,7 @@ Coverage baseline command: `npm run test:coverage` (c8; output in `coverage/`, n
 - `src/runtime/prompt.ts` — turn prompt preparation (static prefix, role, goal, dynamic budget block, sections, history/messages)
 - `src/runtime/post-turn.ts` — auto-learn, completed-todo clear, auto-receipt/CC, group spend
 - `src/runtime/model-call.ts` — AbortController/stream/text/tool/usage/abort detection/token-cache logs/telemetry/persistent usage
+- `src/runtime/tool-batch.ts` — plan/permission pre-pass/execution/finish_task/result messages/file indexing/auto-verify
 - `src/coordination/auto-receipt.ts` — pure auto-receipt/CC plan (queryLoop only executes it)
 - `src/coordination/group-protocol.ts`, `ask-dedupe.ts` — wake/ACK/CC/ask-budget decisions
 - `src/security/permission-mode.ts` — `ask` / `accept-edits` / `bypass` policy
@@ -67,10 +69,11 @@ src/runtime/state.ts     # explicit session/turn state object (replaces module g
 - Tests: `model-call.test.ts` + `abort-signal.test.ts` + `loop.test.ts` + `prefix-stability`; mutation covers clean-abort ignoring.
 - **Not moved here**: `classifyError` and recovery/backoff decisions (context rollback, transient backoff, strategy switch) stay in `queryLoop` for Phase 4/5, because they control the loop (`continue`/`break`) and share recovery state.
 
-### Phase 4 — tool batch extraction
-- `runToolBatch(ctx, plan)` owns permission pre-pass, concurrency (`withConcurrency`), file-index side effects, auto-verify, shell output redaction.
-- Inject `askPermission`, `toolExecutor`, `emitEngine`, file-index hooks via context.
-- Tests: `tool-execution`, `file-tool-limits`, `permission-mode`, `subtasks-security`, `loop`.
+### Phase 4 — tool batch extraction (done)
+- `src/runtime/tool-batch.ts` owns planning gates, serial permission pre-pass, IN boxes, concurrent execution, finish_task control handler, bash tree-diff, ordered tool results/file indexing and auto-verify feedback/blocking.
+- Live state (todoList/activeGoal/goalRow) is read/written via accessors so patched tools (`plan_tasks`/`update_todo`) that replace the list during execution are never overwritten by a stale local copy.
+- Tests: `tool-batch.test.ts` + `completion` + `p4-finish-edges` + `auto-verify` + `tool-execution` + `permission-mode` + soak.
+- **Not moved**: `classifyError`/recovery/backoff remains in queryLoop (Phase 5/6).
 
 ### Phase 5 — explicit state object / globals removal
 - Replace the 63 top-level `let`s and mutable singletons with a `RuntimeState` instance created in `bootstrap()` and passed to handlers.

@@ -81,6 +81,7 @@ import { runSessionGc } from "./session/session-gc.js";
 import { prepareTurnPrompt } from "./runtime/prompt.js";
 import { runPostTurn } from "./runtime/post-turn.js";
 import { runModelCall } from "./runtime/model-call.js";
+import { runToolBatch } from "./runtime/tool-batch.js";
 import {
   registerSessionFile,
   registerBashCommand,
@@ -695,6 +696,8 @@ let abortCurrent: (()=>void)|null = null;
 /** Model-call lifecycle registers/clears the REASON-phase Ctrl+C hook via this seam. */
 function setAbortCurrentHook(fn: (()=>void)|null): void { abortCurrent = fn; }
 let toolAbortGlobal: (()=>void)|null = null; // Tool abort (separate from LLM abort)
+/** Tool-batch lifecycle registers/clears the ACT-phase Ctrl+C hook via this seam. */
+function setToolAbortGlobalHook(fn: (()=>void)|null): void { toolAbortGlobal = fn; }
 let globalLoopAborted = false;
 /** Compression layers that fired on the most recent pre-call gate — surfaced
  *  through the test seam so online wiring (L1-L5) can be asserted. */
@@ -1322,210 +1325,59 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       // === ACT phase ===
       recentToolFingerprints.push(toolCalls.map((tc:any)=>`${tc.name}:${JSON.stringify(tc.args)}`).join("|"));
       if(recentToolFingerprints.length > 10) recentToolFingerprints.shift();
-      const modifiedFiles: string[] = [];
-
-      // ---- ACT phase: permission pre-pass (serial) → concurrent execution (P1-A) ----
-      const plan = toolCalls.map((tc: any) => {
-        const fqn = resolveToolFqn(tc.name);
-        // Static danger + dynamic cross-group gate: a grouped instance sending an
-        // ask/send_message to a DIFFERENT group (or an ungrouped target) is treated
-        // as dangerous → the existing permission prompt fires. Same-group targets
-        // stay dangerous:false → auto-allowed (intra-group delegation needs no approval).
-        const base = !!toolRegistry.resolve(fqn)?.dangerous;
-        const cross = groups.isCrossGroupToolCall(fqn, tc.args ?? {}, myGroupContext);
-        // Base-config toggle: allowMessageOthers=false → external contact is hard-
-        // denied (no permission prompt at all). The prompt path only applies when
-        // the toggle is ON.
-        let blocked = false;
-        if (cross && myGroupContext) {
-          try {
-            const g0 = groups.getGroup(myGroupContext.groupId);
-            if (g0 && !groups.groupPolicy(g0).allowMessageOthers) blocked = true;
-          } catch { /* corrupt group — treat as open */ }
-        }
-        // Autonomous turns: any tool outside the restricted set is HARD-denied at
-        // the plan level (no permission prompt — an unattended agent must not nag).
-        const autonomyBlocked = isAutonomous && !AUTONOMOUS_TOOL_FQNS.has(fqn);
-        return { tc, fqn, finish: fqn === "ouroboros:finish_task", dangerous: base || (cross && !blocked), allowed: true, blocked, autonomyBlocked };
+      const batch = await runToolBatch({
+        toolCalls,
+        isAutonomous,
+        sessionId,
+        myGroupContext,
+        groups,
+        toolRegistry,
+        toolExecutor,
+        autonomousToolFqns: AUTONOMOUS_TOOL_FQNS,
+        resolveToolFqn,
+        askPermission: (toolName, args) => askPermission(toolName, args, _mainRl!),
+        askPermissionLocked: (toolName, args) => _mainRl ? askPermissionLocked(toolName, args, _mainRl) : Promise.resolve(false),
+        printInBox,
+        printOutBox,
+        sanitizeToolOutput,
+        startSpinner: () => {
+          const SPIN = ["⠋","⠙","⠹","⠸","⠼","⠴","⠦","⠧","⠇","⠏"];
+          let si = 0;
+          spin = setInterval(() => { p("\n\x1b[K  " + A.y + SPIN[si++ % SPIN.length] + A.R + " Working..."); }, 80);
+          return () => { clearInterval(spin); spin = null; };
+        },
+        onBatchDone: () => { p("\n\x1b[K"); },
+        setToolAbortGlobal: setToolAbortGlobalHook,
+        isGlobalAborted: () => globalLoopAborted,
+        autoVerify: autoVerifyFn,
+        onVerifyFail: (vres) => {
+          ln(`  ${A.r}⚠ ${vres.summary}${A.R}`);
+          vres.errors.slice(0, 6).forEach((e: string) => ln(`  ${A.D}${e.slice(0, 140)}${A.R}`));
+        },
+        onVerifyPass: (vres) => { ln(`  ${A.g}✓ ${vres.summary}${A.R}`); },
+        logEvent,
+        emitEngine,
+        telemetry,
+        messages,
+        cwd: process.cwd(),
+        maxConcurrentTools: MAX_CONCURRENT_TOOLS,
+        taskRegistry,
+        getTodoList: () => todoList,
+        setTodoList: (list) => { todoList = list; },
+        setActiveGoal: (goal) => { activeGoal = goal; },
+        setGoalRow: (row) => { goalRow = row; },
+        finishRequested,
+        finishSummary,
+        finishStatus,
+        verifyFailures,
+        verifyStepKey,
+        saveSessionState,
       });
-
-      // askPermission is a single-stdin listener — the pre-pass MUST stay serial.
-      toolAbortGlobal = null; // Clean up stale abort
-      for (const item of plan) {
-        if (item.autonomyBlocked) continue; // denied below — never prompt on autonomous turns
-        if (item.dangerous) {
-          item.allowed = await askPermission(item.fqn.replace(/:/g, "_"), item.tc.args, _mainRl!);
-        }
-      }
-
-      // IN boxes — all upfront, original order (byte-identical to serial loop)
-      for (const item of plan) printInBox(item.fqn, item.tc.args);
-
-      // Spinner animation while tools execute
-      const SPIN = ["⠋","⠙","⠹","⠸","⠼","⠴","⠦","⠧","⠇","⠏"];
-      let si = 0;
-      spin = setInterval(() => { p("\n\x1b[K  " + A.y + SPIN[si++ % SPIN.length] + A.R + " Working..."); }, 80);
-
-      // Shared abort set — Ctrl+C aborts every running tool at once
-      const abortSet = new Set<() => void>();
-      toolAbortGlobal = () => { for (const cb of abortSet) cb(); };
-
-      const results: any[] = new Array(plan.length);
-      await withConcurrency(plan, MAX_CONCURRENT_TOOLS, async (item, index) => {
-        let r: any;
-        if (globalLoopAborted) {
-          r = { success: false, output: "", error: "Interrupted by user" };
-        } else if (item.autonomyBlocked) {
-          r = { success: false, output: "", error: "Denied: 自主运行模式下禁止该操作，需要时通知用户手动执行" };
-        } else if (item.blocked) {
-          r = { success: false, output: "", error: "Denied: your group's policy forbids messaging agents outside the group" };
-        } else if (!item.allowed) {
-          r = { success: false, output: "", error: "Denied by user" };
-        } else if (item.finish) {
-          // Control tool: never reaches the shared executor (workers can't
-          // finish the coordinator's task).
-          finishRequested = true;
-          finishSummary = String((item.tc.args as any)?.summary ?? "").slice(0, 1000);
-          finishStatus = String((item.tc.args as any)?.status ?? "done").trim().toLowerCase() === "blocked" ? "blocked" : "done";
-          if (finishStatus === "blocked") logEvent("TASK_BLOCKED", { summary: finishSummary });
-          // An explicit finish ends the plan: stale pending rows must not
-          // trigger the continuation guard on the next turn.
-          for (const t of todoList) {
-            taskRegistry?.updateStatus(
-              String(t.id),
-              t.status === "completed" ? "completed" : "failed",
-              undefined,
-              t.status === "completed" ? undefined : (finishStatus === "blocked" ? "finish_task:blocked" : "finish_task"),
-            );
-          }
-          todoList = [];
-          activeGoal = "";
-          goalRow = null;
-          try { emitEngine({ type: "todo", todos: [] }); } catch { /* desktop event is best-effort */ }
-          r = { success: true, output: `Task ${finishStatus === "blocked" ? "blocked" : "finished"}: ${finishSummary}` };
-        } else {
-          const taskAborts = new Set<() => void>();
-          const toolStart = Date.now();
-          // A bash call may write files whose paths never appear on its command
-          // line — inline code (`python -c "…img.save('x.png')"`), heredocs,
-          // generators. Snapshot the tree it runs in and diff after success to
-          // attribute those files to THIS tool call; the diff is persisted as a
-          // FILE_WRITTEN transcript line so the restart rebuild sees the same.
-          const _bashCmd = /:bash$/.test(item.fqn) && item.tc.args && typeof item.tc.args.command === "string" ? item.tc.args.command : null;
-          const _bashCwd = (item.tc.args && typeof item.tc.args.cwd === "string" && item.tc.args.cwd.trim() ? item.tc.args.cwd : process.cwd());
-          const _bashBefore = _bashCmd && commandMayWrite(_bashCmd) ? snapshotDirTree(_bashCwd) : null;
-          try {
-            r = toolExecutor
-              ? await toolExecutor.execute(item.fqn, item.tc.args, {
-                  agentId: "coordinator",
-                  instanceId: "",
-                  emit: () => {},
-                  getBudget: () => ({ turnsUsed: 0, tokensUsed: 0 }),
-                  onAbort: (cb: () => void) => { abortSet.add(cb); taskAborts.add(cb); },
-                  onWriteOutsideWorkspace: async (path: string) =>
-                    _mainRl ? await askPermissionLocked("write_outside_workspace", { path }, _mainRl) : false,
-                } as any)
-              : { success: false, output: "", error: "no executor" };
-          } catch (e: any) { r = { success: false, output: "", error: e.message }; }
-          finally { for (const cb of taskAborts) abortSet.delete(cb); }
-          telemetry.recordTool({ name: item.fqn, success: !!r?.success, durationMs: Date.now() - toolStart });
-          if (_bashBefore && r?.success) {
-            try {
-              for (const ch of diffDirTree(_bashBefore, snapshotDirTree(_bashCwd))) {
-                registerSessionFile(sessionId, ch.op, ch.abs, item.tc.id);
-                logEvent("FILE_WRITTEN", { toolCallId: item.tc.id, op: ch.op, path: ch.abs });
-                emitEngine({ type: "file_written", sessionId, path: ch.abs, name: ch.abs.split(/[\\/]/).pop() || ch.abs, size: ch.size, mtimeMs: ch.mtimeMs, op: ch.op, kind: classifyKind(ch.abs), toolCallId: item.tc.id });
-              }
-            } catch { /* bash tree-diff is best-effort — never break tool execution */ }
-          }
-        }
-        results[index] = r;
-        if (Array.isArray(r?.modifiedFiles)) modifiedFiles.push(...r.modifiedFiles);
-        printOutBox(item.fqn, r); // atomic per-task print — single-threaded event loop → no interleave
-      });
-
-      // Push results to messages in ORIGINAL order (toolCallId pairing)
-      for (let i = 0; i < plan.length; i++) {
-        const tc = plan[i].tc;
-        const r = results[i] || { success: false, output: "", error: "no result" };
-        const cleanOutput = r.success ? sanitizeToolOutput(r.output, plan[i].fqn) : `${r.error}\n\nFull output:\n${sanitizeToolOutput(r.output || "", plan[i].fqn)}`;
-        messages.push({ role: "tool", content: cleanOutput, toolCallId: tc.id, toolName: plan[i].fqn, fqn: plan[i].fqn, name: plan[i].fqn });
-        logEvent("TOOL_RESULT", { toolCallId: tc.id, success: !!r.success, output: slicePairSafe(String(r.output || r.error || ""), 0, 500), fqn: plan[i].fqn, name: tc.name });
-        emitEngine({ type: "tool_result", toolCallId: tc.id, fqn: plan[i].fqn, name: tc.name, success: !!r.success, output: String(r.output || r.error || ""), error: r.error });
-        // File-index: successful write/edit/read of a path → record it (authoritative
-        // for this conversation's file list) and stream a file_written event so the
-        // desktop can render a chip under this tool message immediately. Detection is
-        // by FQN suffix — never by the output text, whose template the coordinator
-        // overrides ("Written NNB to ...") and which is truncated to 500 chars on disk.
-        if (r.success && tc.args && typeof tc.args.path === "string") {
-          const _fqn = plan[i].fqn;
-          const _op = _fqn.endsWith(":write") ? "write" as const : _fqn.endsWith(":edit") ? "edit" as const : _fqn.endsWith(":read") ? "read" as const : null;
-          if (_op) {
-            try {
-              const abs = resolvePath(tc.args.path);
-              registerSessionFile(sessionId, _op, abs, tc.id);
-              const st = statSync(abs);
-              if (st.isFile()) {
-                emitEngine({ type: "file_written", sessionId, path: abs, name: abs.split(/[\\/]/).pop() || abs, size: st.size, mtimeMs: st.mtimeMs, op: _op, kind: classifyKind(abs), toolCallId: tc.id });
-              }
-            } catch { /* file vanished between write and record — nothing to index */ }
-          }
-        }
-        // Bash: a successful shell command can produce/update files without ever
-        // hitting a write/edit tool (cp/mv/touch, ffmpeg/convert/magick, > redirects,
-        // generator scripts). Extract the paths it plausibly wrote and stream chips
-        // under this bash tool message — same extraction the transcript rebuild uses,
-        // so live chips and restart-rebuilt lists stay identical.
-        if (r.success && /:bash$/.test(plan[i].fqn) && tc.args && typeof tc.args.command === "string") {
-          try {
-            const _cwd = typeof tc.args.cwd === "string" && tc.args.cwd.trim() ? tc.args.cwd : process.cwd();
-            for (const eff of registerBashCommand(sessionId, tc.args.command, _cwd, tc.id)) {
-              emitEngine({ type: "file_written", sessionId, path: eff.path, name: eff.name, size: eff.size, mtimeMs: eff.mtimeMs, op: eff.op, kind: eff.kind, toolCallId: tc.id });
-            }
-          } catch { /* bash file indexing is best-effort — never break the loop */ }
-        }
-      }
-
-      // ---- Auto-verify after edits (P0-3): catch compile errors, feed back for repair ----
-      if (modifiedFiles.length > 0) {
-        try {
-          const vres = await autoVerifyFn(process.cwd(), modifiedFiles);
-          if (vres.ran && !vres.pass) {
-            ln(`  ${A.r}⚠ ${vres.summary}${A.R}`);
-            vres.errors.slice(0, 6).forEach((e) => ln(`  ${A.D}${e.slice(0, 140)}${A.R}`));
-            const currentStep = todoList.find(t => t.status === "in_progress") ?? todoList.find(t => t.status === "pending");
-            let blocked = false;
-            if (currentStep) {
-              const key = String(currentStep.id);
-              verifyFailures = key === verifyStepKey ? verifyFailures + 1 : 1;
-              verifyStepKey = key;
-              if (verifyFailures >= 2) {
-                // Two failed verifications on the same plan step: stop letting
-                // the model loop on it — cancel the step and surface the block.
-                currentStep.status = "cancelled";
-                taskRegistry?.updateStatus(String(currentStep.id), "failed", undefined, "auto-verify failed twice");
-                logEvent("AUTO_VERIFY_BLOCKED", { step: currentStep.id, content: currentStep.content, summary: vres.summary });
-                blocked = true;
-                try { saveSessionState(true); } catch { /* best-effort */ }
-                try { emitEngine({ type: "todo", todos: todoList.map(t => ({ id: t.id, content: t.content, status: t.status })) }); } catch { /* best-effort */ }
-              }
-            }
-            const stepNote = blocked
-              ? ` Step ${currentStep!.id} was cancelled after two failed verifications. Return to the plan or report the block to the user.`
-              : currentStep
-                ? ` This is step ${currentStep.id}: ${currentStep.content}. Fix it, or mark that step cancelled and return to the plan.`
-                : " Fix these errors, then continue the current task (do not replace the goal).";
-            messages.push({ role: "system", content: `${vres.summary}\n${vres.errors.join("\n")}\nThis step failed verification.${stepNote}` });
-          } else if (vres.ran) {
-            verifyFailures = 0;
-            verifyStepKey = "";
-            ln(`  ${A.g}✓ ${vres.summary}${A.R}`);
-          }
-        } catch { /* never break the loop on verify failure */ }
-      }
-      clearInterval(spin); p("\n\x1b[K");
-      toolAbortGlobal = null; // batch done — REASON-phase Ctrl+C hits abortCurrent (P2) again
-
+      finishRequested = batch.finishRequested;
+      finishSummary = batch.finishSummary;
+      finishStatus = batch.finishStatus;
+      verifyFailures = batch.verifyFailures;
+      verifyStepKey = batch.verifyStepKey;
       // Explicit completion: the model called ouroboros:finish_task. End the
       // turn now instead of spending another LLM call guessing from text.
       if (finishRequested) {
@@ -1534,7 +1386,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         break;
       }
 
-	    } catch(e:any){toolAbortGlobal=null; try { clearInterval(spin); } catch {}
+	    } catch(e:any){setToolAbortGlobalHook(null); try { clearInterval(spin); } catch {}
 	      const cls = classifyError(e);
 	      const errMsg = cls.message || e?.message || String(e);
 	      ln(`  ${A.y}⟳ ${errMsg.slice(0,80)}${A.R}`);

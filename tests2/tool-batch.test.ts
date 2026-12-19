@@ -1,0 +1,265 @@
+// =============================================================================
+// Unit coverage for extracted tool batch (src/runtime/tool-batch.ts):
+// plan/permission gates, concurrency results/order, finish_task handler,
+// auto-verify feedback/blocking, spinner/abort hooks and live todo state.
+// =============================================================================
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { runToolBatch } from "../src/runtime/tool-batch.js";
+
+function baseInput(overrides: Record<string, any> = {}): any {
+  const state: any = {
+    todoList: overrides.todoList ?? [],
+    activeGoal: "goal",
+    goalRow: { role: "user", content: "goal" },
+    abortHooks: [] as Array<((() => void) | null)>,
+    order: [] as string[],
+    messages: [] as any[],
+    boxesIn: [] as string[],
+    boxesOut: [] as string[],
+    events: [] as Array<[string, any]>,
+    emitted: [] as any[],
+    tools: [] as any[],
+    permissionAsked: [] as string[],
+    lockedAsked: [] as string[],
+    verifyFail: [] as any[],
+    verifyPass: [] as any[],
+    logLines: [] as string[],
+    taskUpdates: [] as any[],
+    saved: [] as boolean[],
+  };
+  const registry = overrides.registry ?? {
+    resolve: (fqn: string) => ({ fqn, dangerous: fqn === "ouroboros:bash" }),
+  };
+  const input: any = {
+    state,
+    toolCalls: overrides.toolCalls ?? [],
+    isAutonomous: false,
+    sessionId: "batch-session",
+    myGroupContext: null,
+    groups: overrides.groups ?? {
+      isCrossGroupToolCall: () => false,
+      getGroup: () => null,
+      groupPolicy: () => ({ allowViewOthers: true, allowMessageOthers: true }),
+    },
+    toolRegistry: registry,
+    toolExecutor: overrides.toolExecutor ?? {
+      execute: async (fqn: string, args: any) => {
+        state.tools.push([fqn, args]);
+        return { success: true, output: `out:${fqn}` };
+      },
+    },
+    autonomousToolFqns: overrides.autonomousToolFqns ?? new Set(["ouroboros:read"]),
+    resolveToolFqn: overrides.resolveToolFqn ?? ((n: string) => n),
+    askPermission: async (toolName: string) => {
+      state.permissionAsked.push(toolName);
+      return overrides.allowDangerous ?? false;
+    },
+    askPermissionLocked: async (toolName: string) => {
+      state.lockedAsked.push(toolName);
+      return true;
+    },
+    printInBox: (fqn: string) => { state.boxesIn.push(fqn); state.order.push(`in:${fqn}`); },
+    printOutBox: (fqn: string) => { state.boxesOut.push(fqn); state.order.push(`out:${fqn}`); },
+    sanitizeToolOutput: (o: string) => o,
+    startSpinner: () => { state.order.push("spin:start"); return () => state.order.push("spin:stop"); },
+    onBatchDone: () => state.order.push("batch:done"),
+    setToolAbortGlobal: (fn: any) => { state.abortHooks.push(fn); state.order.push(fn ? "abort:set" : "abort:clear"); },
+    isGlobalAborted: () => false,
+    autoVerify: overrides.autoVerify ?? (async () => ({ ran: false })),
+    onVerifyFail: (v: any) => state.verifyFail.push(v),
+    onVerifyPass: (v: any) => state.verifyPass.push(v),
+    logEvent: (type: string, payload: any) => { state.events.push([type, payload]); },
+    emitEngine: (e: any) => state.emitted.push(e),
+    telemetry: { recordTool: (x: any) => state.events.push(["TELEMETRY_TOOL", x]) },
+    messages: state.messages,
+    cwd: "/tmp/fake-cwd",
+    maxConcurrentTools: 1,
+    taskRegistry: { updateStatus: (...args: any[]) => state.taskUpdates.push(args) },
+    getTodoList: () => state.todoList,
+    setTodoList: (list: any[]) => { state.todoList = list; },
+    setActiveGoal: (goal: string) => { state.activeGoal = goal; },
+    setGoalRow: (row: any) => { state.goalRow = row; },
+    finishRequested: false,
+    finishSummary: "",
+    finishStatus: "done",
+    verifyFailures: 0,
+    verifyStepKey: "",
+    saveSessionState: (quiet?: boolean) => { state.saved.push(!!quiet); },
+    ...overrides,
+  };
+  return { input, state };
+}
+
+test("plan/permission/concurrency: dangerous denied, safe executes, boxes/messages order, spinner/abort lifecycle", async () => {
+  const { input, state } = baseInput({
+    toolCalls: [
+      { id: "t1", name: "ouroboros:read", args: { path: "a.txt" } },
+      { id: "t2", name: "ouroboros:bash", args: { command: "echo hi" } },
+    ],
+    // executor exercises the write-outside-workspace gate too
+    toolExecutor: {
+      execute: async (fqn: string, args: any, ctx: any) => {
+        state.tools.push([fqn, args]);
+        await ctx.onWriteOutsideWorkspace("/outside/x.txt");
+        return { success: true, output: `out:${fqn}` };
+      },
+    },
+  });
+  const res = await runToolBatch(input);
+
+  assert.deepEqual(state.permissionAsked, ["ouroboros_bash"], "only dangerous tools prompt");
+  assert.deepEqual(state.tools.map((t) => t[0]), ["ouroboros:read"], "denied tool never executes");
+  assert.deepEqual(state.lockedAsked, ["write_outside_workspace"], "executor outside-write gate is bridged");
+  assert.deepEqual(state.boxesIn, ["ouroboros:read", "ouroboros:bash"]);
+  assert.deepEqual(state.boxesOut, ["ouroboros:read", "ouroboros:bash"]);
+
+  // Result messages in tool-call order; denied error format; instrumentation.
+  assert.equal(state.messages.length, 2);
+  assert.equal(state.messages[0].role, "tool");
+  assert.equal(state.messages[0].toolCallId, "t1");
+  assert.equal(state.messages[0].content, "out:ouroboros:read");
+  assert.equal(state.messages[1].toolCallId, "t2");
+  assert.match(state.messages[1].content, /Denied by user/);
+  const toolResults = state.events.filter((e: any) => e[0] === "TOOL_RESULT");
+  assert.equal(toolResults.length, 2);
+  assert.equal(toolResults[0][1].success, true);
+  assert.equal(toolResults[1][1].success, false);
+  const telemetryTools = state.events.filter((e: any) => e[0] === "TELEMETRY_TOOL");
+  assert.equal(telemetryTools.length, 1, "telemetry records executed tools only");
+  assert.equal(telemetryTools[0][1].name, "ouroboros:read");
+  assert.equal(state.emitted.filter((e: any) => e.type === "tool_result").length, 2);
+
+  // Old order: prepass → IN boxes → spinner → execute → auto-verify → stop spinner → p("\n") → clear abort.
+  assert.deepEqual(state.order, [
+    "abort:clear",
+    "in:ouroboros:read",
+    "in:ouroboros:bash",
+    "spin:start",
+    "abort:set",
+    "out:ouroboros:read",
+    "out:ouroboros:bash",
+    "spin:stop",
+    "batch:done",
+    "abort:clear",
+  ]);
+  assert.equal(res.finishRequested, false);
+  assert.deepEqual(res.modifiedFiles, []);
+});
+
+test("autonomy and cross-group policy hard-deny without prompting or executing", async () => {
+  const { input, state } = baseInput({
+    isAutonomous: true,
+    toolCalls: [
+      { id: "a1", name: "ouroboros:read", args: { path: "a" } },
+      { id: "a2", name: "ouroboros:write", args: { path: "b", content: "x" } },
+    ],
+    autonomousToolFqns: new Set(["ouroboros:read"]),
+  });
+  await runToolBatch(input);
+  assert.deepEqual(state.permissionAsked, [], "autonomous blocked tools never prompt");
+  assert.deepEqual(state.tools.map((t) => t[0]), ["ouroboros:read"]);
+  const denied = state.messages.find((m: any) => m.toolCallId === "a2");
+  assert.match(denied.content, /自主运行模式下禁止该操作/);
+
+  const cross = baseInput({
+    toolCalls: [{ id: "c1", name: "ouroboros:send_message", args: { target: "x" } }],
+    myGroupContext: { groupId: "g1", role: "member" },
+    groups: {
+      isCrossGroupToolCall: (fqn: string) => fqn === "ouroboros:send_message",
+      getGroup: () => ({ id: "g1" }),
+      groupPolicy: () => ({ allowViewOthers: true, allowMessageOthers: false }),
+    },
+  });
+  await runToolBatch(cross.input);
+  assert.deepEqual(cross.state.permissionAsked, [], "hard-denied cross-group call doesn't prompt");
+  assert.deepEqual(cross.state.tools, [], "hard-denied cross-group call doesn't execute");
+  assert.match(cross.state.messages[0].content, /forbids messaging agents outside the group/);
+});
+
+test("finish_task control tool: clears live todo/goal, updates registry, never reaches executor", async () => {
+  const todos = [
+    { id: 1, content: "pending step", status: "pending" },
+    { id: 2, content: "done step", status: "completed" },
+  ];
+  const { input, state } = baseInput({
+    toolCalls: [{ id: "f1", name: "ouroboros:finish_task", args: { summary: "blocked by api", status: "BLOCKED" } }],
+    todoList: todos,
+  });
+  const res = await runToolBatch(input);
+  assert.equal(res.finishRequested, true);
+  assert.equal(res.finishStatus, "blocked");
+  assert.equal(res.finishSummary, "blocked by api");
+  assert.deepEqual(state.tools, [], "finish_task never reaches shared executor");
+  assert.deepEqual(state.todoList, []);
+  assert.equal(state.activeGoal, "");
+  assert.equal(state.goalRow, null);
+  assert.deepEqual(state.taskUpdates, [
+    ["1", "failed", undefined, "finish_task:blocked"],
+    ["2", "completed", undefined, undefined],
+  ]);
+  assert.ok(state.events.some((e: any) => e[0] === "TASK_BLOCKED" && e[1].summary === "blocked by api"));
+  assert.ok(state.emitted.some((e: any) => e.type === "todo" && e.todos.length === 0));
+  assert.match(state.messages[0].content, /Task blocked: blocked by api/);
+});
+
+test("auto-verify: failure feeds back; second failure on same step cancels/blocks and saves state", async () => {
+  const todos = [{ id: 7, content: "fix types", status: "in_progress" }];
+  const vres = { ran: true, pass: false, summary: "tsc failed", errors: ["a.ts(1,1): error TS1", "b.ts(2,2): error TS2"] };
+  const { input, state } = baseInput({
+    toolCalls: [{ id: "w1", name: "ouroboros:write", args: { path: "/tmp/fake-cwd/a.ts" } }],
+    toolExecutor: { execute: async () => ({ success: true, output: "written", modifiedFiles: ["/tmp/fake-cwd/a.ts"] }) },
+    todoList: todos,
+    autoVerify: async () => vres,
+    verifyFailures: 1,
+    verifyStepKey: "7",
+  });
+  const res = await runToolBatch(input);
+  assert.equal(state.verifyFail.length, 1);
+  assert.equal(state.verifyPass.length, 0);
+  assert.equal(res.verifyFailures, 2);
+  assert.equal(res.verifyStepKey, "7");
+  assert.equal(state.todoList[0].status, "cancelled", "step cancelled after two failures");
+  assert.deepEqual(state.taskUpdates, [["7", "failed", undefined, "auto-verify failed twice"]]);
+  assert.ok(state.events.some((e: any) => e[0] === "AUTO_VERIFY_BLOCKED" && e[1].step === 7));
+  assert.deepEqual(state.saved, [true]);
+  assert.ok(state.emitted.some((e: any) => e.type === "todo" && e.todos[0].status === "cancelled"));
+  const sysMsg = state.messages.find((m: any) => m.role === "system");
+  assert.ok(sysMsg, "verification failure is fed back to the model");
+  assert.match(sysMsg.content, /tsc failed/);
+  assert.match(sysMsg.content, /Step 7 was cancelled after two failed verifications/);
+  assert.match(sysMsg.content, /a\.ts\(1,1\): error TS1/);
+});
+
+test("auto-verify: first failure only counts; pass resets the counter", async () => {
+  const first = baseInput({
+    toolCalls: [{ id: "w1", name: "ouroboros:write", args: { path: "/tmp/fake-cwd/a.ts" } }],
+    toolExecutor: { execute: async () => ({ success: true, output: "written", modifiedFiles: ["/tmp/fake-cwd/a.ts"] }) },
+    todoList: [{ id: 3, content: "step", status: "in_progress" }],
+    autoVerify: async () => ({ ran: true, pass: false, summary: "lint failed", errors: ["e1"] }),
+    verifyFailures: 0,
+    verifyStepKey: "",
+  });
+  const r1 = await runToolBatch(first.input);
+  assert.equal(r1.verifyFailures, 1);
+  assert.equal(r1.verifyStepKey, "3");
+  assert.equal(first.state.todoList[0].status, "in_progress", "first failure does not cancel");
+  assert.equal(first.state.taskUpdates.length, 0);
+  assert.ok(first.state.messages.some((m: any) => m.role === "system" && /This is step 3: step/.test(m.content)));
+
+  const pass = baseInput({
+    toolCalls: [{ id: "w2", name: "ouroboros:write", args: { path: "/tmp/fake-cwd/a.ts" } }],
+    toolExecutor: { execute: async () => ({ success: true, output: "written", modifiedFiles: ["/tmp/fake-cwd/a.ts"] }) },
+    todoList: [{ id: 3, content: "step", status: "in_progress" }],
+    autoVerify: async () => ({ ran: true, pass: true, summary: "checks passed", errors: [] }),
+    verifyFailures: 1,
+    verifyStepKey: "3",
+  });
+  const r2 = await runToolBatch(pass.input);
+  assert.equal(r2.verifyFailures, 0);
+  assert.equal(r2.verifyStepKey, "");
+  assert.equal(pass.state.verifyPass.length, 1);
+  assert.equal(pass.state.verifyFail.length, 0);
+  assert.equal(pass.state.messages.some((m: any) => m.role === "system"), false);
+});
