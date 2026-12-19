@@ -220,12 +220,12 @@ export function setBackgroundBusy(b: boolean): void {
  * since the LLM may emit either after desanitization.
  */
 const AUTONOMOUS_TOOL_FQNS: ReadonlySet<string> = new Set([
-  "ouroboros:read", "ouroboros:ls", "ouroboros:cat", "ouroboros:find", "ouroboros:view",
+  "ouroboros:read", "ouroboros:ls", "ouroboros:find", "ouroboros:view",
   "ouroboros:search", "ouroboros:grep", "ouroboros:git", "ouroboros:memory",
   "ouroboros:websearch", "ouroboros:webfetch",
   "ouroboros:notify", "ouroboros:send_message", "ouroboros:ask", "ouroboros:ask_user",
   "ouroboros:instances", "ouroboros:groups", "ouroboros:group_report",
-  "claude-code:read", "claude-code:ls", "claude-code:cat", "claude-code:find", "claude-code:view",
+  "claude-code:read", "claude-code:ls", "claude-code:find", "claude-code:view",
   "claude-code:search", "claude-code:grep", "claude-code:git", "claude-code:memory",
   "claude-code:websearch", "claude-code:webfetch",
   "claude-code:notify", "claude-code:send_message", "claude-code:ask", "claude-code:ask_user",
@@ -233,7 +233,7 @@ const AUTONOMOUS_TOOL_FQNS: ReadonlySet<string> = new Set([
 ]);
 /** Canonical names shown to the agent in the autonomous-mode directive. */
 const AUTONOMOUS_TOOL_NAMES =
-  "ouroboros_read, ouroboros_ls, ouroboros_cat, ouroboros_search, ouroboros_grep, " +
+  "ouroboros_read, ouroboros_ls, ouroboros_search, ouroboros_grep, " +
   "ouroboros_memory, ouroboros_websearch, ouroboros_webfetch, ouroboros_notify, " +
   "ouroboros_send_message, ouroboros_ask, ouroboros_ask_user, ouroboros_instances, ouroboros_groups, ouroboros_group_report";
 
@@ -2306,7 +2306,7 @@ async function slash(input:string):Promise<boolean>{
       ln(`  ${A.D}Opening ${url} in browser...${A.R}`);
       await new Promise(r => setTimeout(r, 500));
       openBrowser(url);
-      ln(`  ${A.D}Close this page when done. Server stays running until Ouroboros exits.${A.R}`);
+      ln(`  ${A.D}Close this page when done. Server auto-closes after 30 min idle; edit .env manually and restart to change keys.${A.R}`);
     } catch(e: any) { ln(`  ${A.r}✕ Failed: ${e.message}${A.R}`); }
     return true;
   }
@@ -3524,7 +3524,7 @@ export async function bootstrap(): Promise<EngineHandle> {
     try {
       const newCfg = loadConfig();
       const newCoord = resolveModel(newCfg, "builtin:coordinator", "Coordinator");
-      ln(`${A.g}⚡ Config reloaded: ${newCoord.provider.name}/${newCoord.model}${A.R}`);
+      ln(`${A.g}⚡ Config changed on disk (restart to apply): ${newCoord.provider.name}/${newCoord.model}${A.R}`);
     } catch { /* keep old values */ }
   }, process.cwd());
   // Auto-update check — the desktop app ships its own updater; skip in engine

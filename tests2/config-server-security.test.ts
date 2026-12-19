@@ -2,8 +2,8 @@
 // /switch config server security (P1-level fix for the LAN/CSRF exposure).
 //
 // Contract: bind loopback only, token auth (Bearer/cookie/query), local Host +
-// Origin allowlists, capped body, env values never returned, validated env
-// names, atomic config/env writes.
+// Origin allowlists, capped body, env values never returned or written by the
+// config API, atomic config write, and an idle TTL that auto-closes the server.
 // =============================================================================
 
 import { test } from "node:test";
@@ -12,7 +12,7 @@ import { request } from "node:http";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startConfigServer, validateEnvVars } from "../src/web/config-server.js";
+import { startConfigServer } from "../src/web/config-server.js";
 import yaml from "js-yaml";
 
 interface Resp { status: number; headers: Record<string, any>; body: string }
@@ -50,10 +50,13 @@ function httpReq(port: number, opts: {
   });
 }
 
-async function withServer<T>(fn: (ctx: { root: string; port: number; token: string; url: string; server: any }) => Promise<T>): Promise<T> {
+async function withServer<T>(
+  fn: (ctx: { root: string; port: number; token: string; url: string; server: any }) => Promise<T>,
+  opts: { ttlMs?: number } = {},
+): Promise<T> {
   const root = mkdtempSync(join(tmpdir(), "ouro-config-sec-"));
   const token = "test-token-0123456789abcdef";
-  const srv = await startConfigServer({ port: 0, rootDir: root, token });
+  const srv = await startConfigServer({ port: 0, rootDir: root, token, ttlMs: opts.ttlMs });
   try {
     return await fn({ root, port: srv.port, token: srv.token, url: srv.url, server: srv.server });
   } finally {
@@ -117,41 +120,46 @@ test("GET /api/env returns key presence only — never secret values", async () 
   });
 });
 
-test("POST /api/config validates shape/env, writes atomically, never overwrites existing env, caps body", async () => {
+test("POST /api/config validates shape, writes atomically, rejects env writes, caps body", async () => {
   await withServer(async ({ root, port, token }) => {
     mkdirSync(join(root, ".ouroboros"), { recursive: true });
     writeFileSync(join(root, ".env"), "EXISTING_KEY=keep-me\n", "utf-8");
 
-    // Valid write + new env var.
+    // Valid write; .env is untouched (env editing is no longer exposed).
     const good = await httpReq(port, {
       path: "/api/config", method: "POST", token,
       body: JSON.stringify({
         config: { version: 1, providers: [{ name: "deepseek", type: "openai", baseUrl: "https://api.deepseek.com", apiKey: "${NEW_API_KEY}", models: ["m"] }], modelOverrides: {} },
-        envVars: { NEW_API_KEY: "new-secret", EXISTING_KEY: "attempted-overwrite" },
       }),
     });
     assert.equal(good.status, 200);
     const cfg = yaml.load(readFileSync(join(root, ".ouroboros", "config.yaml"), "utf-8")) as any;
     assert.equal(cfg.providers[0].name, "deepseek");
-    const env = readFileSync(join(root, ".env"), "utf-8");
-    assert.match(env, /NEW_API_KEY=new-secret/);
-    assert.match(env, /EXISTING_KEY=keep-me/);
-    assert.ok(!env.includes("attempted-overwrite"), "existing env vars are never overwritten");
+    assert.equal(readFileSync(join(root, ".env"), "utf-8"), "EXISTING_KEY=keep-me\n", "POST /api/config must not touch .env");
 
-    // Invalid env name / newline / non-object -> 400 and config unchanged.
+    // envVars are rejected (including newline injection attempts) before any write.
     const before = readFileSync(join(root, ".ouroboros", "config.yaml"), "utf-8");
-    const badEnv = await httpReq(port, {
+    const envAttempt = await httpReq(port, {
       path: "/api/config", method: "POST", token,
-      body: JSON.stringify({ config: { version: 1, providers: [], modelOverrides: {}, hacked: true }, envVars: { "BAD-KEY": "x" } }),
+      body: JSON.stringify({ config: { version: 1, providers: [], modelOverrides: {}, hacked: true }, envVars: { NEW_API_KEY: "new-secret" } }),
     });
-    assert.equal(badEnv.status, 400);
-    assert.equal(readFileSync(join(root, ".ouroboros", "config.yaml"), "utf-8"), before, "invalid env must not write config first");
-
+    assert.equal(envAttempt.status, 400);
+    assert.match(envAttempt.body, /envVars cannot be modified/);
+    assert.equal(readFileSync(join(root, ".ouroboros", "config.yaml"), "utf-8"), before, "rejected env write must not modify config");
+    assert.equal(readFileSync(join(root, ".env"), "utf-8"), "EXISTING_KEY=keep-me\n", "rejected env write must not modify .env");
     const newlineEnv = await httpReq(port, {
       path: "/api/config", method: "POST", token,
       body: JSON.stringify({ config: { version: 1 }, envVars: { OK_KEY: "a\nINJECTED=b" } }),
     });
     assert.equal(newlineEnv.status, 400);
+    assert.equal(readFileSync(join(root, ".env"), "utf-8"), "EXISTING_KEY=keep-me\n");
+
+    // Legacy clients sending an empty object are tolerated.
+    const emptyEnv = await httpReq(port, {
+      path: "/api/config", method: "POST", token,
+      body: JSON.stringify({ config: { version: 1, providers: [], modelOverrides: {} }, envVars: {} }),
+    });
+    assert.equal(emptyEnv.status, 200);
 
     const badJson = await httpReq(port, { path: "/api/config", method: "POST", token, body: "{not json" });
     assert.equal(badJson.status, 400);
@@ -160,21 +168,32 @@ test("POST /api/config validates shape/env, writes atomically, never overwrites 
     assert.equal(badShape.status, 400);
 
     // Oversized body -> 413; config remains unchanged.
+    const beforeOversized = readFileSync(join(root, ".ouroboros", "config.yaml"), "utf-8");
     const oversized = await httpReq(port, {
       path: "/api/config", method: "POST", token,
       body: JSON.stringify({ config: { version: 1, padding: "x".repeat(70 * 1024) } }),
     });
     assert.equal(oversized.status, 413);
-    assert.equal(readFileSync(join(root, ".ouroboros", "config.yaml"), "utf-8"), before);
+    assert.equal(readFileSync(join(root, ".ouroboros", "config.yaml"), "utf-8"), beforeOversized);
   });
 });
 
-test("validateEnvVars: rejects bad keys, newlines, non-strings and too many entries", () => {
-  assert.equal(validateEnvVars({ OK_KEY: "v" }).ok, true);
-  assert.equal(validateEnvVars({ "bad-key": "v" }).ok, false);
-  assert.equal(validateEnvVars({ OK_KEY: "a\nb" }).ok, false);
-  assert.equal(validateEnvVars({ OK_KEY: 123 }).ok, false);
-  assert.equal(validateEnvVars({ OK_KEY: "x".repeat(5000) }).ok, false);
-  assert.equal(validateEnvVars(Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`K${i}`, "v"]))).ok, false);
-  assert.equal(validateEnvVars(null).ok, true);
+test("config server auto-closes after the idle TTL; activity resets the timer", async () => {
+  await withServer(async ({ port, token, server }) => {
+    assert.equal(server.listening, true);
+    // ttl=500ms: request at ~250ms resets the idle timer, so at ~400ms it is still alive.
+    await new Promise((r) => setTimeout(r, 250));
+    const alive = await httpReq(port, { path: "/api/config", token });
+    assert.equal(alive.status, 200);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(server.listening, true, "activity must reset the idle timer");
+
+    // After 500ms of further inactivity the server closes itself.
+    const deadline = Date.now() + 2500;
+    while (server.listening && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(server.listening, false, "server should auto-close after idle TTL");
+    await assert.rejects(httpReq(port, { path: "/api/config", token }), /ECONNREFUSED|connect/i);
+  }, { ttlMs: 500 });
 });

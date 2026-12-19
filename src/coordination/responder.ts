@@ -61,7 +61,6 @@ export interface ResponderDeps {
 export const DEFAULT_ALLOWLIST = new Set([
   "ouroboros:read",
   "ouroboros:ls",
-  "ouroboros:cat",
   "ouroboros:find",
   "ouroboros:view",
   "ouroboros:search",

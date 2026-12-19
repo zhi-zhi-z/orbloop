@@ -1,0 +1,53 @@
+// =============================================================================
+// Coverage-gate evaluator: thresholds must pass when met and fail on regressions.
+// (The real gate runs after c8 in `npm run test:coverage` / nightly.)
+// =============================================================================
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { evaluateCoverage, THRESHOLDS } from "../scripts/check-coverage.mjs";
+
+function entry(lines: number, branches: number, functions: number) {
+  return { lines: { pct: lines }, branches: { pct: branches }, functions: { pct: functions } };
+}
+
+test("evaluateCoverage passes when every module meets its thresholds", () => {
+  const summary: Record<string, any> = { total: entry(75, 75, 75) };
+  for (const file of Object.keys(THRESHOLDS)) {
+    summary[`D:/repo/${file}`] = entry(100, 100, 100);
+  }
+  const { rows, failures } = evaluateCoverage(summary);
+  assert.equal(failures.length, 0);
+  assert.equal(rows.length, Object.keys(THRESHOLDS).length);
+  assert.ok(rows.every((r: any) => r.ok));
+});
+
+test("evaluateCoverage fails on a line/branch/function regression or missing module", () => {
+  const summary: Record<string, any> = {};
+  for (const file of Object.keys(THRESHOLDS)) summary[`D:/repo/${file}`] = entry(100, 100, 100);
+  summary["D:/repo/src/security/permission-mode.ts"] = entry(10, 100, 100);
+  summary["D:/repo/src/web/config-server.ts"] = entry(100, 10, 100);
+  delete summary["D:/repo/src/coordination/auto-receipt.ts"];
+  const { rows, failures } = evaluateCoverage(summary);
+  assert.equal(failures.length, 3, "two low modules + one missing module");
+  assert.match(failures.join("\n"), /permission-mode\.ts: lines 10%/);
+  assert.match(failures.join("\n"), /config-server\.ts: branches 10%/);
+  assert.match(failures.join("\n"), /auto-receipt\.ts: missing/);
+  assert.equal(rows.find((r: any) => r.file === "src/coordination/auto-receipt.ts")?.ok, false);
+});
+
+test("hardened module set stays covered by gates", () => {
+  for (const required of [
+    "src/web/config-server.ts",
+    "src/security/permission-mode.ts",
+    "src/coordination/auto-receipt.ts",
+    "src/session/message-sanitize.ts",
+    "src/session/transcript-io.ts",
+    "src/session/session-gc.ts",
+    "src/session/resume.ts",
+    "src/llm/openai-provider.ts",
+  ]) {
+    assert.ok(required in THRESHOLDS, `${required} must have a coverage gate`);
+  }
+  assert.ok(!("src/repl.ts" in THRESHOLDS), "repl.ts is tracked as a trend, not a hard gate");
+});

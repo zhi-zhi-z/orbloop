@@ -12,9 +12,7 @@ import { exec } from "node:child_process";
 const DEFAULT_PORT = parseInt(process.env["SWITCH_PORT"] || "0") || 0;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 const MAX_CONFIG_BODY_BYTES = 64 * 1024;
-const MAX_ENV_VARS = 32;
-const MAX_ENV_VALUE_LENGTH = 4096;
-const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const DEFAULT_SWITCH_TTL_MS = 30 * 60 * 1000;
 const AUTH_COOKIE = "ouro_config";
 
 export interface ConfigServerOptions {
@@ -25,6 +23,8 @@ export interface ConfigServerOptions {
   rootDir?: string;
   /** Fixed token for tests; production generates a per-start random token. */
   token?: string;
+  /** Idle timeout in ms (0 disables); defaults to OUROBOROS_SWITCH_TTL_MS or 30 min. */
+  ttlMs?: number;
 }
 
 function configPaths(rootDir: string): { configPath: string; envPath: string } {
@@ -66,46 +66,6 @@ function readEnvKeys(envPath: string): string[] {
     }
   } catch { /* no .env yet */ }
   return keys;
-}
-
-export function validateEnvVars(vars: unknown): { ok: true; clean: Record<string, string> } | { ok: false; error: string } {
-  if (vars === undefined || vars === null) return { ok: true, clean: {} };
-  if (typeof vars !== "object" || Array.isArray(vars)) return { ok: false, error: "envVars must be an object" };
-  const entries = Object.entries(vars as Record<string, unknown>);
-  if (entries.length > MAX_ENV_VARS) return { ok: false, error: `too many env vars (max ${MAX_ENV_VARS})` };
-  const clean: Record<string, string> = {};
-  for (const [k, v] of entries) {
-    if (!ENV_KEY_RE.test(k)) return { ok: false, error: `invalid env var name: ${k}` };
-    if (typeof v !== "string") return { ok: false, error: `env var ${k} must be a string` };
-    if (v.length > MAX_ENV_VALUE_LENGTH) return { ok: false, error: `env var ${k} is too long` };
-    if (/[\r\n]/.test(v)) return { ok: false, error: `env var ${k} must not contain newlines` };
-    clean[k] = v;
-  }
-  return { ok: true, clean };
-}
-
-function saveEnvVars(vars: Record<string, string>, envPath: string): void {
-  const checked = validateEnvVars(vars);
-  if (!checked.ok) throw new Error(checked.error);
-  let existing: Record<string, string> = {};
-  try {
-    const raw = readFileSync(envPath, "utf-8");
-    for (const line of raw.split("\n")) {
-      const m = line.match(/^\s*(\w+)\s*=\s*(.+)/);
-      if (m) existing[m[1]] = m[2].trim();
-    }
-  } catch {}
-  // Merge new vars (don't overwrite existing)
-  for (const [k, v] of Object.entries(checked.clean)) {
-    if (!existing[k]) existing[k] = v;
-  }
-  let content = "";
-  for (const [k, v] of Object.entries(existing)) {
-    content += `${k}=${v}\n`;
-  }
-  const tmp = `${envPath}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(tmp, content, { encoding: "utf-8", mode: 0o600 });
-  renameSync(tmp, envPath);
 }
 
 // Provider presets — connection templates, user fills in their own model names
@@ -411,8 +371,6 @@ async function saveConfig() {
         if (!v || Object.keys(v).length === 0) delete config.modelOverrides[k];
       }
     }
-    // Collect env vars that need to be set
-    const envVars = {};
     let warnings = [];
     if (config.providers) {
       for (const p of config.providers) {
@@ -428,7 +386,7 @@ async function saveConfig() {
     if (warnings.length > 0) {
       if (!confirm('⚠ WARNING:\\n\\n' + warnings.join('\\n') + '\\n\\nContinue saving anyway?')) return;
     }
-    const r = await fetch('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ config, envVars }) });
+    const r = await fetch('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ config }) });
     if (r.ok) { showStatus('Config saved! Restart Ouroboros to apply.', 'ok'); await loadConfig(); }
     else { const t = await r.text(); showStatus('Save failed: ' + t, 'err'); }
   } catch(e) { showStatus('Error: ' + e.message, 'err'); }
@@ -491,6 +449,12 @@ function originAllowed(origin: string | undefined, port: number): boolean {
   } catch { return false; }
 }
 
+function resolveSwitchTtl(opt?: number): number {
+  if (opt !== undefined) return Number.isFinite(opt) && opt >= 0 ? Math.floor(opt) : DEFAULT_SWITCH_TTL_MS;
+  const raw = parseInt(process.env["OUROBOROS_SWITCH_TTL_MS"] || "", 10);
+  return Number.isFinite(raw) && raw >= 1000 ? raw : DEFAULT_SWITCH_TTL_MS;
+}
+
 function requestAuthorized(req: import("node:http").IncomingMessage, url: URL, token: string): boolean {
   if (req.headers.authorization === `Bearer ${token}`) return true;
   const cookie = String(req.headers.cookie ?? "");
@@ -542,10 +506,27 @@ export async function startConfigServer(opts: ConfigServerOptions = {}): Promise
   if (!isLoopbackHostname(host)) throw new Error("Config server must bind to a loopback host (127.0.0.1/localhost).");
   const preferredPort = opts.port ?? DEFAULT_PORT;
   let actualPort = preferredPort;
+  const ttlMs = resolveSwitchTtl(opts.ttlMs);
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
 
   const server = createServer((req, res) => { void handleRequest(req, res); });
+  const clearIdle = () => {
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+  };
+  const touchIdle = () => {
+    if (ttlMs <= 0 || !server.listening) return;
+    clearIdle();
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      try { (server as any).closeAllConnections?.(); } catch { /* older Node */ }
+      try { server.close(); } catch { /* already closed */ }
+    }, ttlMs);
+    idleTimer.unref?.();
+  };
+  server.on("close", clearIdle);
 
   async function handleRequest(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse): Promise<void> {
+    touchIdle();
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Referrer-Policy", "no-referrer");
@@ -618,16 +599,16 @@ export async function startConfigServer(opts: ConfigServerOptions = {}): Promise
       try {
         const parsed = JSON.parse(body.body);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("body must be a JSON object");
-        const { config, envVars } = parsed;
-        const envCheck = validateEnvVars(envVars);
-        if (!envCheck.ok) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: envCheck.error }));
-          return;
+        if (Object.prototype.hasOwnProperty.call(parsed, "envVars")) {
+          const ev = parsed.envVars;
+          const empty = ev == null || (typeof ev === "object" && !Array.isArray(ev) && Object.keys(ev).length === 0);
+          if (!empty) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "envVars cannot be modified via /switch; edit .env manually and restart." }));
+            return;
+          }
         }
-        await writeConfig(config, configPath);
-        // Also write env vars to .env (existing keys are never overwritten).
-        if (Object.keys(envCheck.clean).length > 0) saveEnvVars(envCheck.clean, envPath);
+        await writeConfig(parsed.config, configPath);
         res.writeHead(200);
         res.end("OK");
       } catch (e: any) {
@@ -660,6 +641,7 @@ export async function startConfigServer(opts: ConfigServerOptions = {}): Promise
   const addr = server.address();
   actualPort = typeof addr === "object" && addr ? addr.port : preferredPort;
   const url = `http://${host}:${actualPort}/?token=${encodeURIComponent(token)}`;
+  touchIdle();
 
   return { server, port: actualPort, url, token };
 }

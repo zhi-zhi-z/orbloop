@@ -243,9 +243,25 @@ export const builtinTools: any[] = [
   // ---- ouroboros:write ----
   { fqn: "ouroboros:write", description: "Write content to a file atomically. Creates parent directories automatically.", parameters: [{ name: "path", type: T, required: true, description: "File path" }, { name: "content", type: T, required: true, description: "Content to write" }, { name: "append", type: B, required: false, description: "Append instead of overwrite" }], defaultVisibility: "Worker", dangerous: true, source: "builtin",
     execute: async (a: any, ctx?: any) => {
-      const gate = await guardWrite(a.path as string, ctx);
+      const p = a.path as string;
+      const gate = await guardWrite(p, ctx);
       if (gate) return { success: false, output: "", error: gate };
-      try { const dir = resolve(a.path as string, ".."); if (!existsSync(dir)) mkdirSync(dir, { recursive: true }); const flag = a.append ? "a" : "w"; writeFileSync(a.path as string, a.content as string, { encoding: "utf-8", flag }); const size = statSync(a.path as string).size; const preview = (a.content as string).split("\n").slice(0, 3).join("\n"); return { success: true, output: `Written ${size} bytes to ${a.path}\nPreview:\n${preview}`, modifiedFiles: [a.path as string] }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
+      if (typeof a.content !== "string") return { success: false, output: "", error: "content is required." };
+      const content = a.content as string;
+      const limit = maxTextFileBytes();
+      const contentBytes = Buffer.byteLength(content, "utf-8");
+      if (contentBytes > limit) {
+        return { success: false, output: "", error: `Content too large (${contentBytes} bytes; limit ${limit}).` };
+      }
+      if (a.append) {
+        try {
+          const existing = statSync(p).size;
+          if (existing + contentBytes > limit) {
+            return { success: false, output: "", error: `Appended file would be too large (${existing + contentBytes} bytes; limit ${limit}).` };
+          }
+        } catch { /* new file */ }
+      }
+      try { const dir = resolve(p, ".."); if (!existsSync(dir)) mkdirSync(dir, { recursive: true }); const flag = a.append ? "a" : "w"; writeFileSync(p, content, { encoding: "utf-8", flag }); const size = statSync(p).size; const preview = content.split("\n").slice(0, 3).join("\n"); return { success: true, output: `Written ${size} bytes to ${p}\nPreview:\n${preview}`, modifiedFiles: [p] }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
 
   // ---- ouroboros:edit ----
   { fqn: "ouroboros:edit", description: "Replace text in a file. Three modes: 'line' (startLine/endLine, most reliable), 'string' (oldString exact match), 'whole' (replace entire file). Weak models should use 'whole' mode.", parameters: [

@@ -2,7 +2,7 @@
 
 CLI-native AI agent with full terminal integration. Built with TypeScript, runs on Node.js 22+.
 
-Current release: **v1.2.0** — see [CHANGELOG.md](CHANGELOG.md) for the P0–P6, A2–B4, P0/P1 adversarial, post-1.0.0 security hardening and coverage/refactor changes, including breaking/upgrade notes.
+Current release: **v1.2.1** — see [CHANGELOG.md](CHANGELOG.md) for the P0–P6, A2–B4, P0/P1 adversarial, post-1.0.0 security hardening and coverage/refactor changes, including breaking/upgrade notes.
 
 ```
     ____  _    _ _____   ____  ____   ____  _____   ____   _____
@@ -101,7 +101,7 @@ ourob send <session-id> <message>
 
 ---
 
-## Built-in Tools (30+)
+## Built-in Tools
 
 ### File Operations
 | Tool | Description |
@@ -109,14 +109,13 @@ ourob send <session-id> <message>
 | `ouroboros:read` | Read a text file with offset/limit |
 | `ouroboros:write` | Write content to a file atomically |
 | `ouroboros:edit` | Surgical string replacement in a file |
-| `ouroboros:cat` | Quick file dump (no encoding detection) |
 | `ouroboros:ls` | List directory contents |
 | `ouroboros:mkdir` | Create directory recursively |
 | `ouroboros:rm` | Delete file/directory (with safety guards) |
 | `ouroboros:find` | Find files by name pattern |
 | `ouroboros:view` | Browse directory tree |
 
-> **Read/edit limits**: `ouroboros:read` and `ouroboros:edit` cap text files at **8MB** (`OUROBOROS_MAX_TEXT_FILE_BYTES`, min 512) and reject larger files before loading; use `grep`/`bash` (`head`/`tail`/`rg`) for huge logs. `read` truncates the returned text and redacts common secret shapes (quoted/unquoted API keys, `sk-…`, `ghp_…`, Bearer tokens) on the bounded output only.
+> **File-tool limits**: `ouroboros:read`, `ouroboros:edit` and `ouroboros:write` cap text content at **8MB** (`OUROBOROS_MAX_TEXT_FILE_BYTES`, min 512); oversized reads/edits/appends are rejected before loading or writing. Use `grep`/`bash` (`head`/`tail`/`rg`) for huge logs. `read` truncates the returned text and redacts common secret shapes (quoted/unquoted API keys, `sk-…`, `ghp_…`, Bearer tokens) on the bounded output only.
 
 ### Search
 | Tool | Description |
@@ -136,10 +135,6 @@ ourob send <session-id> <message>
 | Tool | Description |
 |---|---|
 | `ouroboros:bash` | Execute shell commands (spawn, streaming, timeout, exit code) |
-| `ouroboros:test` | Run project test suite (auto-detect framework) |
-| `ouroboros:lint` | Run linter (ESLint > tsc --noEmit) |
-| `ouroboros:format` | Format code (Prettier auto-detect) |
-| `ouroboros:build` | Build/compile project (auto-detect tool) |
 
 ### Memory & Planning
 | Tool | Description |
@@ -155,7 +150,6 @@ ourob send <session-id> <message>
 | Tool | Description |
 |---|---|
 | `ouroboros:load_skill` | Load Claude Code skill instructions |
-| `ouroboros:mcp` | Bridge to MCP server tools |
 | `ouroboros:notify` | Send desktop notification |
 | `ouroboros:git` | Git read-only queries (status, diff, log, show) |
 | `ouroboros:docker` | Docker operations (ps, logs, build) |
@@ -356,7 +350,9 @@ Precedence: `modelOverrides[agent].thinking` → `model.thinking` → `auto`. Th
 | `accept-edits` | Auto-allow file edit tools (`write`, `edit`, `mkdir`); outside-workspace writes, `bash` and other dangerous tools still prompt. |
 | `bypass` | Auto-allow all permission prompts. Hard guards still apply: system-path write blocking, dangerous-command classification, group/autonomy gates. |
 
-`/switch` starts a **loopback-only** (`127.0.0.1`) config server with a per-launch random token in the URL; root/API require Bearer/cookie/query token, Host/Origin allowlists block DNS rebinding/CSRF, request bodies are capped at 64KB, `/api/env` returns only key presence (never secret values), env writes are name/value validated and never overwrite existing keys, and config/env writes are atomic (0600). The server stays up until Ouroboros exits.
+`defaultMode` is read at startup; restart Ouroboros after changing `config.yaml` or `OUROBOROS_PERMISSION_MODE`. `/switch` saves config but does not hot-reload permission mode or providers.
+
+`/switch` starts a **loopback-only** (`127.0.0.1`) config server with a per-launch random token in the URL; root/API require Bearer/cookie/query token, Host/Origin allowlists block DNS rebinding/CSRF, request bodies are capped at 64KB, `/api/env` returns only key presence (never secret values), and config writes are atomic (0600). The server auto-closes after **30 min idle** (`OUROBOROS_SWITCH_TTL_MS`, min 1000ms). `/api/config` does **not** modify `.env`: edit `.env` manually and restart to change API keys.
 
 ---
 
@@ -461,14 +457,15 @@ npm test                 # tests/ + tests2/ (deterministic, no network)
 npm run typecheck        # tsc --noEmit
 npm run test:soak        # loop + group soak (default 120 turns / 20 cycles)
 npm run test:coverage    # tests2 under c8; coverage/ + text/json summary
+npm run test:mutation    # security-gate mutation checks (mutates source, restores in finally)
 OUROBOROS_SOAK_TURNS=500 npm run test:soak
 OUROBOROS_SOAK_GROUP_CYCLES=50 npm run test:soak:groups
 OUROBOROS_SOAK_REPORT=soak-report.json OUROBOROS_SOAK_GROUP_REPORT=soak-groups-report.json npm run test:soak
 ```
 
 - **CI** (`.github/workflows/test.yml`): Windows runner, typecheck + legacy tests + tests2 + a 60-turn loop soak + 20 3-member group cycles (60 turns) on every push/PR; both soak reports are uploaded as artifacts.
-- **Nightly soak** (`.github/workflows/soak.yml`): 500 scripted turns + 50 3-member group cycles (150 turns) at 03:00 UTC, plus manual `workflow_dispatch` with a custom turn count; also runs `npm run test:coverage` and uploads the coverage report artifact.
-- **Coverage baseline** (2026-12-19, `tests2` 398 tests): **75.31% lines / 74.46% branches / 72.84% functions** overall; key modules: `config-server.ts` 98.36% lines, `session-gc.ts` 96.32%, `message-sanitize.ts` 95.65%, `resume.ts` 97.31%, `openai-provider.ts` 81.27%, `permission-mode.ts` 100%, `repl.ts` 61.09% (the monolith is tracked as a refactor target, not a gate). Coverage uses `c8` (`npm run test:coverage`) and is a risk-based baseline, not a global threshold.
+- **Nightly soak** (`.github/workflows/soak.yml`): 500 scripted turns + 50 3-member group cycles (150 turns) at 03:00 UTC, plus manual `workflow_dispatch` with a custom turn count; also runs `npm run test:coverage` (with per-module gates), `npm run test:mutation`, and uploads the coverage report artifact.
+- **Coverage baseline** (2026-12-19, `tests2` 404 tests): **75.26% lines / 74.38% branches / 72.80% functions** overall; key modules: `config-server.ts` 98.32% lines, `session-gc.ts` 96.32%, `message-sanitize.ts` 95.65%, `resume.ts` 97.31%, `openai-provider.ts` 81.27%, `permission-mode.ts` 100%, `repl.ts` 61.09% (the monolith is tracked as a refactor target, not a gate). `scripts/check-coverage.mjs` enforces **per-module minimums** for 8 security/protocol modules in `test:coverage`; global numbers are informational, not a threshold.
 - **Runtime telemetry**: `/metrics` prints LLM calls/tokens/cache hit, tool success/latency, compression triggers, errors, heap and audit ring stats.
 - **Cross-instance metrics**: each instance publishes a small snapshot to `instances/<sessionId>/metrics.json` (every 10s, at turn end, and on exit; atomic rename, counters + bounded latency samples, never audit payloads/prompts). `/api/metrics` is now an **aggregate view**: self in-memory metrics + live instances (liveness from `instances/<id>.json` heartbeat), with stale/exited instances listed separately and excluded from the aggregate unless `?includeStale=1`. Percentiles are recomputed from merged samples; rates/cache hit from summed numerators/denominators. `?scope=self` keeps the old flat single-instance shape. Dead snapshots older than 24h are pruned; inbox files are untouched.
 - **Dynamic context budget**: the post-history dynamic block has a hard cap (default 6000 chars; `OUROBOROS_DYNAMIC_PROMPT_BUDGET`) using `packSections` priorities (group/inbox → resume → subtasks → memory → skills → failures → recent). Cuts carry a visible truncation mark; inbox shows the newest 20 messages and explicitly reports omitted older ones.

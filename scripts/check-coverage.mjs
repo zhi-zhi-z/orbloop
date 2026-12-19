@@ -1,0 +1,103 @@
+#!/usr/bin/env node
+// =============================================================================
+// Per-module coverage gates for security/protocol modules.
+//
+// Run after `c8` produced coverage/coverage-summary.json:
+//   npm run test:coverage
+//
+// These are risk-based minimums, not a global percentage target. `repl.ts` is
+// deliberately not gated here (tracked as a refactor trend instead).
+// =============================================================================
+
+import { readFileSync, appendFileSync, existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
+
+/** Minimum percentages per module; keep ~5 points of headroom below baseline. */
+export const THRESHOLDS = {
+  "src/web/config-server.ts": { lines: 90, branches: 70, functions: 85 },
+  "src/security/permission-mode.ts": { lines: 95, branches: 85, functions: 95 },
+  "src/coordination/auto-receipt.ts": { lines: 95, branches: 85, functions: 95 },
+  "src/session/message-sanitize.ts": { lines: 90, branches: 75, functions: 95 },
+  "src/session/transcript-io.ts": { lines: 80, branches: 65, functions: 90 },
+  "src/session/session-gc.ts": { lines: 90, branches: 70, functions: 95 },
+  "src/session/resume.ts": { lines: 90, branches: 70, functions: 95 },
+  "src/llm/openai-provider.ts": { lines: 75, branches: 65, functions: 80 },
+};
+
+function normalizePath(p) {
+  return String(p).replace(/\\/g, "/");
+}
+
+/**
+ * @param {Record<string, any>} summary coverage-summary.json contents
+ * @param {Record<string, {lines:number, branches:number, functions:number}>} thresholds
+ * @returns {{rows: Array<{file:string, actual:any, min:any, ok:boolean}>, failures: string[]}}
+ */
+export function evaluateCoverage(summary, thresholds = THRESHOLDS) {
+  const rows = [];
+  const failures = [];
+  const keys = Object.keys(summary).filter((k) => k !== "total");
+  for (const [file, min] of Object.entries(thresholds)) {
+    const key = keys.find((k) => normalizePath(k).endsWith(`/${file}`) || normalizePath(k) === file);
+    if (!key) {
+      failures.push(`${file}: missing from coverage summary`);
+      rows.push({ file, actual: null, min, ok: false });
+      continue;
+    }
+    const e = summary[key];
+    const actual = {
+      lines: Number(e?.lines?.pct ?? 0),
+      branches: Number(e?.branches?.pct ?? 0),
+      functions: Number(e?.functions?.pct ?? 0),
+    };
+    const problems = [];
+    for (const metric of ["lines", "branches", "functions"]) {
+      if (actual[metric] + 1e-9 < min[metric]) problems.push(`${metric} ${actual[metric]}% < ${min[metric]}%`);
+    }
+    const ok = problems.length === 0;
+    if (!ok) failures.push(`${file}: ${problems.join(", ")}`);
+    rows.push({ file, actual, min, ok });
+  }
+  return { rows, failures };
+}
+
+function main() {
+  const summaryPath = resolve(ROOT, "coverage", "coverage-summary.json");
+  if (!existsSync(summaryPath)) {
+    process.stderr.write(`Coverage summary missing: ${summaryPath}\nRun: npm run test:coverage\n`);
+    process.exit(1);
+  }
+  const summary = JSON.parse(readFileSync(summaryPath, "utf-8"));
+  const { rows, failures } = evaluateCoverage(summary);
+
+  const header = "Module coverage gates (lines / branches / functions):";
+  process.stdout.write(`\n${header}\n`);
+  for (const row of rows) {
+    const a = row.actual;
+    const m = row.min;
+    const actualText = a ? `${a.lines}% / ${a.branches}% / ${a.functions}%` : "missing";
+    const minText = `${m.lines}% / ${m.branches}% / ${m.functions}%`;
+    process.stdout.write(`  ${row.ok ? "PASS" : "FAIL"}  ${row.file}  actual ${actualText}  min ${minText}\n`);
+  }
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    const lines = ["### Coverage gates", "", "| Module | Lines | Branches | Functions | Result |", "|---|---|---|---|---|"];
+    for (const row of rows) {
+      const a = row.actual;
+      const m = row.min;
+      lines.push(`| \`${row.file}\` | ${a?.lines ?? "?"}% (min ${m.lines}%) | ${a?.branches ?? "?"}% (min ${m.branches}%) | ${a?.functions ?? "?"}% (min ${m.functions}%) | ${row.ok ? "PASS" : "FAIL"} |`);
+    }
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+  }
+  if (failures.length > 0) {
+    process.stderr.write(`\nCoverage gate failures:\n${failures.map((f) => `  - ${f}`).join("\n")}\n`);
+    process.exit(1);
+  }
+  process.stdout.write("All module coverage gates passed.\n");
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  main();
+}

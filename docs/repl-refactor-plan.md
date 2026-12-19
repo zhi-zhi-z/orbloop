@@ -11,9 +11,9 @@ Status: **not a big-bang refactor**. This batch extracted the easy pure pieces a
 | top-level `let` declarations | **63** |
 | additional mutable top-level state | many (`conversationHistory`, `recentAsks`, `askBudget`, `permissionCache`, `pendingWakePeers`, `telemetry`, …) |
 | `repl.ts` coverage | **61.09% lines / 65.96% branches / 60.76% funcs** (includes new bootstrap-probe coverage) |
-| total `tests2` coverage | **75.31% lines / 74.46% branches / 72.84% funcs** |
+| total `tests2` coverage | **75.26% lines / 74.38% branches / 72.80% funcs** |
 
-Coverage baseline command: `npm run test:coverage` (c8; output in `coverage/`, nightly artifact). See `tests2/README.md` for full per-area numbers.
+Coverage baseline command: `npm run test:coverage` (c8; output in `coverage/`, nightly artifact; per-module gates in `scripts/check-coverage.mjs`). See `tests2/README.md` for full per-area numbers.
 
 ## Already extracted (this batch + recent P0/P1 work)
 

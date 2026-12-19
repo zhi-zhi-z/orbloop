@@ -2,6 +2,35 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.2.1] — 2026-12-19
+
+### Security / hardening
+
+- **`/switch` idle TTL**: the local config server now auto-closes after 30 minutes of inactivity (`OUROBOROS_SWITCH_TTL_MS`, min 1000ms; activity resets the timer). `/switch` prints the auto-close notice. A closed server requires re-running `/switch` for a fresh token/port.
+- **Env write API removed from `/switch`**: `POST /api/config` no longer modifies `.env`; non-empty `envVars` are rejected before any config write (legacy empty `envVars: {}` is tolerated). `GET /api/env` remains presence-only, and the dashboard no longer sends `envVars`. Edit `.env` manually and restart to change API keys.
+- **`write` content cap**: `ouroboros:write` now enforces the same 8MB cap as read/edit, including append (`existing + appended`), and rejects non-string content. Oversized writes do not create/modify files.
+- **Truthfulness cleanup**: removed the non-existent `ouroboros:cat` from README, Responder allowlist and autonomous-tool lists; also removed README rows for unimplemented `ouroboros:test`/`lint`/`format`/`build`/`mcp`. Added a consistency test that fails if README/allowlist advertise unregistered tools.
+
+### Added / tooling
+
+- **Per-module coverage gates** (`scripts/check-coverage.mjs`): 8 security/protocol modules have minimum line/branch/function thresholds; `npm run test:coverage` now runs c8 then the gate. `repl.ts` remains a tracked trend, not a hard gate.
+- **Re-runnable security mutation checks** (`scripts/security-mutation-check.mjs`, `npm run test:mutation`): config auth, provider signal, bypass policy, redact capture and write cap mutants; each must be killed by its suite, and source is restored in `finally`. Nightly runs it after coverage.
+- **Permission-mode operational truth**: documented that `defaultMode` is read at startup and requires restart; the config-watcher message now says "Config changed on disk (restart to apply)" instead of implying live reload.
+
+### Breaking / Upgrade notes
+
+- `POST /api/config` no longer accepts env changes; scripts that used `envVars` must edit `.env` directly.
+- `/switch` closes after 30 min idle; re-run `/switch` if the dashboard is no longer reachable.
+- `ouroboros:write` rejects content >8MB (and appends that would exceed 8MB); tune `OUROBOROS_MAX_TEXT_FILE_BYTES` if needed.
+- `ouroboros:cat` was never implemented; references/docs are removed (no runtime behavior to migrate).
+
+### Verification
+
+- `tests2`：404 tests / 392 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过（120 turns + 20 group cycles）。
+- Coverage baseline (2026-12-19): 75.26% lines / 74.38% branches / 72.80% functions；8 个 per-module gates 全部通过（`config-server.ts` 98.32/75.47/93.33、`permission-mode.ts` 100/94.73/100、`auto-receipt.ts` 100/91.66/100、`session-gc.ts` 96.32/77.67/100、`resume.ts` 97.31/77.5/100、`message-sanitize.ts` 95.65/83.33/100、`transcript-io.ts` 85.06/69.23/100、`openai-provider.ts` 81.27/70.76/88.88）。
+- `npm run test:mutation`：5/5 mutants killed。
+- New tests: `tool-allowlist-consistency`, `coverage-gates`; extended `file-tool-limits` (write/append) and `config-server-security` (TTL, env rejection).
+
 ## [1.2.0] — 2026-12-19
 
 ### Security

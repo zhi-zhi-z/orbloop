@@ -36,6 +36,7 @@ jobs:
       - run: npm ci
       - run: npm run test:soak
       - run: npm run test:coverage
+      - run: npm run test:mutation
       - uses: actions/upload-artifact@v7
         if: always()
         with:

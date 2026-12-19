@@ -8,7 +8,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { builtinTools, maxTextFileBytes } from "../src/tools/builtin-tools.js";
@@ -16,6 +16,7 @@ import { _resetSecurityPathsConfigForTest, setSecurityPathsConfig, setSelectedWo
 
 const readTool = builtinTools.find((t: any) => t.fqn === "ouroboros:read")!;
 const editTool = builtinTools.find((t: any) => t.fqn === "ouroboros:edit")!;
+const writeTool = builtinTools.find((t: any) => t.fqn === "ouroboros:write")!;
 
 function withWorkspace(fn: (ws: string) => Promise<void> | void): Promise<void> {
   return (async () => {
@@ -142,6 +143,33 @@ test("edit line/string modes work on normal files and enforce the result cap", a
       assert.equal(tooBig.success, false);
       assert.match(tooBig.error, /Resulting file would be too large/);
       assert.equal(readFileSync(near, "utf-8"), "a".repeat(900));
+    });
+  });
+});
+
+test("write enforces the same text-file cap, including append", async () => {
+  await withWorkspace(async (ws) => {
+    await withLimit(1024, async () => {
+      const file = join(ws, "w.txt");
+      const tooBig: any = await writeTool.execute({ path: file, content: "x".repeat(2048) }, {});
+      assert.equal(tooBig.success, false);
+      assert.match(tooBig.error, /Content too large/);
+      assert.equal(existsSync(file), false, "oversized write must not create a file");
+
+      const exact: any = await writeTool.execute({ path: file, content: "a".repeat(1024) }, {});
+      assert.equal(exact.success, true, exact.error);
+      assert.equal(readFileSync(file, "utf-8").length, 1024);
+
+      const tooBigAppend: any = await writeTool.execute({ path: file, content: "b", append: true }, {});
+      assert.equal(tooBigAppend.success, false);
+      assert.match(tooBigAppend.error, /Appended file would be too large/);
+      assert.equal(readFileSync(file, "utf-8"), "a".repeat(1024), "rejected append must not modify the file");
+
+      const small: any = await writeTool.execute({ path: join(ws, "new.txt"), content: "ok" }, {});
+      assert.equal(small.success, true, small.error);
+      const smallAppend: any = await writeTool.execute({ path: join(ws, "new.txt"), content: "!", append: true }, {});
+      assert.equal(smallAppend.success, true, smallAppend.error);
+      assert.equal(readFileSync(join(ws, "new.txt"), "utf-8"), "ok!");
     });
   });
 });
