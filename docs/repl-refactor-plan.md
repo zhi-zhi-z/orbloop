@@ -10,8 +10,8 @@ Status: **not a big-bang refactor**. This batch extracted the easy pure pieces a
 | `queryLoop` span | L1065–L2046 (**982 lines**) |
 | top-level `let` declarations | **63** |
 | additional mutable top-level state | many (`conversationHistory`, `recentAsks`, `askBudget`, `permissionCache`, `pendingWakePeers`, `telemetry`, …) |
-| `repl.ts` coverage | **52.46% lines / 68.14% branches / 55.03% funcs** |
-| total `tests2` coverage | **71.56% lines / 74.95% branches / 66.33% funcs** |
+| `repl.ts` coverage | **61.09% lines / 65.96% branches / 60.76% funcs** (includes new bootstrap-probe coverage) |
+| total `tests2` coverage | **75.31% lines / 74.46% branches / 72.84% funcs** |
 
 Coverage baseline command: `npm run test:coverage` (c8; output in `coverage/`, nightly artifact). See `tests2/README.md` for full per-area numbers.
 

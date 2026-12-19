@@ -12,10 +12,13 @@ process.env.OUROBOROS_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { normalizePermissionMode, permissionModeAutoAllow, isEditToolName } from "../src/security/permission-mode.js";
+import { builtinTools } from "../src/tools/builtin-tools.js";
+import { _resetSecurityPathsConfigForTest, setSecurityPathsConfig, setSelectedWorkspace } from "../src/security/paths.js";
+import { BashSandbox } from "../src/virtualization/bash-sandbox.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-perm-mode-"));
 process.env.OUROBOROS_DATA_HOME = HOME;
@@ -45,6 +48,36 @@ test("pure policy: mode matrix and edit-tool normalization", () => {
   assert.equal(permissionModeAutoAllow("accept-edits", "write_outside_workspace"), null, "outside-workspace writes still prompt");
   assert.equal(permissionModeAutoAllow("bypass", "ouroboros_bash"), true);
   assert.equal(permissionModeAutoAllow("bypass", "ouroboros_write"), true);
+});
+
+test("bypass auto-allow policy does not bypass hard guards: system-path write is still blocked and dangerous bash still classifies dangerous", async () => {
+  // Policy layer says bypass allows the prompt for both tools...
+  assert.equal(permissionModeAutoAllow("bypass", "ouroboros_write"), true);
+  assert.equal(permissionModeAutoAllow("bypass", "ouroboros_bash"), true);
+
+  // ...but the write tool's hard system-path guard runs after permission and still denies.
+  const ws = mkdtempSync(join(tmpdir(), "ouro-perm-guard-"));
+  _resetSecurityPathsConfigForTest();
+  setSecurityPathsConfig({ workspaceRoot: ws });
+  setSelectedWorkspace(ws);
+  try {
+    const writeTool = builtinTools.find((t: any) => t.fqn === "ouroboros:write")!;
+    const systemPath = process.platform === "win32"
+      ? "C:\\Windows\\System32\\drivers\\etc\\ouroboros-bypass-probe.txt"
+      : "/etc/ouroboros-bypass-probe.txt";
+    const r: any = await writeTool.execute({ path: systemPath, content: "must-not-write" }, {});
+    assert.equal(r.success, false, "system path write must remain blocked under bypass");
+    assert.match(String(r.error), /system directory|system config/i);
+    assert.equal(existsSync(systemPath), false, "guard must block before any file is created");
+  } finally {
+    _resetSecurityPathsConfigForTest();
+    rmSync(ws, { recursive: true, force: true });
+  }
+
+  // Dangerous bash is classified by the sandbox regardless of permission mode.
+  const sb = new BashSandbox(process.cwd());
+  const verdict = sb.classifyCommand("rm -rf /");
+  assert.equal(verdict.class, "dangerous", "bypass must not downgrade dangerous bash classification");
 });
 
 function toolDef(fqn: string): any {

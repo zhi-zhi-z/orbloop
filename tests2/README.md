@@ -1,6 +1,6 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-19 状态：`tests2` **395 条：383 通过 / 12 跳过 / 0 失败**；
+> 2026-12-19 状态：`tests2` **398 条：386 通过 / 12 跳过 / 0 失败**；
 > `tests/` **15/15 通过**；`tsc --noEmit` 通过；`test:soak` 通过；`npm run test:coverage` 可用。
 
 ## 为什么这样组织
@@ -143,7 +143,8 @@
 | `tool-execution.test.ts` | 🔵 | executor 的 schema/预算/可见性门禁、输出截断、bash 接线、shell 环境构造 |
 | `config-server-security.test.ts` | 🟢 | `/switch` 服务只绑 127.0.0.1；Bearer/cookie/query token；Host/Origin 防重绑定/CSRF；body 64KB 上限；`/api/env` 只返回 key 存在；env 名校验/不覆盖已有；原子写；未知路由 404 |
 | `file-tool-limits.test.ts` | 🟢 | read/edit 8MB 上限（env 可调）、超限拒绝且不改文件、≤200 行长行输出仍截断、whole 不读旧文件可收缩大文件、redact 保留 key/覆盖 .env/sk-/ghp_/Bearer、结果大小上限 |
-| `permission-mode.test.ts` | 🟢 | `ask`/`accept-edits`/`bypass` 策略矩阵；queryLoop 下 accept-edits 只放行 edit 类、bypass 放行 bash/write、ask 非 TTY 拒绝；切换模式清缓存 |
+| `permission-mode.test.ts` | 🟢 | `ask`/`accept-edits`/`bypass` 策略矩阵；queryLoop 下 accept-edits 只放行 edit 类、bypass 放行 bash/write、ask 非 TTY 拒绝；切换模式清缓存；bypass 不绕过硬门禁（系统路径写仍被拦、危险 bash 仍判 dangerous） |
+| `permission-mode-bootstrap.test.ts` | 🟢 | 子进程跑**真 `bootstrap()` + 真 ConfigLoader/env**：项目 YAML `defaultMode: bypass` 生效；`OUROBOROS_PERMISSION_MODE=accept-edits` 覆盖 YAML `ask`，放行 write、拒绝 bash；不调用 seam.setPermissionMode |
 
 > 安全相关的跨文件断言还在：`subtasks-security.test.ts`（注入守卫、工作区写/读门禁）、
 > `concurrency-sandbox.test.ts`（危险命令）、`auto-verify.test.ts`（失败输出不污染上下文）。
@@ -201,7 +202,7 @@
 | LLM abort signal → SDK / 不重试 / queryLoop 停止 | `abort-signal.test.ts` |
 | read/edit 大小上限、长行输出截断、redact | `file-tool-limits.test.ts` |
 | `/switch` 配置服务器鉴权/Host/Origin/body/env | `config-server-security.test.ts` |
-| `permissions.defaultMode` 实际生效 | `permission-mode.test.ts` |
+| `permissions.defaultMode` 实际生效（bootstrap/env/YAML/硬门禁） | `permission-mode.test.ts`、`permission-mode-bootstrap.test.ts` |
 | 真实 telemetry + `/metrics` + debug API | `telemetry.test.ts` |
 | 长跑下 history/heap/audit/transcript 有界且可 resume | `soak-loop.ts` + CI soak 步骤 |
 | 组协议长跑：3 成员、3 turns/cycle、member-result 不 ACK、ledger/prune | `soak-groups.ts` + CI soak 步骤 |
@@ -246,7 +247,7 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**395 / 383 pass / 12 skip / 0 fail**（2026-12-19）。
+- `tests2`：**398 / 386 pass / 12 skip / 0 fail**（2026-12-19）。
 - `tests`：**15 / 15 pass**（删除 `tests/assembler.test.ts` 后）。
 - `test:soak`：默认 120 轮 + 20 个 3 成员 group cycles（=60 turns）通过；实测 loop 20/60/120/500 轮、group 5/20 cycles（CI 60+20 cycles、nightly 500+50 cycles）；120 轮含 transcript 822 行/318KB 且 resume 480 msgs；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
 - 12 条 skip 全部是 N/A 规格，不是隐藏失败：
@@ -258,8 +259,8 @@ npx tsx tests2/smoke-multi.ts
 
 `npm run test:coverage`（c8，跑全部 `tests2`，输出 `coverage/` + text/json summary；nightly 上传 artifact）。**这是风险基线，不是全局门槛**：
 
-- 全量：**71.56% lines / 74.95% branches / 66.33% functions**
-- 关键模块：`config-server.ts` 98.36% / 79.66% / 93.75%；`session-gc.ts` 95.8% / 75.22% / 100%；`message-sanitize.ts` 95.65% / 83.33% / 100%；`resume.ts` 97.31% / 77.5% / 100%；`auto-receipt.ts` 100% / 91.66% / 100%；`permission-mode.ts` 100% / 93.75% / 100%；`openai-provider.ts` 81.27% / 70.76% / 88.88%；`builtin-tools.ts` 68.36% / 69.01% / 90.9%；`repl.ts` 52.46% / 68.14% / 55.03%。
+- 全量：**75.31% lines / 74.46% branches / 72.84% functions**
+- 关键模块：`config-server.ts` 98.36% / 79.66% / 93.75%；`session-gc.ts` 96.32% / 77.67% / 100%；`message-sanitize.ts` 95.65% / 83.33% / 100%；`resume.ts` 97.31% / 77.5% / 100%；`auto-receipt.ts` 100% / 91.66% / 100%；`permission-mode.ts` 100% / 94.73% / 100%；`openai-provider.ts` 81.27% / 70.76% / 88.88%；`builtin-tools.ts` 68.36% / 69.65% / 90.9%；`repl.ts` 61.09% / 65.96% / 60.76%。
 - 大型单体 `repl.ts` 只作为趋势跟踪，不设硬阈值；下一步按 `docs/repl-refactor-plan.md` 渐进抽模块后，再对抽出的模块设 per-module 门槛。
 
 ## 已知缺口（下一批要补）
@@ -276,8 +277,8 @@ npx tsx tests2/smoke-multi.ts
 10. **resume/continue 语义**：`resume` 是 fork 到新 session，`continue` 是复用旧 session；两者会长期并存，需在命令帮助里保持区分。
 11. **单 session 硬上限**：`maxSessionSizeBytes` 目前只触发 checkpoint 保留与 oversized 告警；**不截断活跃 transcript、不做 segment 轮转**（已评估：会牵动 file-index watermark / clear_history `.bak` / archive / fork / `continue` 语义，等真实长会话出现再做）。回放侧已由 4MB 尾部窗口兜底；P1 已补截断边界、行首保留、resume orphan 自清理与 task-tree 截断标记。
 12. **GC 并发/恢复边界**：P1 已覆盖坏心跳保守保护、foreign/链接目标不跟删、trash 冲突不覆盖、二次幂等、future mtime、run-state 非隐式 pin、trash TTL 从移入时间计算。仍保留：没有全局 GC 锁（并发靠原子 rename + warning）、没有 CLI restore（`.trash/<sid>-<ts>` 人工移回）、无 paused-workflow pin（paused 状态本就不持久化）；metrics `pruneStaleMetrics` 只删 `metrics.json`、不碰 inbox。
-13. **`repl` 单体/重构**：本轮抽出 auto-receipt 计划、permission-mode、message-sanitize、transcript-io 等纯模块，但 `repl.ts` 仍 **3814 行**、`queryLoop` **982 行**、**63 个顶层 `let`**（另有多个可变 `const` 单例）；覆盖率 `repl.ts` 52.46% line / 68.14% branch。分阶段计划（prompt 抽取 → finish/spend → model-call → tool-batch → 显式状态对象 → slash 拆分）见 [docs/repl-refactor-plan.md](../docs/repl-refactor-plan.md)，本轮未做大爆炸式拆分。
-14. **配置/文件工具残余**：`/switch` 服务器仍是“运行到进程退出”（无自动关闭/TTL）；`read`/`edit` 对 >8MB 文件直接拒绝，未做流式 offset/大文件分块；`bypass` 仅跳过 permission prompt，硬门禁（系统路径、危险 bash 分类、组/autonomy gate）仍依赖原路径，后续改动必须保持；coverage 目前是本地 + nightly artifact，无 PR 全局阈值。
+13. **`repl` 单体/重构**：已抽出 auto-receipt 计划、permission-mode、message-sanitize、transcript-io 等纯模块，但 `repl.ts` 仍 **3814 行**、`queryLoop` **982 行**、**63 个顶层 `let`**（另有多个可变 `const` 单例）；覆盖率 `repl.ts` 61.09% line / 65.96% branch / 60.76% funcs（较 52.46% 提升，含新 bootstrap 子进程覆盖；仍作为趋势指标而非硬阈值）。分阶段计划（prompt 抽取 → finish/spend → model-call → tool-batch → 显式状态对象 → slash 拆分）见 [docs/repl-refactor-plan.md](../docs/repl-refactor-plan.md)，本轮未做大爆炸式拆分。
+14. **配置/文件工具残余**：`/switch` 服务器仍是“运行到进程退出”（无自动关闭/TTL）；`read`/`edit` 对 >8MB 文件直接拒绝，未做流式 offset/大文件分块；`bypass` 仅跳过 permission prompt，硬门禁（系统路径、危险 bash 分类、组/autonomy gate）仍依赖原路径——已由 bootstrap E2E + 系统路径/危险 bash 测试钉住；coverage 目前是本地 + nightly artifact，无 PR 全局阈值。
 15. **P2 metrics 加固**：`/api/metrics` 对畸形 `updatedAt`/异常字段的健壮性、跨设备/时序存储仍未做；`pruneStaleMetrics` 与实例启动的竞态未测。
 
 ## 隔离与安全

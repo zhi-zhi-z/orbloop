@@ -2,7 +2,7 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
-## [Unreleased]
+## [1.2.0] — 2026-12-19
 
 ### Security
 
@@ -14,9 +14,11 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 - **`permissions.defaultMode` now has real behavior**: `ask` (prompt), `accept-edits` (auto-allow write/edit/mkdir only), `bypass` (auto-allow permission prompts; system-path blocks, dangerous-command classification and group/autonomy gates still apply). `OUROBOROS_PERMISSION_MODE` / `config.yaml` are wired at bootstrap; mode switch clears the permission cache. Added `src/security/permission-mode.ts` + runtime matrix tests.
 - **Abort propagation**: `OpenAiProvider` passes `params.signal` to the SDK request options; queryLoop treats both thrown `AbortError`/`APIUserAbortError` and cleanly-ended aborted streams as interrupts (no retry/tool execution), so Ctrl+C and the 30s/45s helper timeouts actually cancel the request.
-- **Coverage baseline tooling**: `npm run test:coverage` (c8 over full `tests2`, output in `coverage/`), nightly artifact upload. Baseline: **71.56% lines / 74.95% branches / 66.33% functions** (`repl.ts` 52.46% line tracked as a refactor target, not a gate).
+- **Coverage baseline tooling**: `npm run test:coverage` (c8 over full `tests2`, output in `coverage/`), nightly artifact upload. Baseline: **75.31% lines / 74.46% branches / 72.84% functions** (`repl.ts` 61.09% line tracked as a refactor target, not a gate). The new bootstrap E2E probe also exercises `bootstrap()` in a child process, so the baseline now includes that path.
 - **Incremental refactor start**: pure `planAutoReceipt` extracted to `src/coordination/auto-receipt.ts` (queryLoop only executes the plan); plan for further prompt/finish/model-call/tool-batch/state extraction in `docs/repl-refactor-plan.md`.
-- P0/P1 adversarial suites remain part of the default `tests2` run (395 tests).
+- **Permission-mode E2E + hard-guard verification**: real `bootstrap()` + `ConfigLoader`/env → permission prepass tests (`permission-mode-bootstrap.test.ts`), plus a bypass-vs-hard-guard test proving system-path writes stay blocked and dangerous bash still classifies dangerous. Mutation check: 4/4 mutants killed (config-server auth, provider signal, bypass policy, redact capture fix).
+- **Nightly coverage verified**: run `50467386604` passed `test:coverage` and uploaded `coverage-report-nightly` (plus soak reports).
+- P0/P1 adversarial suites remain part of the default `tests2` run (398 tests).
 
 ### Fixed
 
@@ -36,9 +38,10 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 ### Verification
 
-- `tests2`：395 tests / 383 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过。
-- Coverage baseline (2026-12-19): 71.56% lines / 74.95% branches / 66.33% functions; full per-module numbers in `tests2/README.md`.
-- New suites: `config-server-security`, `abort-signal`, `file-tool-limits`, `permission-mode`; auto-receipt planner unit tests; nightly will upload `coverage/`.
+- `tests2`：398 tests / 386 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过（120 turns + 20 group cycles）。
+- Coverage baseline (2026-12-19): 75.31% lines / 74.46% branches / 72.84% functions; `repl.ts` 61.09% / 65.96% / 60.76%; full per-module numbers in `tests2/README.md`.
+- New suites: `config-server-security`, `abort-signal`, `file-tool-limits`, `permission-mode`, `permission-mode-bootstrap`; auto-receipt planner unit tests; nightly run `50467386604` uploaded `coverage-report-nightly` (21.4MB) and both soak reports.
+- Mutation check (2026-12-19): config-server auth bypass, provider signal drop, bypass policy ignored, redact key-name regression — all 4 killed by their suites.
 
 ## [1.1.0] — 2026-12-19
 
