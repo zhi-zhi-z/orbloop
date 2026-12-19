@@ -82,6 +82,7 @@ import { prepareTurnPrompt } from "./runtime/prompt.js";
 import { runPostTurn } from "./runtime/post-turn.js";
 import { runModelCall } from "./runtime/model-call.js";
 import { runToolBatch } from "./runtime/tool-batch.js";
+import { runtimeState } from "./runtime/state.js";
 import {
   registerSessionFile,
   registerBashCommand,
@@ -265,9 +266,8 @@ let lastPatrolAt = 0; // last patrol round
 let lastChangeFp = ""; // last seen change fingerprint (7×24 mode)
 let lastMessageWakeAt = 0; // last on-message wake (cooldown)
 let autonomyTurnTimes: number[] = []; // rolling-hour wake timestamps (per-process cap)
-let pendingWakePeers: WakePeer[] = []; // peers whose message woke THIS autonomous turn
-let pendingGroupFinalize = false; // lead dispatched work but has not called group_report
-let groupReportCalledThisTurn = false;
+ // peers whose message woke THIS autonomous turn
+ // lead dispatched work but has not called group_report
 const recentAsks = new Map<string, number>(); // target+question → last ask time (loop guard)
 const askBudget = createAskTurnBudget(); // per-turn ask count/target cap (reset at queryLoop start)
 
@@ -332,7 +332,7 @@ ${protocolRule}
 /** One autonomy tick: decide whether to wake, then push a turn via the runner. */
 function autonomyTick(): void {
   if (!ENGINE_MODE || !autonomyRunner) return; // CLI / runner-not-wired → inert
-  if (mainQueryActive) return;                 // a user query is running or queued
+  if (runtimeState.mainQueryActive) return;                 // a user query is running or queued
   if (!myGroupContext) return;                 // only grouped agents self-run
   let g: groups.AgentGroup | null = null;
   try { g = groups.getGroup(myGroupContext.groupId); } catch { return; }
@@ -347,15 +347,15 @@ function autonomyTick(): void {
   // Finalize guard: the lead dispatched work and members are all idle, but the
   // lead never called group_report. Nudge it once instead of leaving the boss
   // with "dispatched / waiting" as the last message.
-  if (pendingGroupFinalize && myGroupContext.role === "lead") {
+  if (runtimeState.pendingGroupFinalize && myGroupContext.role === "lead") {
     const members = g.members.filter((m) => m.sessionId !== sessionId);
     const live = new Map((blackboard?.list() ?? []).map((o: any) => [String(o.sessionId), String(o.state ?? "idle")]));
     const allIdle = members.length > 0 && members.every((m) => live.get(m.sessionId) !== "reasoning");
     const budget = groupSpendLastHour(g.id, now);
     if (allIdle && budget.turns < auto.maxTurnsPerHour && budget.tokens < auto.maxTokensPerHour) {
-      pendingGroupFinalize = false;
-      pendingWakePeers = [];
-      groupReportCalledThisTurn = false;
+      runtimeState.pendingGroupFinalize = false;
+      runtimeState.pendingWakePeers = [];
+      runtimeState.groupReportCalledThisTurn = false;
       lastAutoAt = now;
       autonomyTurnTimes = pruneHour([...autonomyTurnTimes, now], now);
       try { autonomyRunner("[FINALIZE] 组员都已空闲，但你还没有收口。调用 ouroboros:group_report 一次，用一段话汇报结果与交付物路径；不要发进度消息。", { source: "autonomous" }); } catch { /* never break */ }
@@ -394,7 +394,7 @@ function autonomyTick(): void {
   const usage = groupSpendLastHour(g.id, now);
   if (usage.turns >= auto.maxTurnsPerHour || usage.tokens >= auto.maxTokensPerHour) return;
 
-  pendingWakePeers = [];
+  runtimeState.pendingWakePeers = [];
   if (source === "message") {
     const bySid = new Map<string, WakePeer>();
     for (const m of notes) {
@@ -404,9 +404,9 @@ function autonomyTick(): void {
         kind: noteKind(m),
       });
     }
-    pendingWakePeers = [...bySid.values()].filter((p) => p.sessionId);
+    runtimeState.pendingWakePeers = [...bySid.values()].filter((p) => p.sessionId);
   }
-  groupReportCalledThisTurn = false;
+  runtimeState.groupReportCalledThisTurn = false;
 
   lastAutoAt = now;
   if (source === "message") lastMessageWakeAt = now;
@@ -442,7 +442,6 @@ let askUserDelegate: ((questions: AskUserQuestion[], context?: string) => Promis
 export function setAskUserDelegate(fn: ((questions: AskUserQuestion[], context?: string) => Promise<AskOutcome>) | null): void {
   askUserDelegate = fn;
 }
-let _askChain: Promise<unknown> = Promise.resolve();
 
 /** Accept {questions:[...]}, a bare array, or a single question object → normalized
  *  list (ids auto-filled q1.., options default [], capped at 8). Throws with a
@@ -476,8 +475,8 @@ function normalizeAskQuestions(input: unknown): AskUserQuestion[] {
 
 /** Serialize ask_user delegate calls (concurrent asks → sequential dialogs). */
 function askUserSerial(questions: AskUserQuestion[], context?: string): Promise<AskOutcome> {
-  const run = _askChain.then(() => askUserDelegate!(questions, context));
-  _askChain = run.then(() => {}, () => {});
+  const run = runtimeState._askChain.then(() => askUserDelegate!(questions, context));
+  runtimeState._askChain = run.then(() => {}, () => {});
   return run;
 }
 
@@ -537,13 +536,12 @@ function stampOwnerMeta(): void {
  *  boot — the DURABLE SECOND COPY of the desktop's agents.json `role` (which
  *  lives only there and has been lost to roster wipes before). An engine launched
  *  without OUROBOROS_ROLE (CLI resume, "reopen from history") falls back to it. */
-let persistentRole: string | undefined;
 
 function loadPersistentRole(): void {
   try {
     const mPath = dataPath("sessions", sessionId, "meta.json");
     const meta = JSON.parse(readFileSync(mPath, "utf-8")) as { role?: unknown };
-    if (typeof meta?.role === "string") persistentRole = meta.role;
+    if (typeof meta?.role === "string") runtimeState.persistentRole = meta.role;
   } catch { /* meta.json may not exist yet */ }
 }
 
@@ -565,18 +563,14 @@ function stampRoleMeta(): void {
  *  survives restarts: `cumulative` sums every completed LLM step, `last` is the
  *  most recent one. Loaded at boot, appended per step, written via the same
  *  read-modify-write as stampOwnerMeta (never breaks a turn). */
-let persistentUsage: {
-  cumulative: { promptTokens: number; completionTokens: number; totalTokens: number; cacheHitTokens?: number; cacheMissTokens?: number } | null;
-  last: { promptTokens: number; completionTokens: number; totalTokens: number; cacheHitTokens?: number; cacheMissTokens?: number } | null;
-} = { cumulative: null, last: null };
 
 function loadPersistentUsage(): void {
   try {
     const mPath = dataPath("sessions", sessionId, "meta.json");
-    const meta = JSON.parse(readFileSync(mPath, "utf-8")) as { usage?: typeof persistentUsage };
+    const meta = JSON.parse(readFileSync(mPath, "utf-8")) as { usage?: typeof runtimeState.persistentUsage };
     if (meta?.usage) {
-      persistentUsage.cumulative = meta.usage.cumulative ?? null;
-      persistentUsage.last = meta.usage.last ?? null;
+      runtimeState.persistentUsage.cumulative = meta.usage.cumulative ?? null;
+      runtimeState.persistentUsage.last = meta.usage.last ?? null;
     }
   } catch { /* meta.json may not exist yet — keep zeros */ }
 }
@@ -585,7 +579,7 @@ function persistUsageMeta(): void {
   try {
     const mPath = dataPath("sessions", sessionId, "meta.json");
     const meta = JSON.parse(readFileSync(mPath, "utf-8")) as Record<string, unknown>;
-    meta.usage = persistentUsage;
+    meta.usage = runtimeState.persistentUsage;
     writeFileSync(mPath, JSON.stringify(meta, null, 2), "utf-8");
   } catch { /* best-effort — never break a turn */ }
 }
@@ -682,28 +676,21 @@ let subtaskRegistry:SubtaskRegistry|null=null;
 let workflowEngine:WorkflowEngine|null=null;
 let lifecycle:AgentLifecycleManager,agentRegistry:AgentRegistry,allContracts:AgentContract[];
 let slashParser:SlashParser,skillInstaller:SkillInstaller;
-let activeAgents=0,tokenRate=0,ctxUsage=0;
-let coordTemp=0.3,coordMaxTok=8192,coordThinking: ThinkingMode = "auto";
 /** The coordinator model's REAL context window (tokens) — resolved from config at
  *  boot (`modelOverrides[…].contextWindow` / `model.contextWindow`). The token
  *  ring and the pre-call auto-compaction gate divide by this, NOT by maxTokens×2.
  *  0 = not yet resolved (unit-test seam) → fall back to the legacy basis. */
-let coordCtxWin = 0;
 function effectiveCoordCtxWin(): number {
-  return coordCtxWin > 0 ? coordCtxWin : Math.max(coordMaxTok * 2, 32000);
+  return runtimeState.coordCtxWin > 0 ? runtimeState.coordCtxWin : Math.max(runtimeState.coordMaxTok * 2, 32000);
 }
-let abortCurrent: (()=>void)|null = null;
 /** Model-call lifecycle registers/clears the REASON-phase Ctrl+C hook via this seam. */
-function setAbortCurrentHook(fn: (()=>void)|null): void { abortCurrent = fn; }
-let toolAbortGlobal: (()=>void)|null = null; // Tool abort (separate from LLM abort)
+function setAbortCurrentHook(fn: (()=>void)|null): void { runtimeState.abortCurrent = fn; }
+ // Tool abort (separate from LLM abort)
 /** Tool-batch lifecycle registers/clears the ACT-phase Ctrl+C hook via this seam. */
-function setToolAbortGlobalHook(fn: (()=>void)|null): void { toolAbortGlobal = fn; }
-let globalLoopAborted = false;
+function setToolAbortGlobalHook(fn: (()=>void)|null): void { runtimeState.toolAbortGlobal = fn; }
 /** Compression layers that fired on the most recent pre-call gate — surfaced
  *  through the test seam so online wiring (L1-L5) can be asserted. */
-let lastCompressionEvents: CompressionEvent[] = [];
 /** Test-only kill switch for both compression paths; production default stays on. */
-let compressionEnabled = true;
 /** Consecutive identical tool+args calls after which the loop hard-stops. */
 const REPEATED_TOOL_CALL_LIMIT = 5;
 let projectIndex: any = null; // Cached project index for system prompt
@@ -720,8 +707,8 @@ let hookRegistry: HookRegistry;
 let jitPermissions: JitPermissionManager;
 /** JIT tokens issued per granted tool (keyed by fqn, or "*" for allow-all). */
 const jitTokenByTool = new Map<string, import("./security/jit-permissions.js").JitToken>();
-let autoLearnEnabled = true; // recipes.autoLearn — set from config in main()
-let sessionAutoLearnEnabled = true; // recipes.sessionAutoLearn — set from config in main()
+ // recipes.autoLearn — set from config in main()
+ // recipes.sessionAutoLearn — set from config in main()
 let isExiting = false; // guard: session-end summary must not run twice
 let taskRegistry: TaskRegistry;
 let promptHistory: PromptHistory;
@@ -743,11 +730,10 @@ function agentLifecycle(icon:string, agentId:string, agentType:string, detail:st
 }
 // Track active agents for display
 type ActiveAgent={id:string;type:string;task:string;startedAt:number;tokens:number};
-let activeAgentList:ActiveAgent[]=[];
 function renderAgentPanel():string{
-  if(activeAgentList.length===0)return"";
+  if(runtimeState.activeAgentList.length===0)return"";
   let out=`\n${A.D}┌─ Active Agents ─────────────────────────────${A.R}\n`;
-  for(const a of activeAgentList){
+  for(const a of runtimeState.activeAgentList){
     const badge=agentBadge(a.id,a.type);
     const elapsed=Math.round((Date.now()-a.startedAt)/1000);
     out+=`  ${badge} ${A.D}${a.task.slice(0,50)}${A.R} ${A.dim}${elapsed}s ${a.tokens}tok${A.R}\n`;
@@ -761,9 +747,7 @@ function renderAgentPanel():string{
 // See SAFE_GUARD in main() for the actual guard logic patched into write/mkdir tools.
 
 // ---- Permission System ----
-const permissionCache = new Set<string>();
 /** From config.permissions.defaultMode / OUROBOROS_PERMISSION_MODE. */
-let permissionMode: "ask" | "accept-edits" | "bypass" = "ask";
 
 /** Issue a signed JIT token for a granted tool (mirrors the CLI prompt's grant). */
 function grantJitToken(scope: "one-shot" | "session", tool: string, reason?: string): void {
@@ -774,17 +758,17 @@ function grantJitToken(scope: "one-shot" | "session", tool: string, reason?: str
 }
 
 async function askPermission(toolName: string, args: any, mainRl: readline.Interface): Promise<boolean> {
-  if (permissionCache.has("*")) return true; // allow-all session
+  if (runtimeState.permissionCache.has("*")) return true; // allow-all session
   const key = `${toolName}:${JSON.stringify(args).slice(0, 80)}`;
-  if (permissionCache.has(toolName) || permissionCache.has(key)) return true;
+  if (runtimeState.permissionCache.has(toolName) || runtimeState.permissionCache.has(key)) return true;
   // Config-driven mode: bypass auto-allows everything; accept-edits auto-allows
   // workspace edit tools. Hard guards (system paths, dangerous bash classifier,
   // group/autonomy gates) still run inside the tool/plan path after this point.
-  const auto = permissionModeAutoAllow(permissionMode, toolName);
+  const auto = permissionModeAutoAllow(runtimeState.permissionMode, toolName);
   if (auto === true) {
-    if (permissionMode === "bypass") permissionCache.add("*");
-    else permissionCache.add(toolName);
-    grantJitToken("session", permissionMode === "bypass" ? "*" : toolName.replace(/_/g, ":"), `Permission mode: ${permissionMode}`);
+    if (runtimeState.permissionMode === "bypass") runtimeState.permissionCache.add("*");
+    else runtimeState.permissionCache.add(toolName);
+    grantJitToken("session", runtimeState.permissionMode === "bypass" ? "*" : toolName.replace(/_/g, ":"), `Permission mode: ${runtimeState.permissionMode}`);
     return true;
   }
   // Engine mode (desktop): delegate the prompt instead of reading stdin. Maps the
@@ -792,8 +776,8 @@ async function askPermission(toolName: string, args: any, mainRl: readline.Inter
   if (permissionDelegate) {
     let decision: PermissionDecision = false;
     try { decision = await permissionDelegate(toolName, args); } catch { return false; }
-    if (decision === "all") { permissionCache.add("*"); grantJitToken("session", "*", "Granted via desktop (all)"); return true; }
-    if (decision === "session") { permissionCache.add(toolName); grantJitToken("session", toolName.replace(/_/g, ":"), "Granted via desktop (always)"); return true; }
+    if (decision === "all") { runtimeState.permissionCache.add("*"); grantJitToken("session", "*", "Granted via desktop (all)"); return true; }
+    if (decision === "session") { runtimeState.permissionCache.add(toolName); grantJitToken("session", toolName.replace(/_/g, ":"), "Granted via desktop (always)"); return true; }
     if (decision === true) { grantJitToken("one-shot", toolName.replace(/_/g, ":"), "Granted via desktop"); return true; }
     return false;
   }
@@ -828,11 +812,11 @@ async function askPermission(toolName: string, args: any, mainRl: readline.Inter
       const ch = buf.toString().trim();
       const first = ch[0] || "";
       if (first === "A") {
-        permissionCache.add("*"); // wildcard = allow all
+        runtimeState.permissionCache.add("*"); // wildcard = allow all
         grantJitToken("session", "*", `User granted: ${shortName}`);
         ln(`  ${A.g}✓ Allow all this session${A.R}`); cleanup(true);
       } else if (first === "a") {
-        permissionCache.add(toolName);
+        runtimeState.permissionCache.add(toolName);
         grantJitToken("session", toolName.replace(/_/g, ":"), `User granted: ${shortName}`);
         ln(`  ${A.g}✓ Always allow ${shortName}${A.R}`); cleanup(true);
       } else if (first === "y" || first === "\r" || first === "\n" || ch === "") {
@@ -848,10 +832,9 @@ async function askPermission(toolName: string, args: any, mainRl: readline.Inter
 
 // askPermission uses a single stdin listener — serialize calls so concurrent
 // write-gate prompts (from parallel tools) never stack listeners.
-let _permChain: Promise<unknown> = Promise.resolve();
 function askPermissionLocked(toolName: string, args: any, mainRl: readline.Interface): Promise<boolean> {
-  const run = _permChain.then(() => askPermission(toolName, args, mainRl));
-  _permChain = run.catch(() => {});
+  const run = runtimeState._permChain.then(() => askPermission(toolName, args, mainRl));
+  runtimeState._permChain = run.catch(() => {});
   return run;
 }
 
@@ -987,20 +970,15 @@ function printOutBox(fqn: string, r: any): void {
 
 // ---- Todo System ----
 type TodoItem={id:number; content:string; status:"pending"|"in_progress"|"completed"|"cancelled"};
-let todoList:TodoItem[]=[];
 /** The current task's goal — pinned into the prompt and never compressed away. */
-let activeGoal = "";
 /** Session that owns `activeGoal`; a session switch must not inherit a goal. */
-let activeGoalSession = "";
 /** The history row carrying `activeGoal` (kept by trimHistory's `pin`). */
-let goalRow: any = null;
 /** SHA-256 prefix of the last assembled system prompt (cache-stability probe). */
-let lastPrefixHash = "";
 function renderTodos():string{
-  if(todoList.length===0)return"";
-  const done=todoList.filter(t=>t.status==="completed").length;
-  return `\n${A.D}┌─ Todos [${done}/${todoList.length}] ──────────────────────────────${A.R}\n`+
-    todoList.map(t=>{const icon=t.status==="completed"?`${A.g}✓${A.R}`:t.status==="in_progress"?`${A.y}◉${A.R}`:t.status==="cancelled"?`${A.dim}✗${A.R}`:`${A.dim}○${A.R}`;return`  ${icon} ${t.status==="completed"?A.dim:""}${t.content}${A.R}`;}).join("\n")+
+  if(runtimeState.todoList.length===0)return"";
+  const done=runtimeState.todoList.filter(t=>t.status==="completed").length;
+  return `\n${A.D}┌─ Todos [${done}/${runtimeState.todoList.length}] ──────────────────────────────${A.R}\n`+
+    runtimeState.todoList.map(t=>{const icon=t.status==="completed"?`${A.g}✓${A.R}`:t.status==="in_progress"?`${A.y}◉${A.R}`:t.status==="cancelled"?`${A.dim}✗${A.R}`:`${A.dim}○${A.R}`;return`  ${icon} ${t.status==="completed"?A.dim:""}${t.content}${A.R}`;}).join("\n")+
     `\n${A.D}└──────────────────────────────────────────────────${A.R}`;
 }
 
@@ -1008,8 +986,8 @@ function renderTodos():string{
 function status(state:string):void{
   if (state === "idle" || state === "reasoning") blackboard?.sync({ state: state as any });
   if (state !== "idle") return;
-  const f=Math.floor(ctxUsage*10);
-  const bar = `${ctxUsage>0.9?A.r:ctxUsage>0.8?A.y:A.g}${"█".repeat(f)}${A.dim}${"░".repeat(10-f)}${A.R}`;
+  const f=Math.floor(runtimeState.ctxUsage*10);
+  const bar = `${runtimeState.ctxUsage>0.9?A.r:runtimeState.ctxUsage>0.8?A.y:A.g}${"█".repeat(f)}${A.dim}${"░".repeat(10-f)}${A.R}`;
   const text = `${A.m}${A.B}◎${A.R} ${A.D}[idle]${A.R} ${bar}`;
   const plain = text.replace(/\x1b\[[0-9;]*m/g, "");
   const w = process.stdout.columns || 80;
@@ -1039,23 +1017,21 @@ function sanitizeToolOutput(output: string, fqn?: string): string {
 }
 
 // ---- Ephemeral conversation memory (session-level, survives across queries) ----
-const conversationHistory: any[] = [];
 
 // ---- Query Mutex: serialize queryLoop calls from REPL and WeChat ----
-let mainQueryActive = false; // true while any query (REPL or WeChat) is running or queued
-let _queryQueue: Promise<any> = Promise.resolve();
+ // true while any query (REPL or WeChat) is running or queued
 function enqueueQuery(input: string, source: "user" | "autonomous" = "user"): Promise<string> {
-  const prev = _queryQueue;
+  const prev = runtimeState._queryQueue;
   let resolve: (v: string) => void;
   const next = new Promise<string>(r => { resolve = r; });
-  _queryQueue = next;
-  prev.then(() => { mainQueryActive = true; return queryLoop(input, { source }).finally(() => { mainQueryActive = false; }).then(resolve!, resolve!); });
+  runtimeState._queryQueue = next;
+  prev.then(() => { runtimeState.mainQueryActive = true; return queryLoop(input, { source }).finally(() => { runtimeState.mainQueryActive = false; }).then(resolve!, resolve!); });
   return next;
 }
 
 // Sanitize messages: fix orphaned tool messages and incomplete tool_calls
 // (shared with transcript resume via session/message-sanitize.ts).
-function sanitizeConversationHistory(){conversationHistory.splice(0,conversationHistory.length,...sanitizeMessages(conversationHistory));}
+function sanitizeConversationHistory(){runtimeState.conversationHistory.splice(0,runtimeState.conversationHistory.length,...sanitizeMessages(runtimeState.conversationHistory));}
 
 // Helper: ensure no user message follows an assistant with unresolved tool_calls
 function safePushUserMsg(messages:any[], content:string){
@@ -1072,7 +1048,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   const isAutonomous = opts?.source === "autonomous";
   // A user turn starts a new round: stale auto-receipt peers/finalize state must
   // not leak into it. Autonomous turns keep the peers that woke them.
-  if (!isAutonomous) { pendingWakePeers = []; pendingGroupFinalize = false; }
+  if (!isAutonomous) { runtimeState.pendingWakePeers = []; runtimeState.pendingGroupFinalize = false; }
   // Per-turn ask budget: reset for every turn (user or autonomous).
   resetAskTurnBudget(askBudget);
   let autonomousTokens = 0;
@@ -1093,13 +1069,13 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     sessionId,
     instanceName,
     envRole: process.env["OUROBOROS_ROLE"] || "",
-    persistentRole: persistentRole ?? "",
+    persistentRole: runtimeState.persistentRole ?? "",
     config,
-    activeGoal,
-    activeGoalSession,
-    goalRow,
-    todoList,
-    conversationHistory,
+    activeGoal: runtimeState.activeGoal,
+    activeGoalSession: runtimeState.activeGoalSession,
+    goalRow: runtimeState.goalRow,
+    todoList: runtimeState.todoList,
+    conversationHistory: runtimeState.conversationHistory,
     askEnabled: askUserDelegate !== null,
     memoryStorage,
     skillInstaller,
@@ -1114,11 +1090,11 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     dynamicBudgetChars: DYNAMIC_PROMPT_BUDGET_CHARS,
     emitEngine,
   });
-  activeGoal = prepared.activeGoal;
-  activeGoalSession = prepared.activeGoalSession;
-  goalRow = prepared.goalRow;
+  runtimeState.activeGoal = prepared.activeGoal;
+  runtimeState.activeGoalSession = prepared.activeGoalSession;
+  runtimeState.goalRow = prepared.goalRow;
   const { inputMsg, messages, systemPrompt, dynamicBlock, prefixHash, turnStartIdx } = prepared;
-  lastPrefixHash = prefixHash;
+  runtimeState.lastPrefixHash = prefixHash;
   logEvent("PREFIX_HASH", { hash: prefixHash, length: prepared.prefixLength, dynamicLength: prepared.dynamicLength });
   logEvent("USER_INPUT", { text: input, raw: input });
   logEvent("USER_INPUT", { text: input, raw: input });
@@ -1133,7 +1109,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   let verifyStepKey = "";
 
   const ap=renderAgentPanel();if(ap)ln(ap);
-  const hasActive=todoList.some(t=>t.status!=="completed");
+  const hasActive=runtimeState.todoList.some(t=>t.status!=="completed");
   if(hasActive){const td=renderTodos();if(td)ln(td);}
 
   // ---- Enhanced Recovery System ----
@@ -1143,9 +1119,9 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   let turnCheckpoint: any[] = []; // Checkpoint before each step for rollback
   let lastToolErrors: string[] = []; // Track errors for root cause analysis
 
-  globalLoopAborted = false;
+  runtimeState.globalLoopAborted = false;
   while(true){
-    if(globalLoopAborted){ln(`  ${A.y}⟳ Loop aborted by user${A.R}`);break;}
+    if(runtimeState.globalLoopAborted){ln(`  ${A.y}⟳ Loop aborted by user${A.R}`);break;}
     stepNum++;
     // Loop escape: 3 consecutive empty turns → inject recovery nudge
     if(consecutiveEmptyTurns >= 3){
@@ -1176,8 +1152,8 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       break;
     }
     // Smart compaction: truncate old tool outputs when context is tight
-    if(compressionEnabled && ctxUsage>0.8){
-      ln(`  ${A.dim}compacting (${Math.floor(ctxUsage*100)}% ctx)...${A.R}`);
+    if(runtimeState.compressionEnabled && runtimeState.ctxUsage>0.8){
+      ln(`  ${A.dim}compacting (${Math.floor(runtimeState.ctxUsage*100)}% ctx)...${A.R}`);
       for(let i=1;i<messages.length-4;i++){
         if(messages[i].role==="tool"){
           const content = messages[i].content || "";
@@ -1216,11 +1192,11 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         // sub-0.5% estimates so a brand-new one-line chat stays gray (no paint dot).
         const preCtx = estTokens / ctxWin;
         if (preCtx >= 0.005) {
-          ctxUsage = Math.min(1, preCtx);
-          emitEngine({ type: "context", ctxUsage, ctxWin });
+          runtimeState.ctxUsage = Math.min(1, preCtx);
+          emitEngine({ type: "context", ctxUsage: runtimeState.ctxUsage, ctxWin });
         }
-        lastCompressionEvents = [];
-        if (compressionEnabled && shouldCompress(estTokens, ctxWin, 0.85)) {
+        runtimeState.lastCompressionEvents = [];
+        if (runtimeState.compressionEnabled && shouldCompress(estTokens, ctxWin, 0.85)) {
           if (compactionCache) {
             compactionCache.mark(0, "system_prompt");
             for (let i = Math.max(0, messages.length - 6); i < messages.length; i++) compactionCache.mark(i, "recent_messages");
@@ -1234,7 +1210,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
             taskDescription: input,
             provider,
           });
-          lastCompressionEvents = res.events;
+          runtimeState.lastCompressionEvents = res.events;
           if (res.compressed) {
             messages.splice(0, messages.length, ...res.messages as any[]);
             telemetry.recordCompression(res.events.length);
@@ -1245,8 +1221,8 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
             // call that follows errors before emitting its own usage chunk.
             try {
               const postEst = estimateTokenCount(messages, systemPrompt, tools);
-              ctxUsage = Math.min(1, postEst / ctxWin);
-              emitEngine({ type: "context", ctxUsage, ctxWin });
+              runtimeState.ctxUsage = Math.min(1, postEst / ctxWin);
+              emitEngine({ type: "context", ctxUsage: runtimeState.ctxUsage, ctxWin });
             } catch { /* compression must never break the loop */ }
           }
         }
@@ -1256,25 +1232,25 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         provider,
         messages,
         systemPrompt,
-        temperature: coordTemp,
-        maxTokens: coordMaxTok,
-        thinking: coordThinking,
+        temperature: runtimeState.coordTemp,
+        maxTokens: runtimeState.coordMaxTok,
+        thinking: runtimeState.coordThinking,
         tools: tools.length > 0 ? tools : undefined,
         toolChoice: "auto",
         prefixHash,
         isAutonomous,
         autonomousTokens,
         setAbortCurrent: setAbortCurrentHook,
-        isGlobalAborted: () => globalLoopAborted,
+        isGlobalAborted: () => runtimeState.globalLoopAborted,
         callbacks: {
           onStreamComplete: () => p("\n"),
-          onTextDelta: (d) => { p(d); tokenRate++; emitEngine({ type: "text_delta", delta: d }); },
+          onTextDelta: (d) => { p(d); runtimeState.tokenRate++; emitEngine({ type: "text_delta", delta: d }); },
           onToolUseStart: (id, name) => { p(`\n  ${A.y}${A.B}▸${A.R} ${A.w}${name}${A.R} ${A.y}⟳${A.R}`); emitEngine({ type: "tool_use_start", id, name }); },
           onToolUseStop: (id, name, args) => { emitEngine({ type: "tool_use_stop", id, name, args }); },
           onUsage: (u) => {
             const ctxWin = effectiveCoordCtxWin();
-            ctxUsage = Math.min(1, u.totalTokens / ctxWin);
-            emitEngine({ type: "usage", totalTokens: u.totalTokens, promptTokens: u.promptTokens, completionTokens: u.completionTokens, ...(u.cacheHitTokens > 0 ? { cacheHitTokens: u.cacheHitTokens } : {}), ...(u.cacheMissTokens > 0 ? { cacheMissTokens: u.cacheMissTokens } : {}), ctxUsage, ctxWin });
+            runtimeState.ctxUsage = Math.min(1, u.totalTokens / ctxWin);
+            emitEngine({ type: "usage", totalTokens: u.totalTokens, promptTokens: u.promptTokens, completionTokens: u.completionTokens, ...(u.cacheHitTokens > 0 ? { cacheHitTokens: u.cacheHitTokens } : {}), ...(u.cacheMissTokens > 0 ? { cacheMissTokens: u.cacheMissTokens } : {}), ctxUsage: runtimeState.ctxUsage, ctxWin });
           },
           onTokenSummary: (tokens) => ln(`  ${A.dim}⧗ turn: ${tokens} tokens${A.R}`),
           onCacheSummary: (hit, miss) => {
@@ -1285,7 +1261,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         },
         logEvent,
         telemetry,
-        persistentUsage,
+        persistentUsage: runtimeState.persistentUsage,
         persistUsageMeta,
       });
       if (model.aborted) { ln(`  ${A.y}Interrupted${A.R}`); break; }
@@ -1300,7 +1276,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       // A plan with pending items is NOT complete: nudge the model back to work
       // instead of returning a half-finished answer to the user.
       if(toolCalls.length===0){
-        const pending = todoList.filter(t => t.status !== "completed" && t.status !== "cancelled");
+        const pending = runtimeState.todoList.filter(t => t.status !== "completed" && t.status !== "cancelled");
         if (pending.length > 0 && continuationNudges < 3) {
           const list = pending.map(t => `${t.id}. ${t.content}`).join("; ");
           ln(`  ${A.y}⟳ ${pending.length} task(s) still pending — continuing...${A.R}`);
@@ -1348,7 +1324,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         },
         onBatchDone: () => { p("\n\x1b[K"); },
         setToolAbortGlobal: setToolAbortGlobalHook,
-        isGlobalAborted: () => globalLoopAborted,
+        isGlobalAborted: () => runtimeState.globalLoopAborted,
         autoVerify: autoVerifyFn,
         onVerifyFail: (vres) => {
           ln(`  ${A.r}⚠ ${vres.summary}${A.R}`);
@@ -1362,10 +1338,10 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         cwd: process.cwd(),
         maxConcurrentTools: MAX_CONCURRENT_TOOLS,
         taskRegistry,
-        getTodoList: () => todoList,
-        setTodoList: (list) => { todoList = list; },
-        setActiveGoal: (goal) => { activeGoal = goal; },
-        setGoalRow: (row) => { goalRow = row; },
+        getTodoList: () => runtimeState.todoList,
+        setTodoList: (list) => { runtimeState.todoList = list; },
+        setActiveGoal: (goal) => { runtimeState.activeGoal = goal; },
+        setGoalRow: (row) => { runtimeState.goalRow = row; },
         finishRequested,
         finishSummary,
         finishStatus,
@@ -1467,14 +1443,14 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   // Find the input by reference because compression may shift indices.
   const inputIdx = messages.lastIndexOf(inputMsg);
   const persistedTurn = inputIdx >= 0 ? messages.slice(inputIdx) : messages.slice(turnStartIdx);
-  conversationHistory.push(...persistedTurn);
+  runtimeState.conversationHistory.push(...persistedTurn);
   sanitizeConversationHistory(); // Prevent orphaned tool messages
   // Keep a token-bounded, pinned window instead of a hard row FIFO: summary /
   // goal rows are never dropped, and the tail stays contiguous. 50% of the
   // window leaves room for the system prompt, tool schemas, and the reply.
   const historyBudgetTokens = Math.max(8_000, Math.min(120_000, Math.floor(effectiveCoordCtxWin() * 0.5)));
-  const { rows } = trimHistoryByTokens(conversationHistory, historyBudgetTokens, (m: any) => estimateTokenCount([m] as any));
-  conversationHistory.splice(0, conversationHistory.length, ...rows);
+  const { rows } = trimHistoryByTokens(runtimeState.conversationHistory, historyBudgetTokens, (m: any) => estimateTokenCount([m] as any));
+  runtimeState.conversationHistory.splice(0, runtimeState.conversationHistory.length, ...rows);
   sanitizeConversationHistory();
 
   // Post-turn side effects (Phase 2 extraction): auto-learn, todo clear,
@@ -1486,38 +1462,37 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     finishSummary,
     cleanExit,
     persistedTurn,
-    autoLearnEnabled,
+    autoLearnEnabled: runtimeState.autoLearnEnabled,
     workflowRegistry,
-    pendingWakePeers,
+    pendingWakePeers: runtimeState.pendingWakePeers,
     sessionId,
     myGroupContext,
     groups,
     inbox,
     emitEngine,
-    todoList,
+    todoList: runtimeState.todoList,
     renderTodos,
     autonomousTokens,
     recordGroupSpend,
     logRecipe: (info) => ln(`  ${A.m}🧠${A.R} ${info.action === "update" ? "updated" : "learned"} recipe: ${A.w}${info.trigger}${A.R} ${A.D}(${info.steps} steps)${A.R}`),
     logTodos: (text) => ln(text),
   });
-  pendingWakePeers = post.pendingWakePeers;
-  todoList = post.todoList;
+  runtimeState.pendingWakePeers = post.pendingWakePeers;
+  runtimeState.todoList = post.todoList;
   ln("");
   return finalText;
 }
 
 // ---- Session Save ----
 // Track user inputs for conversation context
-const userInputs: string[] = [];
 
 function saveSessionState(quiet = false){
   const dir = dataPath("sessions", sessionId);
   if(!fexists(dir)) { try { mkdirSyncFS(dir, { recursive: true }); } catch { return; } }
   const statePath = join(dir,"session-state.json");
-  const recentConversation = userInputs.slice(-10).map((inp,i)=>({role:"user",content:inp}));
+  const recentConversation = runtimeState.userInputs.slice(-10).map((inp,i)=>({role:"user",content:inp}));
   const tasks = taskRegistry?.getAllTasks?.() ?? [];
-  const state = {savedAt:new Date().toISOString(),sessionId,model,conversationHistory:conversationHistory.slice(-40),userInputs:userInputs.slice(-20),memoryCounts:memoryStorage?.counts(),activeAgentCount:activeAgents,ctxUsage,tokenRate,goal:activeGoal,todos:todoList,tasks};
+  const state = {savedAt:new Date().toISOString(),sessionId,model,conversationHistory:runtimeState.conversationHistory.slice(-40),userInputs:runtimeState.userInputs.slice(-20),memoryCounts:memoryStorage?.counts(),activeAgentCount:runtimeState.activeAgents,ctxUsage: runtimeState.ctxUsage,tokenRate: runtimeState.tokenRate,goal:runtimeState.activeGoal,todos:runtimeState.todoList,tasks};
   try{writeFileSync(statePath,JSON.stringify(state,null,2),"utf-8");}catch{/* */};
   if (!quiet) ln(`${A.D}Saved · ourob continue ${sessionId}${A.R}\n`);
 }
@@ -1525,16 +1500,16 @@ function saveSessionState(quiet = false){
 /** Restore goal/plan/task table after a transcript resume. */
 function applyRunState(sid: string): void {
   const s = readRunState(dataPath("sessions", sid));
-  activeGoal = s.goal;
+  runtimeState.activeGoal = s.goal;
   // The loaded history/run-state now belongs to the CURRENT session: `resume`
   // loads it into a fresh sessionId, `continue` pins the old one. Binding to
   // `sid` would make the first queryLoop see activeGoalSession !== sessionId
   // and clear the restored goal.
-  activeGoalSession = sessionId;
-  goalRow = null;
-  todoList = s.todos.map((t) => ({ id: t.id, content: t.content, status: t.status }));
+  runtimeState.activeGoalSession = sessionId;
+  runtimeState.goalRow = null;
+  runtimeState.todoList = s.todos.map((t) => ({ id: t.id, content: t.content, status: t.status }));
   taskRegistry?.restore(s.tasks);
-  if (todoList.length > 0) {
+  if (runtimeState.todoList.length > 0) {
     const td = renderTodos();
     if (td) ln(td);
   }
@@ -1585,7 +1560,7 @@ async function handleAskTool(a: any) {
   recordAskSent(askBudget, target);
   try { emitEngine({ type: "peer_message", direction: "out", peerName: target, peerSessionId: target, text: question, kind: askedKind, isReply: false }); } catch { /* best-effort */ }
   // Block up to 120s for the target's background responder to reply. Aborts with the loop.
-  const reply = await inbox.awaitReply(r.thread, 120_000, () => globalLoopAborted);
+  const reply = await inbox.awaitReply(r.thread, 120_000, () => runtimeState.globalLoopAborted);
   if (!reply) return { success: true, output: `Sent question to ${target}; no reply within 120s. Continue with what you have, or ask the user — do not retry the same instance in a loop.` };
   return { success: true, output: `Reply from ${target}: ${reply.text}` };
 }
@@ -1598,14 +1573,14 @@ function handleGroupReport(a: any) {
   const text = String(a?.text ?? "").trim();
   if (!text) return { success: false, output: "", error: "text cannot be empty." };
   try { emitEngine({ type: "group_report", text }); } catch { /* event is best-effort */ }
-  groupReportCalledThisTurn = true;
-  pendingGroupFinalize = false;
+  runtimeState.groupReportCalledThisTurn = true;
+  runtimeState.pendingGroupFinalize = false;
   return { success: true, output: `Final report sent (${text.length} chars). The round is marked complete.` };
 }
 /** Best-effort session-end summary (P3): ask the LLM to extract reusable workflows from the whole conversation. */
 async function summarizeSessionForRecipes(): Promise<void> {
   if (!provider || !workflowRegistry) return;
-  const transcript = buildSessionTranscript(conversationHistory);
+  const transcript = buildSessionTranscript(runtimeState.conversationHistory);
   if (!transcript) return;
   ln(`  ${A.m}🧠${A.R} ${A.D}Summarizing session to learn reusable recipes...${A.R}`);
   const ac = new AbortController();
@@ -1635,7 +1610,7 @@ async function summarizeSessionForRecipes(): Promise<void> {
 async function saveSessionAndExit(): Promise<void> {
   if (isExiting) return;
   isExiting = true;
-  if (sessionAutoLearnEnabled) {
+  if (runtimeState.sessionAutoLearnEnabled) {
     try { await summarizeSessionForRecipes(); } catch { /* never block exit */ }
   }
   saveSessionState();
@@ -1740,7 +1715,7 @@ async function slash(input:string):Promise<boolean>{
     ln(`  ${A.D}/memory migrate --rollback [backup] — restore legacy file and undo migrated session facts${A.R}`);
     return true;
   }
-  if(parsed.command==="/checkpoint"){const c=checkpointManager.create({messages:conversationHistory.slice(),sharedState:{},budgets:{},label:`REPL-${Date.now()}`});ln(`  ${A.g}✓ Checkpoint: ${c.checkpointId}${A.R} ${A.D}(${conversationHistory.length} messages)${A.R}`);return true;}
+  if(parsed.command==="/checkpoint"){const c=checkpointManager.create({messages:runtimeState.conversationHistory.slice(),sharedState:{},budgets:{},label:`REPL-${Date.now()}`});ln(`  ${A.g}✓ Checkpoint: ${c.checkpointId}${A.R} ${A.D}(${runtimeState.conversationHistory.length} messages)${A.R}`);return true;}
   if(parsed.command==="/install"&&parsed.args[0]){const name=parsed.args[0];ln(`  ${A.y}Installing: ${name}...${A.R}`);
     const meta=skillInstaller.installFromGitHub(name);if(meta){ln(`  ${A.g}✓ ${meta.name} — ${meta.description.slice(0,60)}${A.R}`);}else{ln(`  ${A.r}✕ Failed. Check: https://github.com/anthropics/skills${A.R}`);}return true;}
   if(parsed.command==="/skills"){const report=skillInstaller.loadReport();ln(`  ${A.D}Skills (${report.installed.length}):${A.R}`);for(const s of report.installed)ln(`  ${A.D}  - ${s.name}: ${s.description.slice(0,60)}${A.R}`);if(report.invalid.length>0){ln(`  ${A.y}⚠ ${report.invalid.length} invalid skill director${report.invalid.length===1?"y":"ies"}:${A.R}`);for(const b of report.invalid)ln(`  ${A.r}  - ${b.name}: ${b.reason}${A.R} ${A.D}${b.path}${A.R}`);}return true;}
@@ -1793,8 +1768,8 @@ async function slash(input:string):Promise<boolean>{
   if(parsed.command==="/fork"){
     try {
       saveSessionState();
-      const fork = forkSession(config, detectCapabilities(), process.cwd(), conversationHistory as any, {});
-      writeForkTranscript(fork.newSessionId, conversationHistory as any);
+      const fork = forkSession(config, detectCapabilities(), process.cwd(), runtimeState.conversationHistory as any, {});
+      writeForkTranscript(fork.newSessionId, runtimeState.conversationHistory as any);
       ln(`  ${A.g}✓ Forked session: ${fork.newSessionId}${A.R} ${A.D}(${fork.messageCount} messages → ${fork.path})${A.R}`);
       ln(`  ${A.D}Continue it with: ourob continue ${fork.newSessionId}${A.R}`);
     } catch(e:any){ ln(`  ${A.r}✕ Fork failed: ${e.message}${A.R}`); }
@@ -1813,8 +1788,8 @@ async function slash(input:string):Promise<boolean>{
     const stateRef = { contentLines: [] as string[], sharedState: {} as Record<string, unknown>, messages: [] as any[] };
     const res = rewindTo((target as any).id ?? (target as any).checkpointId, checkpointManager, bus, transcript, sessionId, stateRef);
     if(res.success){
-      conversationHistory.length = 0;
-      conversationHistory.push(...stateRef.messages);
+      runtimeState.conversationHistory.length = 0;
+      runtimeState.conversationHistory.push(...stateRef.messages);
       ln(`  ${A.g}✓ Rewound to ${res.checkpointId} — restored ${res.messagesRestored} messages${A.R}`);
     } else {
       ln(`  ${A.r}✕ Rewind failed: ${res.error || "unknown"}${A.R}`);
@@ -1931,7 +1906,7 @@ async function slash(input:string):Promise<boolean>{
       if(!name){ln(`  ${A.y}Usage: /recipe save <name> [--desc "description"]${A.R}`);return true;}
       const desc=(parsed.flags.desc as string)||"Saved from session trace";
       try{
-        const path=saveRecipeFromTrace(conversationHistory,userInputs,name,desc);
+        const path=saveRecipeFromTrace(runtimeState.conversationHistory,runtimeState.userInputs,name,desc);
         workflowRegistry.reload(process.cwd()); // P2: make it usable immediately
         ln(`  ${A.g}✓ Saved recipe: ${path}${A.R}`);
         ln(`  ${A.D}Loaded into the registry — /recipe run ${name} now works.${A.R}`);
@@ -2041,7 +2016,7 @@ export function engineTaskTree(): TaskTreeData {
   // todoList is cleared once every task completes — only overlay when the live
   // lists actually hold something, or the rebuilt history would be replaced by an
   // empty live list.
-  const liveTodos = todoList.length > 0 ? todoList.map((t) => ({ id: t.id, content: t.content, status: t.status })) : null;
+  const liveTodos = runtimeState.todoList.length > 0 ? runtimeState.todoList.map((t) => ({ id: t.id, content: t.content, status: t.status })) : null;
   const liveSubtasks = subtaskRegistry && subtaskRegistry.listAll().length > 0 ? subtaskRegistry.listAll().map(subtaskToNode) : null;
   return { sessionId, ...overlayLive(rebuilt, liveTodos, liveSubtasks) };
 }
@@ -2084,7 +2059,7 @@ function writeForkTranscript(newSessionId: string, messages: any[]): void {
 export function engineCreateCheckpoint(label?: string): { ok: boolean; checkpoint?: { id: string; createdAt: number; label: string }; error?: string } {
   try {
     const c = checkpointManager.create({
-      messages: conversationHistory.slice(),
+      messages: runtimeState.conversationHistory.slice(),
       sharedState: {},
       budgets: {},
       label: label && label.trim() ? label.trim() : `desktop-${Date.now()}`,
@@ -2111,8 +2086,8 @@ export function engineRewind(checkpointId: string): { ok: boolean; checkpointId:
     const stateRef = { contentLines: [] as string[], sharedState: {} as Record<string, unknown>, messages: [] as any[] };
     const res = rewindTo(checkpointId, checkpointManager, bus, transcript, sessionId, stateRef);
     if (!res.success) return { ok: false, checkpointId, messagesRestored: 0, error: res.error || "rewind failed" };
-    conversationHistory.length = 0;
-    conversationHistory.push(...stateRef.messages);
+    runtimeState.conversationHistory.length = 0;
+    runtimeState.conversationHistory.push(...stateRef.messages);
     try { saveSessionState(); } catch {}
     return { ok: true, checkpointId, messagesRestored: res.messagesRestored, messages: stateRef.messages };
   } catch (e: any) {
@@ -2131,15 +2106,15 @@ export function engineClearHistory(sid: string): { ok: boolean; live?: boolean; 
   const target = sid && sid.trim() ? sid.trim() : sessionId;
   const own = target === sessionId;
   if (own) {
-    if (mainQueryActive) return { ok: false, error: "代理正在回复中，请稍后再清空聊天记录。" };
-    conversationHistory.length = 0;
-    userInputs.length = 0;
-    ctxUsage = 0;
-    tokenRate = 0;
-    globalLoopAborted = false;
-    activeGoal = "";
-    activeGoalSession = "";
-    goalRow = null;
+    if (runtimeState.mainQueryActive) return { ok: false, error: "代理正在回复中，请稍后再清空聊天记录。" };
+    runtimeState.conversationHistory.length = 0;
+    runtimeState.userInputs.length = 0;
+    runtimeState.ctxUsage = 0;
+    runtimeState.tokenRate = 0;
+    runtimeState.globalLoopAborted = false;
+    runtimeState.activeGoal = "";
+    runtimeState.activeGoalSession = "";
+    runtimeState.goalRow = null;
   }
   archiveSessionData(target);
   if (own) {
@@ -2171,8 +2146,8 @@ function archiveSessionData(sid: string): void {
 export function engineFork(): { ok: boolean; newSessionId?: string; messageCount?: number; error?: string } {
   try {
     saveSessionState();
-    const fork = forkSession(config, detectCapabilities(), process.cwd(), conversationHistory as any, {});
-    writeForkTranscript(fork.newSessionId, conversationHistory as any);
+    const fork = forkSession(config, detectCapabilities(), process.cwd(), runtimeState.conversationHistory as any, {});
+    writeForkTranscript(fork.newSessionId, runtimeState.conversationHistory as any);
     return { ok: true, newSessionId: fork.newSessionId, messageCount: fork.messageCount };
   } catch (e: any) {
     return { ok: false, error: e?.message ?? String(e) };
@@ -2302,11 +2277,11 @@ export function engineSetWorkspace(dir: string): { ok: boolean; root: string; er
  *  usage immediately instead of the ring sitting gray until the first message. */
 export function engineContextOccupancy(): { ctxUsage: number; ctxWin: number } {
   const win = effectiveCoordCtxWin();
-  const est = conversationHistory.length > 0
-    ? estimateTokenCount(conversationHistory as any)
+  const est = runtimeState.conversationHistory.length > 0
+    ? estimateTokenCount(runtimeState.conversationHistory as any)
     : 0;
   const usage = Math.min(1, est / win);
-  if (est > 0) ctxUsage = usage; // keep the module status var in sync
+  if (est > 0) runtimeState.ctxUsage = usage; // keep the module status var in sync
   return { ctxUsage: usage, ctxWin: win };
 }
 
@@ -2481,7 +2456,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   }
 
   config=loadConfig();
-  permissionMode = normalizePermissionMode(config.permissions?.defaultMode);
+  runtimeState.permissionMode = normalizePermissionMode(config.permissions?.defaultMode);
   // P1-D: wire security config into the tool-level guards (workspace root, injection mode)
   setSecurityPathsConfig(config.security ?? {});
   // The CLI's default workspace IS its project root — select it explicitly so
@@ -2490,8 +2465,8 @@ export async function bootstrap(): Promise<EngineHandle> {
   setSelectedWorkspace(config.security?.workspaceRoot ?? getWorkspaceRoot());
   setInjectionMode(config.security?.promptInjection ?? "tag");
   // P2: auto-learn recipes after complex tasks (default on)
-  autoLearnEnabled = config.recipes?.autoLearn ?? true;
-  sessionAutoLearnEnabled = config.recipes?.sessionAutoLearn ?? true;
+  runtimeState.autoLearnEnabled = config.recipes?.autoLearn ?? true;
+  runtimeState.sessionAutoLearnEnabled = config.recipes?.sessionAutoLearn ?? true;
   // Read API key from environment — never hardcoded
   const apiKey = process.env["DEEPSEEK_API_KEY"];
   // Load .env — all variables (not just API key)
@@ -2512,8 +2487,8 @@ export async function bootstrap(): Promise<EngineHandle> {
   const coordModel = resolveModel(config, "builtin:coordinator", "Coordinator");
   const workerModel = resolveModel(config, "worker", "Worker");
   provider=coordModel.provider;model=coordModel.model;
-  coordTemp=coordModel.temperature;coordMaxTok=coordModel.maxTokens;coordThinking=coordModel.thinking ?? "auto";
-  coordCtxWin = coordModel.contextWindow && coordModel.contextWindow > 0 ? coordModel.contextWindow : 0;
+  runtimeState.coordTemp=coordModel.temperature;runtimeState.coordMaxTok=coordModel.maxTokens;runtimeState.coordThinking=coordModel.thinking ?? "auto";
+  runtimeState.coordCtxWin = coordModel.contextWindow && coordModel.contextWindow > 0 ? coordModel.contextWindow : 0;
   if(!provider){ln(`\x1b[31;1m  ✕ No LLM provider configured\x1b[0m\n`);process.exit(1);}
   const caps=detectCapabilities();const sess=initSession(config,caps,process.cwd());sessionId=sess.meta.sessionId;
   // ---- Multi-instance coordination (blackboard + inbox) ----
@@ -2574,8 +2549,8 @@ export async function bootstrap(): Promise<EngineHandle> {
   const patchT=(fqn:string,fn:any)=>{const t=toolRegistry.resolve(fqn);if(t)(t as any).execute=fn;};
   patchT("ouroboros:load_skill",async(a:any)=>handleLoadSkill(a));
   patchT("ouroboros:memory",async(a:any)=>{const op=a.operation as string||"search";const r:string[]=[];if(op==="search"||op==="recall"){const m=memoryStorage?.query((a.query as string)||"",(a.limit as number)||5)||[];r.push(...m.map((x:any)=>`[${x.confidence.replace(/_/g," ")}] ${x.fact}`));}if(op==="list"){const c=memoryStorage?.counts();r.push(`Working: ${c?.working||0}, Long-term: ${c?.longterm||0}`);}return{success:true,output:r.length>0?r.join("\n"):"No memories found."};});
-  patchT("ouroboros:plan_tasks",async(a:any)=>{const items=JSON.parse(a.tasks as string);todoList=items.map((t:any,i:number)=>({id:i+1,content:t.content||t,status:"pending"as const}));items.forEach((t:any,i:number)=>taskRegistry.createTask({taskId:String(i+1),description:t.content||t,expectedDeliverable:"summary" as any})); try{saveSessionState(true);}catch{}; try{emitEngine({type:"todo",todos:todoList.map(t=>({id:t.id,content:t.content,status:t.status}))});}catch{} return{success:true,output:`Plan: ${todoList.length} tasks.\n`+todoList.map(t=>`  ${t.id}. [ ] ${t.content}`).join("\n")};});
-  patchT("ouroboros:update_todo",async(a:any)=>{const id=a.id as number,st=a.status as string,t=todoList.find(x=>x.id===id);if(!t)return{success:false,output:"",error:`Task #${id} not found`};t.status=st as any;taskRegistry.updateStatus(String(id),st as any); try{saveSessionState(true);}catch{}; try{emitEngine({type:"todo",todos:todoList.map(tt=>({id:tt.id,content:tt.content,status:tt.status}))});}catch{} return{success:true,output:`${st==="completed"?"✓":"◉"} Task #${id}: ${t.content} → ${st}`};});
+  patchT("ouroboros:plan_tasks",async(a:any)=>{const items=JSON.parse(a.tasks as string);runtimeState.todoList=items.map((t:any,i:number)=>({id:i+1,content:t.content||t,status:"pending"as const}));items.forEach((t:any,i:number)=>taskRegistry.createTask({taskId:String(i+1),description:t.content||t,expectedDeliverable:"summary" as any})); try{saveSessionState(true);}catch{}; try{emitEngine({type:"todo",todos:runtimeState.todoList.map(t=>({id:t.id,content:t.content,status:t.status}))});}catch{} return{success:true,output:`Plan: ${runtimeState.todoList.length} tasks.\n`+runtimeState.todoList.map(t=>`  ${t.id}. [ ] ${t.content}`).join("\n")};});
+  patchT("ouroboros:update_todo",async(a:any)=>{const id=a.id as number,st=a.status as string,t=runtimeState.todoList.find(x=>x.id===id);if(!t)return{success:false,output:"",error:`Task #${id} not found`};t.status=st as any;taskRegistry.updateStatus(String(id),st as any); try{saveSessionState(true);}catch{}; try{emitEngine({type:"todo",todos:runtimeState.todoList.map(tt=>({id:tt.id,content:tt.content,status:tt.status}))});}catch{} return{success:true,output:`${st==="completed"?"✓":"◉"} Task #${id}: ${t.content} → ${st}`};});
   patchT("ouroboros:save_memory",async(a:any)=>{const s:any=(a.scope as string)||((a.category as string)==="user_preference"?"global":`project:${sessionId}`);const m=memoryStorage.write({fact:a.fact as string,category:(a.category as any)||"general",scope:s,source:{agentId:"coordinator",sessionId},confidence:"auto_high"} as any);memoryStorage.flushToDisk();return{success:true,output:`Saved: [${m.category}] ${m.fact}`};});
   patchT("ouroboros:correct_memory",async(a:any)=>{const n=memoryStorage.forget(a.old_pattern as string);memoryStorage.write({fact:a.corrected_fact as string,category:"correction",scope:`project:${sessionId}`,source:{agentId:"coordinator",sessionId},confidence:"auto_high"} as any);memoryStorage.flushToDisk();return{success:true,output:`Corrected: removed ${n} old memories, saved new fact.`};});
   // Workspace write gate (P1-D): system paths hard-blocked; out-of-workspace → permission prompt.
@@ -2616,7 +2591,7 @@ export async function bootstrap(): Promise<EngineHandle> {
       model,
       name: instanceName,
       device: deviceName,
-      isBusy: () => mainQueryActive || backgroundTaskBusy,
+      isBusy: () => runtimeState.mainQueryActive || backgroundTaskBusy,
       // Live read of THIS instance's group membership at answer time — so a lead
       // whose roster changed (demoted/re-lead) answers role questions correctly.
       getGroupContext: () => {
@@ -2689,7 +2664,7 @@ export async function bootstrap(): Promise<EngineHandle> {
     const r = inbox.send(target, message, kind);
     if (r.ok) {
       try { emitEngine({ type: "peer_message", direction: "out", peerName: target, peerSessionId: target, text: message, kind }); } catch { /* best-effort */ }
-      if (myGroupContext?.role === "lead" && kind === "task" && target !== sessionId) pendingGroupFinalize = true;
+      if (myGroupContext?.role === "lead" && kind === "task" && target !== sessionId) runtimeState.pendingGroupFinalize = true;
     }
     return r.ok ? { success: true, output: `Message sent to ${target} (${kind}).` } : { success: false, output: "", error: r.error || "send failed" };
   });
@@ -2877,7 +2852,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   blackboard?.setExtras({ skills: allContracts.map((c:any)=>c.identity.name) });
   workflowRegistry=new WorkflowRegistry(allContracts);workflowRegistry.discover(process.cwd());
   slashParser=new SlashParser(workflowRegistry);
-  const coord=agentRegistry.spawn("builtin:coordinator:v1");if(coord){agentRegistry.activate(coord.instanceId);activeAgents=1;}
+  const coord=agentRegistry.spawn("builtin:coordinator:v1");if(coord){agentRegistry.activate(coord.instanceId);runtimeState.activeAgents=1;}
 
   // Start WeChat Work server + Cloudflare tunnel (set up before TUI so status shows it).
   // Engine children skip it: the desktop manages channels centrally (one WeChat
@@ -2936,8 +2911,8 @@ export async function bootstrap(): Promise<EngineHandle> {
     try {
       const rr = resumeSession(rid, sessionsDir, process.cwd());
       if (rr.success) {
-        conversationHistory.length = 0;
-        conversationHistory.push(...rr.messages);
+        runtimeState.conversationHistory.length = 0;
+        runtimeState.conversationHistory.push(...rr.messages);
         sanitizeConversationHistory();
         applyRunState(rid);
         for (const w of rr.warnings) ln(`${A.y}⚠ ${w}${A.R}`);
@@ -2957,9 +2932,9 @@ export async function bootstrap(): Promise<EngineHandle> {
             if (lastMsgs.some((m: any) => m.role === "assistant" && m.toolCalls?.length > 0)) {
               ln(`${A.y}⚠ This session has unfinished work.${A.R}`);
             }
-            conversationHistory.push(...s.conversationHistory);
+            runtimeState.conversationHistory.push(...s.conversationHistory);
           }
-          if (s.userInputs) { for (const inp of s.userInputs) { userInputs.push(inp); conversationHistory.push({ role: "user", content: inp }); } }
+          if (s.userInputs) { for (const inp of s.userInputs) { runtimeState.userInputs.push(inp); runtimeState.conversationHistory.push({ role: "user", content: inp }); } }
           sanitizeConversationHistory();
           applyRunState(rid);
           ln(`${A.g}✓ ${isContinue ? "Continued" : "Resumed"}: ${rid.slice(0, 20)}${A.R}`);
@@ -2970,9 +2945,9 @@ export async function bootstrap(): Promise<EngineHandle> {
   // After a resume/restore, estimate occupancy over the restored conversation so
   // the CLI status bar (and the boot context event the desktop emits) reflect the
   // real usage right away instead of reading 0 until the first LLM usage chunk.
-  if (conversationHistory.length > 0) {
+  if (runtimeState.conversationHistory.length > 0) {
     const win = effectiveCoordCtxWin();
-    ctxUsage = Math.min(1, estimateTokenCount(conversationHistory as any) / win);
+    runtimeState.ctxUsage = Math.min(1, estimateTokenCount(runtimeState.conversationHistory as any) / win);
   }
   // File-index warm-up: bind this session's transcript and consume it once, so
   // historical write/edit/read TOOL_CALLs seed the "files in this conversation"
@@ -3004,18 +2979,18 @@ export async function bootstrap(): Promise<EngineHandle> {
     completions: (prefix: string) => slashParser.getCompletions(prefix),
     abort: () => {
       // Mirror the REPL's Ctrl+C: stop the LLM call and any running tools.
-      globalLoopAborted = true;
-      try { abortCurrent?.(); } catch {}
-      try { toolAbortGlobal?.(); } catch {}
-      abortCurrent = null;
-      toolAbortGlobal = null;
+      runtimeState.globalLoopAborted = true;
+      try { runtimeState.abortCurrent?.(); } catch {}
+      try { runtimeState.toolAbortGlobal?.(); } catch {}
+      runtimeState.abortCurrent = null;
+      runtimeState.toolAbortGlobal = null;
     },
     queryMemory: (q: string, limit = 5) => memoryStorage?.query(q, limit) ?? [],
     history: () =>
-      conversationHistory
+      runtimeState.conversationHistory
         .filter((m: any) => m && typeof m.content === "string" && m.content.length > 0)
         .map((m: any) => ({ role: m.role, content: m.content, toolCallId: m.toolCallId, name: m.name ?? m.toolName, fqn: m.fqn, success: m.success, usage: m.usage })),
-    persistentUsage: () => ({ cumulative: persistentUsage.cumulative, last: persistentUsage.last }),
+    persistentUsage: () => ({ cumulative: runtimeState.persistentUsage.cumulative, last: runtimeState.persistentUsage.last }),
     syncGroupContext: () => syncGroupContext(),
     setInstanceName: (name: string) => setInstanceName(name),
     gitStatus: () => {
@@ -3044,7 +3019,7 @@ export async function bootstrap(): Promise<EngineHandle> {
 function runRepl(): void {
   const rl = readline.createInterface({
     input: process.stdin, output: process.stdout, terminal: true,
-    history: userInputs.slice(-100), // persist across queries
+    history: runtimeState.userInputs.slice(-100), // persist across queries
     completer: (line: string) => {
       const hits: string[] = [];
       // Commands
@@ -3080,7 +3055,7 @@ function runRepl(): void {
     if(input.startsWith("/")){promptHistory.add(input, sessionId);const h=await slash(input);status("idle");rl.prompt();if(h)return;}
     promptHistory.add(input, sessionId);
     // Auto-title: first user input becomes session title
-    if (userInputs.length === 0) {
+    if (runtimeState.userInputs.length === 0) {
       try {
         const metaPath = dataPath("sessions", sessionId, "meta.json");
         if (fexists(metaPath)) {
@@ -3090,7 +3065,7 @@ function runRepl(): void {
         }
       } catch {}
     }
-    userInputs.push(input);
+    runtimeState.userInputs.push(input);
     // queryLoop owns conversationHistory now: it appends this input exactly
     // once at the end of the turn. Pre-pushing here made the CLI send the
     // current message twice and store it twice.
@@ -3150,18 +3125,18 @@ function runRepl(): void {
     // Session-end summary in progress → second Ctrl+C exits immediately
     if(isExiting){process.exit(0);return;}
     // Priority 1: Abort running tool (bash, etc.)
-    if(toolAbortGlobal){
-      globalLoopAborted = true;
+    if(runtimeState.toolAbortGlobal){
+      runtimeState.globalLoopAborted = true;
       ln(`\n  ${A.y}⟳ Killing running command...${A.R}`);
-      toolAbortGlobal(); toolAbortGlobal=null;
+      runtimeState.toolAbortGlobal(); runtimeState.toolAbortGlobal=null;
       (rl as any).line="";(rl as any).cursor=0;process.stdout.write("\r\x1b[K");
       status("idle");rl.prompt();return;
     }
     // Priority 2: Abort LLM call
-    if(abortCurrent){
-      globalLoopAborted=true;
+    if(runtimeState.abortCurrent){
+      runtimeState.globalLoopAborted=true;
       ln(`\n  ${A.y}⟳ Interrupted — stopping...${A.R}`);
-      abortCurrent();abortCurrent=null;
+      runtimeState.abortCurrent();runtimeState.abortCurrent=null;
       (rl as any).line="";(rl as any).cursor=0;process.stdout.write("\r\x1b[K");
       status("idle");rl.prompt();return;
     }
@@ -3203,34 +3178,34 @@ if (process.env.OUROBOROS_TEST === "1") {
       if (d.checkpointManager !== undefined) checkpointManager = d.checkpointManager;
       if (d.bus !== undefined) bus = d.bus;
     },
-    resetHistory() { conversationHistory.length = 0; userInputs.length = 0; ctxUsage = 0; tokenRate = 0; globalLoopAborted = false; coordCtxWin = 0; lastCompressionEvents = []; activeGoal = ""; activeGoalSession = ""; goalRow = null; lastPrefixHash = ""; },
-    history() { return conversationHistory; },
-    lastPrefixHash() { return lastPrefixHash; },
-    lastCompressionEvents() { return lastCompressionEvents; },
-    setCtxWin(n: number) { coordCtxWin = n; },
-    setCompressionEnabled(v: boolean) { compressionEnabled = !!v; },
-    setCoord(temp: number, maxTok: number) { coordTemp = temp; coordMaxTok = maxTok; },
-    setThinking(mode: ThinkingMode) { coordThinking = mode; },
+    resetHistory() { runtimeState.conversationHistory.length = 0; runtimeState.userInputs.length = 0; runtimeState.ctxUsage = 0; runtimeState.tokenRate = 0; runtimeState.globalLoopAborted = false; runtimeState.coordCtxWin = 0; runtimeState.lastCompressionEvents = []; runtimeState.activeGoal = ""; runtimeState.activeGoalSession = ""; runtimeState.goalRow = null; runtimeState.lastPrefixHash = ""; },
+    history() { return runtimeState.conversationHistory; },
+    lastPrefixHash() { return runtimeState.lastPrefixHash; },
+    lastCompressionEvents() { return runtimeState.lastCompressionEvents; },
+    setCtxWin(n: number) { runtimeState.coordCtxWin = n; },
+    setCompressionEnabled(v: boolean) { runtimeState.compressionEnabled = !!v; },
+    setCoord(temp: number, maxTok: number) { runtimeState.coordTemp = temp; runtimeState.coordMaxTok = maxTok; },
+    setThinking(mode: ThinkingMode) { runtimeState.coordThinking = mode; },
     setSessionId(id: string) { sessionId = id; },
     setInbox(ib: any) { inbox = ib; },
     setTranscript(t: any) { transcript = t; },
     setBlackboard(bb: any) { blackboard = bb; },
     setGroupContext(ctx: any) { myGroupContext = ctx; },
-    setPendingWakePeers(peers: any[]) { pendingWakePeers = peers; },
-    setPendingGroupFinalize(v: boolean) { pendingGroupFinalize = !!v; },
-    pendingGroupFinalize() { return pendingGroupFinalize; },
+    setPendingWakePeers(peers: any[]) { runtimeState.pendingWakePeers = peers; },
+    setPendingGroupFinalize(v: boolean) { runtimeState.pendingGroupFinalize = !!v; },
+    pendingGroupFinalize() { return runtimeState.pendingGroupFinalize; },
     setAutonomyRunner(r: any) { autonomyRunner = r; },
     autonomyTick() { autonomyTick(); },
     setAutoVerify(fn: any) { autoVerifyFn = typeof fn === "function" ? fn : autoVerify; },
     workerToolNames() { return workerToolDefs().map((t: any) => String(t.name)); },
     writeMetricsNow() { writeCurrentMetrics(); },
-    interruptLLM() { abortCurrent?.(); },
+    interruptLLM() { runtimeState.abortCurrent?.(); },
     setPermissionMode(mode: any) {
-      permissionMode = normalizePermissionMode(mode);
-      permissionCache.clear();
+      runtimeState.permissionMode = normalizePermissionMode(mode);
+      runtimeState.permissionCache.clear();
       jitTokenByTool.clear();
     },
-    permissionMode() { return permissionMode; },
+    permissionMode() { return runtimeState.permissionMode; },
     askTool(a: any) { return handleAskTool(a); },
     askBudget() {
       return {
@@ -3253,23 +3228,23 @@ if (process.env.OUROBOROS_TEST === "1") {
       lastAutoAt = 0;
       autonomyTurnTimes = [];
       lastChangeFp = "";
-      pendingWakePeers = [];
-      pendingGroupFinalize = false;
-      groupReportCalledThisTurn = false;
+      runtimeState.pendingWakePeers = [];
+      runtimeState.pendingGroupFinalize = false;
+      runtimeState.groupReportCalledThisTurn = false;
     },
     groupReport(a: any) { return handleGroupReport(a); },
     loadSkill(a: any, installer?: any) { return handleLoadSkill(a, installer); },
     sanitizeToolOutput(output: string, fqn?: string) { return sanitizeToolOutput(output, fqn); },
     applyRunState(sid: string) { applyRunState(sid); },
-    activeGoal() { return activeGoal; },
-    activeGoalSession() { return activeGoalSession; },
-    todos() { return todoList; },
+    activeGoal() { return runtimeState.activeGoal; },
+    activeGoalSession() { return runtimeState.activeGoalSession; },
+    todos() { return runtimeState.todoList; },
     slash(input: string) {
       if (!slashParser) slashParser = new SlashParser({} as any); // test seam only
       return slash(input);
     },
     saveSessionState() { saveSessionState(); },
-    setTodos(list: any[]) { todoList = list; },
+    setTodos(list: any[]) { runtimeState.todoList = list; },
     telemetry() { return telemetry; },
   };
 }

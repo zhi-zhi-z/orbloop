@@ -29,6 +29,7 @@ export const THRESHOLDS = {
   "src/runtime/post-turn.ts": { lines: 90, branches: 75, functions: 95 },
   "src/runtime/model-call.ts": { lines: 90, branches: 80, functions: 95 },
   "src/runtime/tool-batch.ts": { lines: 90, branches: 65, functions: 95 },
+  "src/runtime/state.ts": { lines: 95, branches: 95, functions: 100 },
 };
 
 function normalizePath(p) {

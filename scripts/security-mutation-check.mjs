@@ -82,6 +82,13 @@ const MUTATIONS = [
     to: "/* todo clear skipped */",
     test: "tests2/tool-batch.test.ts",
   },
+  {
+    name: "runtime-state permission mode disconnected",
+    file: "src/repl.ts",
+    from: "permissionModeAutoAllow(runtimeState.permissionMode, toolName)",
+    to: 'permissionModeAutoAllow("ask", toolName)',
+    test: "tests2/permission-mode.test.ts",
+  },
 ];
 
 let failed = 0;

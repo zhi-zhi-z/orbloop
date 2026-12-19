@@ -20,14 +20,20 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
   - Live todo/goal state stays in repl via accessors (`getTodoList`/`setTodoList`/`setActiveGoal`/`setGoalRow`), so tools like `update_todo` that replace the list during the batch are not overwritten on return (caught by `completion.test.ts`).
   - `src/repl.ts` **3421 → 3275 lines**; `queryLoop` **590 → 439 lines**; `tool-batch.ts` 300 lines; top-level `let` count still 63.
   - Error classification/recovery/backoff remains in `queryLoop` for Phase 5.
-- **Coverage gates extended** to `runtime/prompt.ts`, `runtime/post-turn.ts`, `runtime/model-call.ts` and `runtime/tool-batch.ts` (12 modules total); mutation checks extended with tool-batch permission-prepass and finish_task todo-clear mutants (9 checks).
+- **Phase 5a explicit RuntimeState**:
+  - New `src/runtime/state.ts`: `RuntimeState` owns conversation/turn/loop/permission/usage state (history, userInputs, todos, goals, pending peer wakes, abort hooks, query queue, permission mode/cache, token/context accounting, persistent usage/role, auto-learn flags, active agent list).
+  - 30 top-level `let` variables + 3 mutable const singletons (`permissionCache`, `conversationHistory`, `userInputs`) migrated; 220 references rewritten via a TypeScript-checker codemod (shorthand properties expanded, `typeof` type query handled).
+  - `runtimeState` is the live instance; `createRuntimeState()` / `resetRuntimeState()` give fresh defaults. Top-level `let` **lines 63 → 37** (remaining 37 are bootstrap services/config/connectors + a few flags for Phase 5b).
+  - `src/repl.ts` **3275 → 3250 lines**; `queryLoop` unchanged at 439 lines.
+  - `runtime-state.test.ts` proves seam mutators write through and resets clear state; mutation covers disconnected permission-mode read.
+- **Coverage gates extended** to `runtime/prompt.ts`, `runtime/post-turn.ts`, `runtime/model-call.ts`, `runtime/tool-batch.ts` and `runtime/state.ts` (13 modules total); mutation checks extended with tool-batch permission-prepass, finish_task todo-clear and runtime-state permission-mode mutants (10 checks).
 
 ### Verification
 
-- `tests2`：427 tests / 415 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过（120 turns + 20 group cycles）。
-- Coverage (main, post-Phase 4): 75.95% lines / 75.30% branches / 73.06% functions；`runtime/prompt.ts` 99.14/82.72/100；`runtime/post-turn.ts` 99.15/86.11/100；`runtime/model-call.ts` 100/88.23/100；`runtime/tool-batch.ts` 93.7/71.27/100；`repl.ts` 56.00/65.71/61.36 (moved-out lines; trend only).
-- `npm run test:mutation`: 9/9 mutants killed.
-- **No release tag for this entry**: Phases 2–4 are internal refactoring with no behavior change; `v1.2.1` remains the latest release. Will ship with the next user-visible/Phase 5 release.
+- `tests2`：430 tests / 418 pass / 12 skip / 0 fail；`tests/`：15/15；`tsc --noEmit` 通过；`test:soak` 通过（120 turns + 20 group cycles）。
+- Coverage (main, post-Phase 5a): 76.03% lines / 75.32% branches / 73.14% functions；`runtime/prompt.ts` 99.14/82.72/100；`runtime/post-turn.ts` 99.15/86.11/100；`runtime/model-call.ts` 100/88.23/100；`runtime/tool-batch.ts` 93.7/71.27/100；`runtime/state.ts` 100/100/100；`repl.ts` 55.66/65.71/61.36 (moved-out lines; trend only).
+- `npm run test:mutation`: 10/10 mutants killed.
+- **No release tag for this entry**: Phases 2–5a are internal refactoring with no behavior change; `v1.2.1` remains the latest release. Will ship with the next user-visible/Phase 5b release.
 
 ## [1.2.1] — 2026-12-19
 
