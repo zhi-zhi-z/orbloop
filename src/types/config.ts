@@ -4,7 +4,6 @@
 
 import type { SkillImport } from "./skills.js";
 import type { BudgetSpec } from "./budget.js";
-import type { ContextMergeStrategy } from "./context.js";
 import type { McpServerConfig } from "./mcp.js";
 import type { ThinkingMode } from "../llm/types.js";
 
@@ -100,11 +99,6 @@ interface GcConfig {
   trashRetentionHours: number;
 }
 
-interface ContextMergeConfig {
-  strategy: ContextMergeStrategy;
-  fieldStrategies?: Record<string, ContextMergeStrategy>;
-}
-
 type PromptInjectionMode = "tag" | "strip" | "off";
 
 interface SecurityConfig {
@@ -124,6 +118,23 @@ interface RecipesConfig {
   sessionAutoLearn?: boolean; // summarize the whole session into recipes at exit (default true)
 }
 
+/** Planning prices in USD per million tokens. Override per model for exactness. */
+export interface ModelPrice {
+  inputPerMillion: number;
+  outputPerMillion: number;
+  cacheHitPerMillion?: number;
+  cacheMissPerMillion?: number;
+}
+
+export interface CostConfig {
+  pricing?: Record<string, ModelPrice>;
+  /** Conservative price used when the model has no explicit price. */
+  fallback?: ModelPrice;
+  maxTurnUsd?: number;
+  maxSessionUsd?: number;
+  maxDailyUsd?: number;
+}
+
 export interface OuroborosConfig {
   version: number;
   // Legacy: single model config (auto-converted during loading)
@@ -138,7 +149,6 @@ export interface OuroborosConfig {
   storage: StorageConfig;
   skillImports: SkillImport[];
   toolAliases: Record<string, string>;
-  contextMerge: ContextMergeConfig;
   garbageCollection: GcConfig;
   // Phase 5
   mcpServers: McpServerConfig[];
@@ -149,6 +159,7 @@ export interface OuroborosConfig {
   };
   security: SecurityConfig;
   recipes: RecipesConfig;
+  cost: CostConfig;
 }
 
 export type PartialOuroborosConfig = Partial<{
@@ -162,11 +173,11 @@ export type PartialOuroborosConfig = Partial<{
   storage: Partial<StorageConfig>;
   skillImports: SkillImport[];
   toolAliases: Record<string, string>;
-  contextMerge: Partial<ContextMergeConfig>;
   garbageCollection: Partial<GcConfig>;
   mcpServers: McpServerConfig[];
   plugins: string[];
   virtualization: Partial<{ bash: { enabled: boolean; timeoutMs: number }; network: { blockedDomains: string[] } }>;
   security: Partial<SecurityConfig>;
   recipes: Partial<RecipesConfig>;
+  cost: Partial<CostConfig>;
 }>;

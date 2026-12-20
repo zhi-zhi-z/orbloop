@@ -2,6 +2,31 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.10.0] — 2026-12-21
+
+### Data-integrity + cost + config batch
+
+- **`withFileLock` is now fail-closed by default**:
+  - Acquisition failure throws `FileLockError` (internal) and does **not** run the critical section; legacy unlocked behavior requires explicit `{ bestEffort: true }`.
+  - Lock file records `{ pid, host, token, acquiredAt }`; same-host live pid is never stolen by TTL; dead-owner/unknown/remote-TTL locks may be broken; release only removes its own token.
+  - Tests: live owner not stolen + fn not run; bestEffort opt-in; own-token release; existing stale/2-process serial tests still pass.
+- **Cost budgets (USD)**:
+  - New `runtime/cost.ts` + `cost` config (`pricing` per model, conservative `fallback`, `maxTurnUsd` default 1, `maxSessionUsd` 10, `maxDailyUsd` 25; env `OUROBOROS_*_COST_USD`, `OUROBOROS_PRICING_JSON`, `OUROBOROS_FALLBACK_PRICING_JSON`).
+  - `queryLoop` accumulates prompt/completion/cache cost per call; hard-stops at turn/session/daily ceilings before further model calls/tools (`TURN_LIMIT_EXCEEDED` includes `costUsd`); `persistentUsage.cost` persists session/day spend across restarts and rolls the daily bucket by local date.
+  - Pricing is planning estimates (fallback deliberate conservative); override per model for exactness. Token/step/wall caps remain.
+  - Tests: pricing/cache math, env override, day rollover, and a queryLoop stop at $0.1 vs $0.00001 cap before tool execution.
+- **Config keys wired / dead keys removed**:
+  - `toolAliases` now applied in `resolveToolFqn` (colon/underscore alias spellings; unit tested).
+  - `virtualization.bash.enabled` actually blocks bash; `virtualization.bash.timeoutMs` is the default bash timeout; bash default cwd follows selected workspace; `BashSandbox` root is workspace-aware and rebuilt on `workspace_set`.
+  - `contextMerge` (no reader anywhere) removed from config defaults/types; orphaned `src/types/context.ts` deleted (dead:check 0).
+  - Tests: alias resolution, bash disabled, bash cwd follows selected workspace.
+- Still open: rewind persistence, 200+ empty catches (critical persistence paths), WeChat full shared runtime, classifier central fail-closed, RuntimeState per-instance DI, shell secret/TLS.
+
+### Verification
+
+- `tests2`: 469 tests / 469 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0 (blocking); soak 120+20 pass.
+- Coverage: **78.73% lines / 75.21% branches / 75.43% functions**; **31** module gates; mutation 11/11 killed.
+
 ## [1.9.0] — 2026-12-21
 
 ### P0 hotfix: WeChat read-only headless, Windows/PowerShell classifier, deterministic abort test

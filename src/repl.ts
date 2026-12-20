@@ -34,7 +34,8 @@ import { SubtaskRegistry } from "./orchestration/subtasks.js";
 import { saveRecipeFromTrace, writeRecipeTemplate, saveUserWorkflow, slugify } from "./recipes/recipe-save.js";
 import { isAutoLearned } from "./recipes/auto-learn.js";
 import { buildSessionTranscript, learnFromSession, SESSION_SUMMARY_SYSTEM } from "./recipes/session-learn.js";
-import { builtinTools, toolCount, setBashClassifier, classifyBashCommand } from "./tools/builtin-tools.js";
+import { builtinTools, toolCount, setBashClassifier, classifyBashCommand, configureBashRuntime } from "./tools/builtin-tools.js";
+import { resolveToolAlias } from "./tools/namespaces.js";
 import type { AgentContract } from "./types/agents.js";
 import type { MemoryCategory } from "./types/memory.js";
 import { createWechatServer } from "./wechat/server.js";
@@ -48,7 +49,7 @@ import { PluginLoader } from "./hooks/plugin-loader.js";
 import { JitPermissionManager } from "./security/jit-permissions.js";
 import { normalizePermissionMode, permissionModeAutoAllow } from "./security/permission-mode.js";
 import { VERSION } from "./version.js";
-import { setSecurityPathsConfig, setSelectedWorkspace, getWorkspaceRoot, isInsideWorkspace, isAllowedOutsideWrite, isSystemWriteBlocked } from "./security/paths.js";
+import { setSecurityPathsConfig, setSelectedWorkspace, getSelectedWorkspace, getWorkspaceRoot, isInsideWorkspace, isAllowedOutsideWrite, isSystemWriteBlocked } from "./security/paths.js";
 import { setInjectionMode } from "./security/injection-guard.js";
 import { getCautionPolicy } from "./security/caution-policy.js";
 import { forkSession } from "./session/fork.js";
@@ -86,6 +87,7 @@ import { runModelCall } from "./runtime/model-call.js";
 import { recoverFromModelError } from "./runtime/model-recovery.js";
 import { runToolBatch } from "./runtime/tool-batch.js";
 import { getTurnLimits, turnLimitReason } from "./runtime/turn-limits.js";
+import { getCostLimits, costLimitReason, estimateCostUsd, rollCostDay } from "./runtime/cost.js";
 import { createRuntimeState, createTurnState, type ReadyRuntimeState } from "./runtime/state.js";
 import { dispatchSlash } from "./cli/slash/index.js";
 import {
@@ -571,6 +573,7 @@ function loadPersistentUsage(): void {
     if (meta?.usage) {
       runtimeState.persistentUsage.cumulative = meta.usage.cumulative ?? null;
       runtimeState.persistentUsage.last = meta.usage.last ?? null;
+      if (meta.usage.cost) runtimeState.persistentUsage.cost = { dayKey: meta.usage.cost.dayKey ?? "", dayUsd: Number(meta.usage.cost.dayUsd) || 0, sessionUsd: Number(meta.usage.cost.sessionUsd) || 0 };
     }
   } catch { /* meta.json may not exist yet — keep zeros */ }
 }
@@ -851,6 +854,7 @@ function askPermissionLocked(toolName: string, args: any, mainRl: readline.Inter
 const MAX_CONCURRENT_TOOLS = 6;
 
 function resolveToolFqn(name: string): string {
+  name = resolveToolAlias(name, runtimeState.services.config?.toolAliases);
   if (runtimeState.services.toolRegistry.resolve(name)) return name;
   const alt = name.replace(/:/g, "_");
   if (runtimeState.services.toolRegistry.resolve(alt)) return alt;
@@ -1125,17 +1129,20 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   const turnLimits = getTurnLimits();
   const turnStartedAt = Date.now();
   let turnTokensSpent = 0;
+  const costLimits = getCostLimits(runtimeState.services.config?.cost);
+  const costState = rollCostDay(runtimeState.persistentUsage.cost);
+  let turnCostUsd = 0;
 
   runtimeState.globalLoopAborted = false;
   while(true){
     if(runtimeState.globalLoopAborted){ln(`  ${A.y}⟳ Loop aborted by user${A.R}`);break;}
     // Hard turn bounds: unlike the soft empty/repeat/recovery detectors below,
     // these cannot be dodged by changing tools/arguments every step.
-    const preLimit = turnLimitReason(turnLimits, { steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent });
+    const preLimit = turnLimitReason(turnLimits, { steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent }) || costLimitReason(costLimits, costState, turnCostUsd);
     if (preLimit) {
       ln(`  ${A.r}⛔ Turn stopped: ${preLimit}${A.R}`);
-      logEvent("TURN_LIMIT_EXCEEDED", { reason: preLimit, steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent });
-      errToChat(`本轮已停止：${preLimit}。可简化任务、拆分步骤，或调高 OUROBOROS_MAX_STEPS / OUROBOROS_TURN_TIMEOUT_MS / OUROBOROS_TURN_MAX_TOKENS。`);
+      logEvent("TURN_LIMIT_EXCEEDED", { reason: preLimit, steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd });
+      errToChat(`本轮已停止：${preLimit}。可简化任务、拆分步骤，或调高 OUROBOROS_MAX_STEPS / OUROBOROS_TURN_TIMEOUT_MS / OUROBOROS_TURN_MAX_TOKENS / OUROBOROS_MAX_TURN_COST_USD。`);
       break;
     }
     stepNum++;
@@ -1286,15 +1293,22 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       finalText += turnText;
       autonomousTokens = model.autonomousTokens;
       turnTokensSpent += Number(turnUsage?.totalTokens || 0);
-      const postLimit = turnLimitReason(turnLimits, { steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent });
+      if (turnUsage) {
+        const cost = estimateCostUsd(runtimeState.model, turnUsage, costLimits);
+        turnCostUsd += cost.usd;
+        costState.sessionUsd += cost.usd;
+        costState.dayUsd += cost.usd;
+        try { persistUsageMeta(); } catch { /* cost display/persistence best-effort; limit still applies */ }
+      }
+      const postLimit = turnLimitReason(turnLimits, { steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent }) || costLimitReason(costLimits, costState, turnCostUsd);
 
       const tcForMsg=toolCalls.map((tc:any)=>({id:tc.id,type:"function"as const,function:{name:tc.name.replace(/:/g,"_"),arguments:JSON.stringify(tc.args)}}));
       messages.push(tcForMsg.length>0?{role:"assistant",content:turnText||"",toolCalls:tcForMsg,...(turnUsage?{usage:turnUsage}:{})}:{role:"assistant",content:turnText||" ",...(turnUsage?{usage:turnUsage}:{})});
 
       if (postLimit) {
         ln(`  ${A.r}⛔ Turn stopped: ${postLimit}${A.R}`);
-        logEvent("TURN_LIMIT_EXCEEDED", { reason: postLimit, steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent });
-        errToChat(`本轮已停止：${postLimit}。可简化任务、拆分步骤，或调高 OUROBOROS_MAX_STEPS / OUROBOROS_TURN_TIMEOUT_MS / OUROBOROS_TURN_MAX_TOKENS。`);
+        logEvent("TURN_LIMIT_EXCEEDED", { reason: postLimit, steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd });
+        errToChat(`本轮已停止：${postLimit}。可简化任务、拆分步骤，或调高 OUROBOROS_MAX_STEPS / OUROBOROS_TURN_TIMEOUT_MS / OUROBOROS_TURN_MAX_TOKENS / OUROBOROS_MAX_TURN_COST_USD。`);
         break;
       }
 
@@ -1911,6 +1925,16 @@ export function engineGetWorkspace(): { root: string } {
 }
 
 /** Desktop `workspace_set` — point the write-protection root at a directory. */
+function createBashSandbox(): BashSandbox {
+  const extraPatterns = (runtimeState.services.config.permissions?.dangerousCommands ?? [])
+    .map((s: string) => {
+      try { return { pattern: new RegExp(s, "i"), reason: `config rule: ${s.slice(0, 40)}` }; }
+      catch { return null; }
+    })
+    .filter((x: unknown): x is { pattern: RegExp; reason: string } => x !== null);
+  return new BashSandbox(getSelectedWorkspace() ?? getWorkspaceRoot(), extraPatterns);
+}
+
 export function engineSetWorkspace(dir: string): { ok: boolean; root: string; error?: string } {
   try {
     const abs = resolvePath(dir || "");
@@ -1918,6 +1942,7 @@ export function engineSetWorkspace(dir: string): { ok: boolean; root: string; er
     if (!fexists(abs) || !statSync(abs).isDirectory()) return { ok: false, root: getWorkspaceRoot(), error: "directory does not exist" };
     setSecurityPathsConfig({ ...(runtimeState.services.config.security ?? {}), workspaceRoot: abs });
     setSelectedWorkspace(abs);
+    runtimeState.services.bashSandbox = createBashSandbox();
     return { ok: true, root: abs };
   } catch (e: any) {
     return { ok: false, root: getWorkspaceRoot(), error: e?.message ?? String(e) };
@@ -2443,16 +2468,13 @@ export async function bootstrap(): Promise<EngineHandle> {
   runtimeState.services.taskRegistry = new TaskRegistry();
   // 4. Prompt History — arrow-key navigation
   runtimeState.services.promptHistory = new PromptHistory();
-  // 5. Bash Sandbox — safe command execution
-  // Merge config permissions.dangerousCommands into the classifier (activates the dead config).
-  const extraPatterns = (runtimeState.services.config.permissions?.dangerousCommands ?? [])
-    .map((s: string) => {
-      try { return { pattern: new RegExp(s, "i"), reason: `config rule: ${s.slice(0, 40)}` }; }
-      catch { return null; }
-    })
-    .filter((x: unknown): x is { pattern: RegExp; reason: string } => x !== null);
-  runtimeState.services.bashSandbox = new BashSandbox(process.cwd(), extraPatterns);
+  // 5. Bash Sandbox — safe command execution (workspace-aware; rebuilt on workspace_set)
+  runtimeState.services.bashSandbox = createBashSandbox();
   setBashClassifier((cmd) => runtimeState.services.bashSandbox.classifyCommand(cmd));
+  configureBashRuntime({
+    enabled: runtimeState.services.config.virtualization?.bash?.enabled !== false,
+    timeoutMs: runtimeState.services.config.virtualization?.bash?.timeoutMs,
+  });
   // 6. Virtual Filesystem — workspace isolation
   runtimeState.services.virtualFS = new VirtualFileSystem(process.cwd());
   // 7. Compaction Cache — prompt caching optimization

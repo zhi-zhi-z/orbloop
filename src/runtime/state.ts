@@ -46,6 +46,7 @@ import type { BashSandbox } from "../virtualization/bash-sandbox.js";
 import type { VirtualFileSystem } from "../virtualization/filesystem.js";
 import type { CompactionCache } from "../context/compaction-cache.js";
 import type { CompressionEvent } from "../context/compressor.js";
+import type { CostState } from "./cost.js";
 import type * as groups from "../coordination/groups.js";
 import type { Interface as ReadlineInterface } from "node:readline";
 
@@ -84,6 +85,7 @@ type AskUserDelegate = (questions: any[], context?: string) => Promise<any>;
 interface PersistentUsageState {
   cumulative: (TokenUsage & { cacheHitTokens?: number; cacheMissTokens?: number }) | null;
   last: (TokenUsage & { cacheHitTokens?: number; cacheMissTokens?: number }) | null;
+  cost: CostState;
 }
 
 // ---- state domains (non-service mutable state) ----
@@ -317,7 +319,7 @@ export function createRuntimeState(): RuntimeState {
     autoLearnEnabled: true,
     sessionAutoLearnEnabled: true,
     persistentRole: undefined,
-    persistentUsage: { cumulative: null, last: null },
+    persistentUsage: { cumulative: null, last: null, cost: { dayKey: "", dayUsd: 0, sessionUsd: 0 } },
     _askChain: Promise.resolve(),
 
     model: "",

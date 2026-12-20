@@ -159,3 +159,24 @@ third-party penetration test.
 
 - `tests2`: 460 tests / 460 pass / 0 skip / 0 fail (two consecutive full runs); `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0 (blocking); soak 120+20 pass.
 - Coverage: 78.56% lines / 74.87% branches / 75.16% functions; **29** module gates; mutation 11/11; abort-signal 5× stable.
+
+## Batch 7 (v1.10.0) — closed
+
+| Severity | Seam | Fix / evidence |
+|---|---|---|
+| P1 | `withFileLock` failed open and TTL could steal live locks | Strict default: acquisition failure throws `FileLockError`, critical section not run; explicit `bestEffort:true` opt-in; owner `{pid,host,token,acquiredAt}`; same-host live pid never stolen by TTL; release only own token. Tests: strict/live/ttl/bestEffort/token + old stale/serial. |
+| P1 | No cost ceiling (only step/wall/token) | `runtime/cost.ts` + `cost` config: per-model pricing, conservative fallback, maxTurnUsd 1 / maxSessionUsd 10 / maxDailyUsd 25 (env override); queryLoop accumulates prompt/completion/cache cost and stops before tools/next call; `persistentUsage.cost` persists and daily bucket rolls; `TURN_LIMIT_EXCEEDED` includes costUsd. Tests: math/cache/env/day rollover/queryLoop stop. Residual: planning estimates; override prices for exactness. |
+| P1 | Config keys unread; bashSandbox cwd fixed at process.cwd | `toolAliases` applied in `resolveToolFqn`; `virtualization.bash.enabled` blocks bash; `bash.timeoutMs` default; bash cwd + `BashSandbox` root follow selected workspace and rebuild on `workspace_set`; dead `contextMerge` + orphaned `src/types/context.ts` removed. Tests: alias/disabled/cwd. |
+
+## Still open after v1.10.0
+
+- **rewind durability**: still memory-only + audit append; no transcript boundary/truncate and no file snapshots.
+- **Empty catches**: ~234 AST-count empty catch clauses; only group write/lock paths improved; critical archive/storage/checkpoint/indexer failure reporting not yet addressed.
+- **WeChat full shared runtime**: read-only allowlist contains the RCE; still separate loop; no shared ToolBatch/cost/permission for writes.
+- **Classifier central fail-closed** and complete Windows/PowerShell parsing; OS sandboxing is the real boundary.
+- RuntimeState full per-instance DI + seam reset helpers; shell secret reads/redaction breadth; TLS certificate pinning.
+
+## Verification (v1.10.0)
+
+- `tests2`: 469 tests / 469 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0 (blocking); soak 120+20 pass.
+- Coverage: 78.73% lines / 75.21% branches / 75.43% functions; **31** module gates; mutation 11/11.

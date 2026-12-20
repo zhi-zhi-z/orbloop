@@ -87,7 +87,6 @@ export function getDefaults(): OuroborosConfig {
     },
     skillImports: [],
     toolAliases: {},
-    contextMerge: { strategy: "append" },
     garbageCollection: {
       sweepIntervalMinutes: 60,
       sessionRetentionDays: 30,
@@ -113,6 +112,14 @@ export function getDefaults(): OuroborosConfig {
     recipes: {
       autoLearn: true,
       sessionAutoLearn: true, // summarize the whole session into recipes at exit
+    },
+    // Conservative planning prices; override cost.pricing for exact model prices.
+    cost: {
+      pricing: {},
+      fallback: { inputPerMillion: 2, outputPerMillion: 8, cacheHitPerMillion: 0.2, cacheMissPerMillion: 2 },
+      maxTurnUsd: 1,
+      maxSessionUsd: 10,
+      maxDailyUsd: 25,
     },
   };
 }

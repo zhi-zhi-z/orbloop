@@ -5,6 +5,12 @@
 
 import type { ToolFQN, ParsedFQN } from "../types/tools.js";
 
+/** Apply config `toolAliases` (accepts underscore or colon spellings). */
+export function resolveToolAlias(name: string, aliases?: Record<string, string> | null): string {
+  if (!aliases) return name;
+  return aliases[name] ?? aliases[name.replace(/:/g, "_")] ?? aliases[name.replace(/_/g, ":")] ?? name;
+}
+
 /**
  * Parse a ToolFQN into its parts.
  * "ouroboros:read" → { namespace: "ouroboros", toolName: "read" }

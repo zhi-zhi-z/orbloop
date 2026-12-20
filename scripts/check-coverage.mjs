@@ -46,6 +46,8 @@ export const THRESHOLDS = {
   "src/security/secrets.ts": { lines: 90, branches: 70, functions: 95 },
   "src/wechat/headless-loop.ts": { lines: 90, branches: 55, functions: 95 },
   "src/wechat/headless-policy.ts": { lines: 95, branches: 90, functions: 95 },
+  "src/runtime/cost.ts": { lines: 95, branches: 80, functions: 95 },
+  "src/coordination/file-lock.ts": { lines: 75, branches: 60, functions: 70 },
 };
 
 function normalizePath(p) {

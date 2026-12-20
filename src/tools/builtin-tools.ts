@@ -183,8 +183,15 @@ function redact(s: string): string {
 
 // ---- P1-D: bash classifier + workspace write gate (wired from repl.ts) ----
 let bashClassifier: ((cmd: string) => { class: string; reason?: string }) | null = null;
+let bashDefaultTimeoutMs = 120_000;
+let bashEnabled = true;
 export function setBashClassifier(fn: ((cmd: string) => { class: string; reason?: string }) | null): void {
   bashClassifier = fn;
+}
+/** Wire config virtualization.bash.{enabled,timeoutMs} into the builtin bash tool. */
+export function configureBashRuntime(opts: { enabled?: boolean; timeoutMs?: number }): void {
+  if (typeof opts.enabled === "boolean") bashEnabled = opts.enabled;
+  if (typeof opts.timeoutMs === "number" && Number.isFinite(opts.timeoutMs) && opts.timeoutMs >= 1000) bashDefaultTimeoutMs = opts.timeoutMs;
 }
 /** Current bash classifier result for a command (used by tool-batch caution surfacing). */
 export function classifyBashCommand(cmd: string): { class: string; reason?: string } | null {
@@ -477,7 +484,8 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
     execute: async (a: any, ctx?: any) => {
       const cmd = a.command as string;
       const desc = (a.description as string) || cmd.slice(0, 60);
-      const cwd = (a.cwd as string) || process.cwd();
+      if (!bashEnabled) return { success: false, output: "", error: "BLOCKED: bash is disabled by config (virtualization.bash.enabled=false)" };
+      const cwd = (a.cwd as string) || getSelectedWorkspace() || getWorkspaceRoot();
 
       // Safety: classify via BashSandbox (rules merged with config permissions.dangerousCommands)
       if (bashClassifier) {
@@ -489,7 +497,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
 
       return new Promise((resolve) => {
         const startTime = performance.now();
-        const requestedTimeout = (a.timeout as number) || 120000; // no max — LLM decides
+        const requestedTimeout = (a.timeout as number) || bashDefaultTimeoutMs; // config default; explicit per-call arg still allowed
         const IDLE_TIMEOUT = 60000; // 1 min silence = stuck
         const STALL_TIMEOUT = 30000; // 30s of <100B/s = stalled
         const chunks: Buffer[] = [];
