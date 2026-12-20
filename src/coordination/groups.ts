@@ -514,7 +514,7 @@ export function getMembershipBySessionId(sessionId: string): Membership | null {
 // ---- cross-group gate predicate ------------------------------------------------
 
 /** ask/send_message (both namespace aliases) whose execution is gated on the target's group. */
-export const CROSS_GROUP_TOOLS: ReadonlySet<string> = new Set([
+const CROSS_GROUP_TOOLS: ReadonlySet<string> = new Set([
   "ouroboros:ask",
   "claude-code:ask",
   "ouroboros:send_message",

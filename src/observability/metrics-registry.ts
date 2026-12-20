@@ -14,15 +14,15 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, s
 import { join } from "node:path";
 import { percentile, type TelemetryMetrics } from "./telemetry.js";
 
-export const METRICS_SNAPSHOT_SCHEMA = 1;
+const METRICS_SNAPSHOT_SCHEMA = 1;
 /** Same heartbeat staleness threshold as Blackboard (90s). */
-export const INSTANCE_STALE_MS = 90_000;
+const INSTANCE_STALE_MS = 90_000;
 /** Keep a just-exited instance visible for a short grace period. */
-export const INSTANCE_EXITED_GRACE_MS = 5 * 60_000;
+const INSTANCE_EXITED_GRACE_MS = 5 * 60_000;
 /** Dead instances' metrics files are pruned after this age. */
 export const METRICS_STALE_TTL_MS = 24 * 60 * 60 * 1000;
 
-export interface LatencySamples {
+interface LatencySamples {
   llm: number[];
   tools: number[];
 }
@@ -56,7 +56,7 @@ export interface AggregateMetrics extends TelemetryMetrics {
   staleInstances: number;
 }
 
-export interface MetricsInstanceView {
+interface MetricsInstanceView {
   sessionId: string;
   name: string;
   device: string;

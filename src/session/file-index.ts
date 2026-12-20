@@ -756,7 +756,7 @@ export function listSessionFiles(sessionId: string, transcriptPath?: string): Se
 }
 
 /** Test seam — clear all cached state. */
-export function resetFileIndexForTest(): void {
+function resetFileIndexForTest(): void {
   sessions.clear();
   bindings.clear();
   hashCache.clear();

@@ -5,7 +5,7 @@
 
 // ---- Chunk ------------------------------------------------------------------
 
-export type ChunkType =
+type ChunkType =
   | "text_delta"
   | "tool_use_start"
   | "tool_use_delta"
@@ -91,7 +91,7 @@ export interface LlmMessage {
   toolCalls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
 }
 
-export type LlmContentBlock =
+type LlmContentBlock =
   | { type: "text"; text: string }
   | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> }
   | { type: "tool_result"; toolUseId: string; content: string };
@@ -104,7 +104,7 @@ export interface LlmTool {
 
 // ---- Call Result ------------------------------------------------------------
 
-export interface LlmCallResult {
+interface LlmCallResult {
   text: string;
   toolCalls: ParsedToolCall[];
   finishReason: "stop" | "tool_calls" | "length" | "error";
@@ -115,7 +115,7 @@ export interface LlmCallResult {
   };
 }
 
-export interface ParsedToolCall {
+interface ParsedToolCall {
   id: string;
   name: string;
   args: Record<string, unknown>;

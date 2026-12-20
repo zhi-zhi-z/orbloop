@@ -9,9 +9,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TaskEntry } from "../types/orchestration.js";
 
-export type TodoStatus = "pending" | "in_progress" | "completed" | "cancelled";
+type TodoStatus = "pending" | "in_progress" | "completed" | "cancelled";
 
-export interface TodoSnapshot {
+interface TodoSnapshot {
   id: number;
   content: string;
   status: TodoStatus;

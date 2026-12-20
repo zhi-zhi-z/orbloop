@@ -73,7 +73,7 @@ export function getWorkspaceRoot(): string {
  *  exist yet, resolve the nearest existing ancestor and append the tail, so a
  *  junction/symlink parent cannot make a lexical "inside workspace" path point
  *  outside. */
-export function canonicalPath(p: string): string {
+function canonicalPath(p: string): string {
   let expanded = p.trim();
   if (expanded === "~") expanded = homedir();
   else if (expanded.startsWith("~/") || expanded.startsWith("~\\")) {

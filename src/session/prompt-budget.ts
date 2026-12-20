@@ -20,7 +20,7 @@ export interface PromptSection {
   priority?: number;
 }
 
-export interface PackedSection {
+interface PackedSection {
   name: string;
   truncated: boolean;
   /** true when there was not even room for the title — the whole section is gone. */

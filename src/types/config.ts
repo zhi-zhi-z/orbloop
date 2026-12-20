@@ -10,11 +10,11 @@ import type { ThinkingMode } from "../llm/types.js";
 
 export type ColorLevel = 16 | 256 | "truecolor";
 export type PermissionMode = "ask" | "accept-edits" | "bypass";
-export type ThemeVariant = "dark" | "light";
+type ThemeVariant = "dark" | "light";
 
 // ---- Phase 3: Provider & Model Config ---------------------------------------
 
-export type ProviderType = "openai" | "anthropic" | "ollama" | "deepseek";
+type ProviderType = "openai" | "anthropic" | "ollama" | "deepseek";
 
 export interface ProviderConfig {
   name: string;            // "deepseek"
@@ -24,7 +24,7 @@ export interface ProviderConfig {
   models: string[];        // ["deepseek-v4-flash", "deepseek-v4-pro"]
 }
 
-export interface ModelOverride {
+interface ModelOverride {
   provider: string;        // "deepseek"
   model: string;           // "deepseek-v4-pro"
   temperature?: number;
@@ -41,7 +41,7 @@ export interface ModelOverride {
 }
 
 // Legacy: keep old ModelConfig for backward compat, auto-converted to ProviderConfig
-export interface ModelConfig {
+interface ModelConfig {
   provider: string;
   model: string;
   temperature: number;
@@ -54,7 +54,7 @@ export interface ModelConfig {
   thinking?: ThinkingMode;
 }
 
-export interface TerminalConfig {
+interface TerminalConfig {
   theme: ThemeVariant;
   colorLevel: ColorLevel | "auto";
   animation: boolean;
@@ -67,25 +67,25 @@ export interface TerminalConfig {
   };
 }
 
-export interface PermissionsConfig {
+interface PermissionsConfig {
   defaultMode: PermissionMode;
   dangerousCommands: string[];
 }
 
-export interface AgentsConfig {
+interface AgentsConfig {
   dir: string;
   defaultCoordinator: string;
   defaultWorkerBudget: BudgetSpec;
   defaultCoordinatorBudget: BudgetSpec;
 }
 
-export interface StorageConfig {
+interface StorageConfig {
   sessionsDir: string;
   transcriptFormat: "jsonl";
   maxSessionSizeBytes: number;
 }
 
-export interface GcConfig {
+interface GcConfig {
   /** How often the session/metrics maintenance sweep runs. */
   sweepIntervalMinutes: number;
   /** Inactive sessions older than this (beyond the newest keepRecentSessions) are moved to trash. 0 disables age GC. */
@@ -100,20 +100,23 @@ export interface GcConfig {
   trashRetentionHours: number;
 }
 
-export interface ContextMergeConfig {
+interface ContextMergeConfig {
   strategy: ContextMergeStrategy;
   fieldStrategies?: Record<string, ContextMergeStrategy>;
 }
 
-export type PromptInjectionMode = "tag" | "strip" | "off";
+type PromptInjectionMode = "tag" | "strip" | "off";
 
-export interface SecurityConfig {
+interface SecurityConfig {
   workspaceRoot?: string;            // agent-visible workspace; writes outside need permission
   allowedWritePaths?: string[];      // prefix-matched paths allowed even outside workspaceRoot
   promptInjection?: PromptInjectionMode; // how to handle suspected prompt-injection in external content
+  /** Bash caution policy: confirm (default: explicit approval even in bypass),
+   *  warn (advisory only) or block (hard deny). Env: OUROBOROS_CAUTION_POLICY. */
+  cautionPolicy?: "warn" | "confirm" | "block";
 }
 
-export interface RecipesConfig {
+interface RecipesConfig {
   autoLearn?: boolean; // auto-learn a recipe after complex tasks (default true)
   sessionAutoLearn?: boolean; // summarize the whole session into recipes at exit (default true)
 }

@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { Script, createContext } from "node:vm";
 import type { HookRegistry, HookResult } from "./registry.js";
 
-export interface PluginManifest {
+interface PluginManifest {
   name: string;
   version: string;
   hooks: Array<{

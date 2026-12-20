@@ -1,11 +1,17 @@
 {
   "entry": [
-    "src/repl.ts",
     "src/engine.ts",
     "src/wechat-bot.ts",
     "scripts/**/*.mjs",
     "tests2/**/*.ts",
     "tests/**/*.ts"
   ],
-  "project": ["src/**/*.ts", "tests2/**/*.ts", "tests/**/*.ts"]
+  "project": [
+    "src/**/*.ts",
+    "tests2/**/*.ts",
+    "tests/**/*.ts"
+  ],
+  "ignoreBinaries": [
+    "cloudflared"
+  ]
 }

@@ -21,7 +21,7 @@ import { textOf } from "../llm/content-text.js";
  * the old 100KB generic threshold was unreachable because sanitizeToolOutput()
  * already clipped every result to 8000 chars.
  */
-export const L1_TOOL_RESULT_MIN_CHARS = 5000;
+const L1_TOOL_RESULT_MIN_CHARS = 5000;
 
 export interface TruncationResult {
   content: string;
@@ -440,7 +440,7 @@ export function checkAndCompress(
 
 // ---- Live pipeline: L1 → L2 → L3 → L4 → L5 --------------------------------
 
-export type CompressionLayer = "L1" | "L2" | "L3" | "L4" | "L5";
+type CompressionLayer = "L1" | "L2" | "L3" | "L4" | "L5";
 
 export interface CompressionEvent {
   layer: CompressionLayer;
@@ -660,7 +660,7 @@ export function microcompact(
 // Layer 4: Context Collapse — Group episodes into summary nodes (Phase 4)
 // =============================================================================
 
-export interface CollapsedEpisode {
+interface CollapsedEpisode {
   index: number;
   summary: string;
   originalRange: { start: number; end: number };

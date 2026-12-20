@@ -35,7 +35,7 @@ export interface TokenUsage {
   totalTokens: number;
 }
 
-export interface TranscriptEntry {
+interface TranscriptEntry {
   line: number;
   event: Record<string, unknown>; // full event object, serialized
   writtenAt: string;             // ISO 8601

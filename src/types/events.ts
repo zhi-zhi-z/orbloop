@@ -40,7 +40,7 @@ export type EventType =
   | "VIRTUALIZATION_BLOCKED";
 
 /** Every event on the bus carries this envelope */
-export interface BaseEvent {
+interface BaseEvent {
   eventId: string;       // UUIDv4
   type: EventType;
   timestamp: number;     // performance.now() high-precision
@@ -56,17 +56,17 @@ export interface BaseEvent {
 
 // ---- Phase 1 events (unchanged) ---------------------------------------------
 
-export interface UserInputEvent extends BaseEvent {
+interface UserInputEvent extends BaseEvent {
   type: "USER_INPUT";
   payload: { text: string; raw: string };
 }
 
-export interface LlmChunkEvent extends BaseEvent {
+interface LlmChunkEvent extends BaseEvent {
   type: "LLM_CHUNK";
   payload: { delta: string; index: number };
 }
 
-export interface LlmResponseCompleteEvent extends BaseEvent {
+interface LlmResponseCompleteEvent extends BaseEvent {
   type: "LLM_RESPONSE_COMPLETE";
   payload: {
     fullText: string;
@@ -75,7 +75,7 @@ export interface LlmResponseCompleteEvent extends BaseEvent {
   };
 }
 
-export interface ToolCallEvent extends BaseEvent {
+interface ToolCallEvent extends BaseEvent {
   type: "TOOL_CALL";
   payload: {
     toolCallId: string;
@@ -87,7 +87,7 @@ export interface ToolCallEvent extends BaseEvent {
   };
 }
 
-export interface ToolResultEvent extends BaseEvent {
+interface ToolResultEvent extends BaseEvent {
   type: "TOOL_RESULT";
   payload: {
     toolCallId: string;
@@ -97,7 +97,7 @@ export interface ToolResultEvent extends BaseEvent {
   };
 }
 
-export interface PermissionRequestEvent extends BaseEvent {
+interface PermissionRequestEvent extends BaseEvent {
   type: "PERMISSION_REQUEST";
   payload: {
     permissionId: string;
@@ -110,7 +110,7 @@ export interface PermissionRequestEvent extends BaseEvent {
   };
 }
 
-export interface PermissionResolvedEvent extends BaseEvent {
+interface PermissionResolvedEvent extends BaseEvent {
   type: "PERMISSION_RESOLVED";
   payload: {
     permissionId: string;
@@ -119,7 +119,7 @@ export interface PermissionResolvedEvent extends BaseEvent {
   };
 }
 
-export interface SystemErrorEvent extends BaseEvent {
+interface SystemErrorEvent extends BaseEvent {
   type: "SYSTEM_ERROR";
   payload: {
     code: string;
@@ -129,7 +129,7 @@ export interface SystemErrorEvent extends BaseEvent {
   };
 }
 
-export interface AgentStuckEvent extends BaseEvent {
+interface AgentStuckEvent extends BaseEvent {
   type: "AGENT_STUCK";
   payload: {
     agentId: string;
@@ -139,7 +139,7 @@ export interface AgentStuckEvent extends BaseEvent {
   };
 }
 
-export interface LlmInvalidRequestEvent extends BaseEvent {
+interface LlmInvalidRequestEvent extends BaseEvent {
   type: "LLM_INVALID_REQUEST";
   payload: {
     kind: string;
@@ -149,7 +149,7 @@ export interface LlmInvalidRequestEvent extends BaseEvent {
   };
 }
 
-export interface ConfigReloadEvent extends BaseEvent {
+interface ConfigReloadEvent extends BaseEvent {
   type: "CONFIG_RELOAD";
   payload: {
     source: "project" | "user" | "system";
@@ -162,12 +162,12 @@ export interface TerminalResizeEvent extends BaseEvent {
   payload: { width: number; height: number };
 }
 
-export interface InterruptRequestEvent extends BaseEvent {
+interface InterruptRequestEvent extends BaseEvent {
   type: "INTERRUPT_REQUEST";
   payload: { count: number };
 }
 
-export interface RenderMarkdownEvent extends BaseEvent {
+interface RenderMarkdownEvent extends BaseEvent {
   type: "RENDER_MARKDOWN";
   payload: {
     markdown: string;
@@ -177,7 +177,7 @@ export interface RenderMarkdownEvent extends BaseEvent {
   };
 }
 
-export interface RenderOverlayEvent extends BaseEvent {
+interface RenderOverlayEvent extends BaseEvent {
   type: "RENDER_OVERLAY";
   payload: {
     visible: boolean;
@@ -191,7 +191,7 @@ export interface RenderOverlayEvent extends BaseEvent {
   };
 }
 
-export interface RenderStatusEvent extends BaseEvent {
+interface RenderStatusEvent extends BaseEvent {
   type: "RENDER_STATUS";
   payload: {
     state: string;
@@ -204,7 +204,7 @@ export interface RenderStatusEvent extends BaseEvent {
   };
 }
 
-export interface StateChangeEvent extends BaseEvent {
+interface StateChangeEvent extends BaseEvent {
   type: "STATE_CHANGE";
   payload: {
     previous: string;
@@ -215,7 +215,7 @@ export interface StateChangeEvent extends BaseEvent {
   };
 }
 
-export interface SessionStartEvent extends BaseEvent {
+interface SessionStartEvent extends BaseEvent {
   type: "SESSION_START";
   payload: {
     sessionId: string;
@@ -224,7 +224,7 @@ export interface SessionStartEvent extends BaseEvent {
   };
 }
 
-export interface SessionEndEvent extends BaseEvent {
+interface SessionEndEvent extends BaseEvent {
   type: "SESSION_END";
   payload: {
     reason: "user_exit" | "error" | "interrupt" | "sigterm";
@@ -234,7 +234,7 @@ export interface SessionEndEvent extends BaseEvent {
 
 // ---- Phase 2: Multi-Agent Events --------------------------------------------
 
-export interface AgentSpawnedEvent extends BaseEvent {
+interface AgentSpawnedEvent extends BaseEvent {
   type: "AGENT_SPAWNED";
   payload: {
     instanceId: string;
@@ -245,7 +245,7 @@ export interface AgentSpawnedEvent extends BaseEvent {
   };
 }
 
-export interface AgentTerminatedEvent extends BaseEvent {
+interface AgentTerminatedEvent extends BaseEvent {
   type: "AGENT_TERMINATED";
   payload: {
     instanceId: string;
@@ -256,7 +256,7 @@ export interface AgentTerminatedEvent extends BaseEvent {
   };
 }
 
-export interface DelegateEvent extends BaseEvent {
+interface DelegateEvent extends BaseEvent {
   type: "DELEGATE";
   payload: {
     taskId: string;
@@ -268,7 +268,7 @@ export interface DelegateEvent extends BaseEvent {
   };
 }
 
-export interface ResultReportEvent extends BaseEvent {
+interface ResultReportEvent extends BaseEvent {
   type: "RESULT_REPORT";
   payload: {
     taskId: string;
@@ -282,7 +282,7 @@ export interface ResultReportEvent extends BaseEvent {
   };
 }
 
-export interface BudgetExceededEvent extends BaseEvent {
+interface BudgetExceededEvent extends BaseEvent {
   type: "BUDGET_EXCEEDED";
   payload: {
     agentInstanceId: string;
@@ -292,7 +292,7 @@ export interface BudgetExceededEvent extends BaseEvent {
   };
 }
 
-export interface SharedStateChangedEvent extends BaseEvent {
+interface SharedStateChangedEvent extends BaseEvent {
   type: "SHARED_STATE_CHANGED";
   payload: {
     key: string;
@@ -302,7 +302,7 @@ export interface SharedStateChangedEvent extends BaseEvent {
   };
 }
 
-export interface SkillLoadFailedEvent extends BaseEvent {
+interface SkillLoadFailedEvent extends BaseEvent {
   type: "SKILL_LOAD_FAILED";
   payload: {
     path: string;
@@ -311,7 +311,7 @@ export interface SkillLoadFailedEvent extends BaseEvent {
   };
 }
 
-export interface SkillConflictEvent extends BaseEvent {
+interface SkillConflictEvent extends BaseEvent {
   type: "SKILL_CONFLICT";
   payload: {
     agentName: string;
@@ -321,7 +321,7 @@ export interface SkillConflictEvent extends BaseEvent {
   };
 }
 
-export interface EnvCompatWarningEvent extends BaseEvent {
+interface EnvCompatWarningEvent extends BaseEvent {
   type: "ENV_COMPAT_WARNING";
   payload: {
     adapter: string;
@@ -330,7 +330,7 @@ export interface EnvCompatWarningEvent extends BaseEvent {
   };
 }
 
-export interface TopicPublishEvent extends BaseEvent {
+interface TopicPublishEvent extends BaseEvent {
   type: "TOPIC_PUBLISH";
   payload: {
     topic: string;
@@ -340,17 +340,17 @@ export interface TopicPublishEvent extends BaseEvent {
 
 // ---- Phase 5 events ---------------------------------------------------------
 
-export interface McpServerConnectedEvent extends BaseEvent {
+interface McpServerConnectedEvent extends BaseEvent {
   type: "MCP_SERVER_CONNECTED";
   payload: { serverName: string; toolCount: number };
 }
 
-export interface McpServerDisconnectedEvent extends BaseEvent {
+interface McpServerDisconnectedEvent extends BaseEvent {
   type: "MCP_SERVER_DISCONNECTED";
   payload: { serverName: string; reason: string };
 }
 
-export interface VirtualizationBlockedEvent extends BaseEvent {
+interface VirtualizationBlockedEvent extends BaseEvent {
   type: "VIRTUALIZATION_BLOCKED";
   payload: { resource: string; reason: string; agentId: string };
 }
@@ -393,4 +393,4 @@ export type OuroborosEvent =
   | McpServerDisconnectedEvent
   | VirtualizationBlockedEvent;
 
-export type EventHandler<T extends OuroborosEvent = OuroborosEvent> = (event: T) => void | Promise<void>;
+type EventHandler<T extends OuroborosEvent = OuroborosEvent> = (event: T) => void | Promise<void>;

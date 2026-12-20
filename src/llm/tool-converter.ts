@@ -11,7 +11,7 @@ import type { LlmTool } from "./types.js";
  * OpenAI/DeepSeek only allows [a-zA-Z0-9_-] in function names.
  * We replace colons with underscores and maintain a reverse mapping.
  */
-export function sanitizeToolName(fqn: string): string {
+function sanitizeToolName(fqn: string): string {
   return fqn.replace(/:/g, "_");
 }
 

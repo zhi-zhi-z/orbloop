@@ -10,13 +10,13 @@ import { readFileSync } from "node:fs";
 import type { WorkflowManifest } from "../types/workflow.js";
 import { slugify, saveExecutionRecipe, normalizeToolFqn } from "./recipe-save.js";
 
-export interface TurnAnalysis {
+interface TurnAnalysis {
   toolCallCount: number;
   toolFqns: string[];
 }
 
 /** Count tool calls + collect the distinct ouroboros fqns used in a turn. */
-export function analyzeTurn(turnMessages: any[]): TurnAnalysis {
+function analyzeTurn(turnMessages: any[]): TurnAnalysis {
   let toolCallCount = 0;
   const fqns = new Set<string>();
   for (const m of turnMessages) {
@@ -32,7 +32,7 @@ export function analyzeTurn(turnMessages: any[]): TurnAnalysis {
 }
 
 /** Marker written at the top of every auto-learned recipe YAML. */
-export const AUTO_MARKER = "# auto-learned by ouroboros";
+const AUTO_MARKER = "# auto-learned by ouroboros";
 
 /** True if the recipe file was written by the auto-learn machinery. */
 export function isAutoLearned(manifest: WorkflowManifest): boolean {
@@ -44,7 +44,7 @@ export function isAutoLearned(manifest: WorkflowManifest): boolean {
 }
 
 /** First sentence of the input (cut at sentence punctuation), truncated. */
-export function recipeNameFrom(input: string, max = 30): string {
+function recipeNameFrom(input: string, max = 30): string {
   const first = input.split(/[，。！？;；,]/)[0].trim();
   return (first || input).slice(0, max);
 }

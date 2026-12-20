@@ -62,6 +62,7 @@ test("hardened module set stays covered by gates", () => {
     "src/security/egress.ts",
     "src/mcp/policy.ts",
     "src/cli/skill-installer.ts",
+    "src/security/caution-policy.ts",
   ]) {
     assert.ok(required in THRESHOLDS, `${required} must have a coverage gate`);
   }

@@ -6,7 +6,7 @@ import { readFile, writeFile, mkdir, readdir, stat, access } from "node:fs/promi
 import { constants } from "node:fs";
 import { join, resolve, normalize } from "node:path";
 
-export interface FsVirtualization {
+interface FsVirtualization {
   readFile(path: string): Promise<string>;
   writeFile(path: string, content: string, agentId?: string): Promise<void>;
   mkdir(path: string): Promise<void>;
@@ -159,7 +159,7 @@ export class VirtualFileSystem implements FsVirtualization {
 }
 
 /** Singleton passthrough for legacy compatibility */
-export const realFs: VirtualFileSystem = new VirtualFileSystem(process.cwd());
+const realFs: VirtualFileSystem = new VirtualFileSystem(process.cwd());
 
 // ---- Phase 5: Secret Redaction -----------------------------------------------
 
@@ -176,7 +176,7 @@ const SECRET_PATTERNS = [
  * Redact known secret patterns from content.
  * Replaces matched secrets with [REDACTED].
  */
-export function redactSecrets(content: string): string {
+function redactSecrets(content: string): string {
   let result = content;
   for (const pattern of SECRET_PATTERNS) {
     result = result.replace(pattern, (match, prefix?: string, secret?: string, suffix?: string) => {

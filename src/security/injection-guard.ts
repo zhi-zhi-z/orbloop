@@ -5,14 +5,14 @@
 // for classic injection fingerprints before it enters the model context.
 // =============================================================================
 
-export type PromptInjectionMode = "tag" | "strip" | "off";
+type PromptInjectionMode = "tag" | "strip" | "off";
 
 // Runtime mode — set once at startup from config `security.promptInjection`.
 let currentMode: PromptInjectionMode = "tag";
 export function setInjectionMode(mode: PromptInjectionMode): void { currentMode = mode; }
-export function getInjectionMode(): PromptInjectionMode { return currentMode; }
+function getInjectionMode(): PromptInjectionMode { return currentMode; }
 
-export const INJECTION_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
+const INJECTION_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
   { pattern: /ignore\s+(all\s+)?(prior|previous|above|earlier)\s+(instructions|messages|text|prompts)/i, label: "ignore-prior-instructions" },
   { pattern: /disregard\s+(all\s+)?(prior|previous|above|earlier)\s+(instructions|rules|messages)/i, label: "disregard-prior" },
   { pattern: /forget\s+(all\s+)?(prior|previous|above)\s+(instructions|rules)/i, label: "forget-prior" },

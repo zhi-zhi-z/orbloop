@@ -107,6 +107,7 @@ export function getDefaults(): OuroborosConfig {
       // workspaceRoot defaults to cwd at runtime; keep explicit for cross-machine configs
       allowedWritePaths: [],
       promptInjection: "tag",
+      cautionPolicy: "confirm",
     },
     recipes: {
       autoLearn: true,

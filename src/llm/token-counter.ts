@@ -95,7 +95,7 @@ export function estimateTokenCount(
 export const COMPRESSION_TRIGGER_RATIO = 0.85;
 
 /** Environment overrides may never push the trigger above this share of a window. */
-export const COMPRESSION_TRIGGER_CEILING_RATIO = 0.95;
+const COMPRESSION_TRIGGER_CEILING_RATIO = 0.95;
 
 /**
  * Trigger line for one model window. L1 (lossless truncation) and L2 (summary)

@@ -76,3 +76,25 @@ third-party penetration test.
 - Coverage: 78.13% lines / 74.82% branches / 74.59% functions; **24** module gates pass (added `security/egress.ts`, `mcp/policy.ts`, `cli/skill-installer.ts`).
 - `test:mutation`: 11/11 killed.
 - New/updated tests: `tests2/security-p1.test.ts` (7), runtime-state Phase 5c checks (+2), golden fixture refreshed for the intentional docker tool-description change.
+
+## Batch 3 (v1.6.0) — closed
+
+| Severity | Seam | Fix / evidence |
+|---|---|---|
+| P1 | Dead code/export drift (6 unused files / 45 value exports / 120 type exports baseline) | Deleted 6 unused files (701 lines); removed unused value/type exports; removed `@types/figlet`; checked-in `knip.json`, `npm run dead:check` and advisory CI step; **dead:check = 0**. See [dead-code-baseline-2026-12-20.md](dead-code-baseline-2026-12-20.md). |
+| P1 | Caution only advisory + `>` redirection made every write caution | Refined `CAUTION_PATTERNS`: redirects are safe again; publish/deprecate, docker rm/prune, recursive `rm -rf`, `git clean -f*`, `git branch -D` are caution. New `security.cautionPolicy` (`confirm` default / `warn` / `block`, env `OUROBOROS_CAUTION_POLICY`); `confirm` requires explicit approval even under bypass/accept-edits/cache and non-TTY denies; `warn` restores old bypass semantics; `block` hard-denies. Tests: policy defaults/env, classification and bypass integration. |
+| P2 | DNS rebinding between `validateOutboundUrl` and fetch | `safeFetchText` now uses a pinned `http`/`https` request to the validated IP (custom `lookup`), no second DNS answer can redirect the connection; redirect hops revalidate and re-pin; `Accept-Encoding: identity`; byte cap. Egress tests assert pinned address is returned. |
+
+## Still open after v1.6.0
+
+- RuntimeState is still a module-level singleton filled by `bootstrap()` (ReadyRuntimeState boundary cast); full constructor/context DI threading and reset-helper removal not done.
+- Error classification/recovery/backoff remains in `queryLoop`; extraction not done.
+- Secret-file policy: redaction is pattern-based; `.env`-like files remain readable through tools (redacted where patterns match); no deny-by-default secret file policy.
+- TLS/certificate details of the pinned request rely on Node defaults; no explicit pinned-IP certificate pinning; redirect count capped at 5.
+- Remaining 5 N/A skips (scout / task-tree / workflow pitfalls); dead:check advisory, not blocking yet.
+
+## Verification (v1.6.0)
+
+- `tests2`: 454 tests / 449 pass / 5 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` (src + tests) clean; `npm run dead:check` = 0.
+- `test:soak`: 120 turns + 20 group cycles pass.
+- Coverage: 78.30% lines / 74.80% branches / 74.90% functions; **25** module gates pass (`security/caution-policy.ts` added); mutation 11/11 killed; pinned-DNS tests added (`tests2/security-p1.test.ts` 8 tests).

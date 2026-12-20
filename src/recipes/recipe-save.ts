@@ -112,7 +112,7 @@ export function saveRecipeFromTrace(
  * assistant message that used tools becomes one step, so a real multi-step
  * workflow emerges from one complex turn.
  */
-export function generateDraftFromExecution(
+function generateDraftFromExecution(
   turnMessages: any[],
   name: string,
   description: string,

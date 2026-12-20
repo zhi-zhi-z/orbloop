@@ -14,7 +14,7 @@ function getSecret(): string { return process.env["WECHAT_SECRET"] || ""; }
 
 // ---- Token ----
 
-export async function getAccessToken(): Promise<string> {
+async function getAccessToken(): Promise<string> {
   if (_tokenCache && Date.now() < _tokenCache.expiresAt - 300_000) return _tokenCache.token;
   const corpId = getCorpId(); const secret = getSecret();
   if (!corpId || !secret) throw new Error("WECHAT_CORP_ID / WECHAT_SECRET not configured");
@@ -46,7 +46,7 @@ export async function uploadMedia(type: MediaType, filePath: string, filename?: 
   return j.media_id;
 }
 
-export async function uploadImage(buf: Buffer, filename?: string): Promise<string> {
+async function uploadImage(buf: Buffer, filename?: string): Promise<string> {
   const token = await getAccessToken();
   const url = `${API_BASE}/media/upload?access_token=${token}&type=image`;
   const form = new FormData();
@@ -85,27 +85,27 @@ export async function sendFile(toUser: string, mediaId: string): Promise<void> {
   await sendMsg({ touser: toUser, msgtype: "file", agentid: getAgentId(), file: { media_id: mediaId }, safe: 0 });
 }
 
-export async function sendVoice(toUser: string, mediaId: string): Promise<void> {
+async function sendVoice(toUser: string, mediaId: string): Promise<void> {
   await sendMsg({ touser: toUser, msgtype: "voice", agentid: getAgentId(), voice: { media_id: mediaId }, safe: 0 });
 }
 
-export async function sendVideo(toUser: string, mediaId: string, title?: string, desc?: string): Promise<void> {
+async function sendVideo(toUser: string, mediaId: string, title?: string, desc?: string): Promise<void> {
   await sendMsg({ touser: toUser, msgtype: "video", agentid: getAgentId(), video: { media_id: mediaId, title: title || "", description: desc || "" }, safe: 0 });
 }
 
-export interface Article {
+interface Article {
   title: string; description?: string; url: string; picurl?: string;
 }
 
-export async function sendNews(toUser: string, articles: Article[]): Promise<void> {
+async function sendNews(toUser: string, articles: Article[]): Promise<void> {
   await sendMsg({ touser: toUser, msgtype: "news", agentid: getAgentId(), news: { articles: articles.slice(0, 8) }, safe: 0 });
 }
 
-export async function sendTextCard(toUser: string, title: string, description: string, url: string, btntxt?: string): Promise<void> {
+async function sendTextCard(toUser: string, title: string, description: string, url: string, btntxt?: string): Promise<void> {
   await sendMsg({ touser: toUser, msgtype: "textcard", agentid: getAgentId(), textcard: { title, description, url, btntxt: btntxt || "查看详情" }, safe: 0 });
 }
 
-export interface TemplateCard {
+interface TemplateCard {
   card_type: "text_notice" | "news_notice";
   main_title: { title: string; desc?: string };
   emphasis_content?: { title: string; desc?: string };
@@ -115,13 +115,13 @@ export interface TemplateCard {
   card_action?: { type: number; url: string };
 }
 
-export async function sendTemplateCard(toUser: string, card: TemplateCard): Promise<void> {
+async function sendTemplateCard(toUser: string, card: TemplateCard): Promise<void> {
   await sendMsg({ touser: toUser, msgtype: "template_card", agentid: getAgentId(), template_card: card, safe: 0 });
 }
 
 // ---- User Info ----
 
-export async function getUserInfo(userId: string): Promise<{ name: string; department: string[] }> {
+async function getUserInfo(userId: string): Promise<{ name: string; department: string[] }> {
   const token = await getAccessToken();
   const url = `${API_BASE}/user/get?access_token=${token}&userid=${userId}`;
   const r = await fetch(url); const j = await r.json() as any;

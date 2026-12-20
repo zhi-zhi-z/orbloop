@@ -100,7 +100,7 @@ function getDimensions(): [number, number] {
  * Update dimensions (called on SIGWINCH and also periodically).
  * Returns true if dimensions actually changed.
  */
-export function refreshDimensions(): boolean {
+function refreshDimensions(): boolean {
   if (!capabilities) return false;
 
   const [w, h] = getDimensions();
@@ -115,14 +115,14 @@ export function refreshDimensions(): boolean {
   return false;
 }
 
-export function onResize(handler: (caps: TerminalCapabilities) => void): () => void {
+function onResize(handler: (caps: TerminalCapabilities) => void): () => void {
   resizeHandlers.push(handler);
   return () => {
     resizeHandlers = resizeHandlers.filter((h) => h !== handler);
   };
 }
 
-export function getCapabilities(): TerminalCapabilities {
+function getCapabilities(): TerminalCapabilities {
   if (!capabilities) {
     return detectCapabilities();
   }
@@ -132,7 +132,7 @@ export function getCapabilities(): TerminalCapabilities {
 /**
  * Build a TERMINAL_RESIZE event payload
  */
-export function buildResizeEvent(
+function buildResizeEvent(
   caps: TerminalCapabilities,
   eventId: string,
   sessionId: string,

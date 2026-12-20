@@ -40,9 +40,9 @@ export interface SessionGcOptions {
   trashRetentionHours: number;
 }
 
-export type SessionGcAction = "trash-session" | "delete-trash" | "prune-checkpoints" | "warn-oversized";
+type SessionGcAction = "trash-session" | "delete-trash" | "prune-checkpoints" | "warn-oversized";
 
-export interface SessionGcEntry {
+interface SessionGcEntry {
   sessionId: string;
   action: SessionGcAction;
   reason: string;

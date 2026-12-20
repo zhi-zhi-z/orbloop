@@ -50,6 +50,7 @@ import { normalizePermissionMode, permissionModeAutoAllow } from "./security/per
 import { VERSION } from "./version.js";
 import { setSecurityPathsConfig, setSelectedWorkspace, getWorkspaceRoot, isInsideWorkspace, isAllowedOutsideWrite, isSystemWriteBlocked } from "./security/paths.js";
 import { setInjectionMode } from "./security/injection-guard.js";
+import { getCautionPolicy } from "./security/caution-policy.js";
 import { forkSession } from "./session/fork.js";
 import { rewindTo } from "./session/rewind.js";
 import { TaskRegistry } from "./orchestration/task-registry.js";
@@ -201,7 +202,7 @@ function errToChat(msg: string): void {
 /** Wired by src/engine.ts: synchronously pushes an autonomous query onto the
  *  engine's FIFO and pumps it through the full engine protocol — state, tool_use,
  *  done, idle events all reach the desktop. null = CLI, where the controller is inert. */
-export type AutonomyRunner = (input: string, opts?: { source?: "user" | "autonomous" }) => void;
+type AutonomyRunner = (input: string, opts?: { source?: "user" | "autonomous" }) => void;
 export function setAutonomyRunner(runner: AutonomyRunner | null): void {
   runtimeState.services.autonomyRunner = runner;
 }
@@ -736,15 +737,27 @@ function grantJitToken(scope: "one-shot" | "session", tool: string, reason?: str
 }
 
 async function askPermission(toolName: string, args: any, mainRl: readline.Interface, caution?: string): Promise<boolean> {
-  if (caution) ln(`  ${A.y}⚠ Caution: ${caution}${A.R}`);
-  if (runtimeState.permissionCache.has("*")) return true; // allow-all session
-  const key = `${toolName}:${JSON.stringify(args).slice(0, 80)}`;
-  if (runtimeState.permissionCache.has(toolName) || runtimeState.permissionCache.has(key)) return true;
+  const cautionPolicy = caution ? getCautionPolicy(runtimeState.services.config?.security?.cautionPolicy) : null;
+  if (caution) {
+    if (cautionPolicy === "block") {
+      ln(`  ${A.r}⛔ Caution blocked: ${caution}${A.R}`);
+      return false;
+    }
+    ln(`  ${A.y}⚠ Caution: ${caution}${A.R}`);
+  }
+  // v1.6 default: caution commands require an explicit current approval even when
+  // the permission mode/cache would auto-allow. `warn` keeps the old advisory flow.
+  const explicitOnly = cautionPolicy === "confirm";
+  if (!explicitOnly) {
+    if (runtimeState.permissionCache.has("*")) return true; // allow-all session
+    const key = `${toolName}:${JSON.stringify(args).slice(0, 80)}`;
+    if (runtimeState.permissionCache.has(toolName) || runtimeState.permissionCache.has(key)) return true;
+  }
   // Config-driven mode: bypass auto-allows everything; accept-edits auto-allows
   // workspace edit tools. Hard guards (system paths, dangerous bash classifier,
   // group/autonomy gates) still run inside the tool/plan path after this point.
   const auto = permissionModeAutoAllow(runtimeState.permissionMode, toolName);
-  if (auto === true) {
+  if (auto === true && !explicitOnly) {
     if (runtimeState.permissionMode === "bypass") runtimeState.permissionCache.add("*");
     else runtimeState.permissionCache.add(toolName);
     grantJitToken("session", runtimeState.permissionMode === "bypass" ? "*" : toolName.replace(/_/g, ":"), `Permission mode: ${runtimeState.permissionMode}`);
@@ -755,6 +768,11 @@ async function askPermission(toolName: string, args: any, mainRl: readline.Inter
   if (runtimeState.services.permissionDelegate) {
     let decision: PermissionDecision = false;
     try { decision = await runtimeState.services.permissionDelegate(toolName, args); } catch { return false; }
+    if (explicitOnly) {
+      if (decision === false) return false;
+      grantJitToken("one-shot", toolName.replace(/_/g, ":"), "Granted via desktop (caution)");
+      return true;
+    }
     if (decision === "all") { runtimeState.permissionCache.add("*"); grantJitToken("session", "*", "Granted via desktop (all)"); return true; }
     if (decision === "session") { runtimeState.permissionCache.add(toolName); grantJitToken("session", toolName.replace(/_/g, ":"), "Granted via desktop (always)"); return true; }
     if (decision === true) { grantJitToken("one-shot", toolName.replace(/_/g, ":"), "Granted via desktop"); return true; }
@@ -774,7 +792,9 @@ async function askPermission(toolName: string, args: any, mainRl: readline.Inter
   return new Promise((resolve) => {
     const shortName = toolName.replace(/ouroboros_/g, "").replace(/_/g, " ");
     ln(`\n  ${A.y}⚠ Allow${A.R} ${A.w}${shortName}${A.R}? ${A.D}${JSON.stringify(args).slice(0, 80)}${A.R}`);
-    process.stdout.write(`  ${A.y}[y]${A.R}es / ${A.g}[a]${A.R}lways / ${A.B}[A]${A.R}ll / ${A.r}[n]${A.R}o: `);
+    process.stdout.write(explicitOnly
+      ? `  ${A.y}[y]${A.R}es (this once; caution always confirms) / ${A.r}[n]${A.R}o: `
+      : `  ${A.y}[y]${A.R}es / ${A.g}[a]${A.R}lways / ${A.B}[A]${A.R}ll / ${A.r}[n]${A.R}o: `);
     const wasRaw = process.stdin.isRaw;
     process.stdin.setRawMode(true);
     process.stdin.resume();
@@ -790,7 +810,14 @@ async function askPermission(toolName: string, args: any, mainRl: readline.Inter
     const onData = (buf: Buffer) => {
       const ch = buf.toString().trim();
       const first = ch[0] || "";
-      if (first === "A") {
+      if (explicitOnly) {
+        if (first === "y" || first === "a" || first === "A" || first === "\r" || first === "\n" || ch === "") {
+          grantJitToken("one-shot", toolName.replace(/_/g, ":"), `User granted (caution): ${shortName}`);
+          cleanup(true);
+        } else {
+          cleanup(false);
+        }
+      } else if (first === "A") {
         runtimeState.permissionCache.add("*"); // wildcard = allow all
         grantJitToken("session", "*", `User granted: ${shortName}`);
         ln(`  ${A.g}✓ Allow all this session${A.R}`); cleanup(true);

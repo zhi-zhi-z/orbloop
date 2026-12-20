@@ -20,10 +20,10 @@ import type { InboxMessage } from "./inbox.js";
 import type { Blackboard } from "./blackboard.js";
 import { convertTools, desanitizeToolName } from "../llm/tool-converter.js";
 
-export interface ResponderToolResult { success: boolean; output: string; error?: string }
+interface ResponderToolResult { success: boolean; output: string; error?: string }
 
 /** The responder's OWN live agent-group membership, resolved at answer time. */
-export interface ResponderGroupContext {
+interface ResponderGroupContext {
   groupName: string;
   role: "lead" | "member";
   purpose: string;

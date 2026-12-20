@@ -16,8 +16,8 @@
 import { TranscriptReader } from "../session/transcript-reader.js";
 import type { SubtaskState } from "./subtasks.js";
 
-export type PlanStatus = "pending" | "in_progress" | "completed" | "cancelled";
-export type SubtaskStatus = "running" | "completed" | "failed";
+type PlanStatus = "pending" | "in_progress" | "completed" | "cancelled";
+type SubtaskStatus = "running" | "completed" | "failed";
 
 export interface PlanItem {
   id: number;

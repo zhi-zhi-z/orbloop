@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync
 import { join } from "node:path";
 import { dataPath } from "../data-home.js";
 
-export interface KnowledgeFile {
+interface KnowledgeFile {
   name: string;
   size: number;
   /** Last modified epoch ms — the sort key for a KB's file list. */
@@ -40,7 +40,7 @@ function kbRoot(): string {
 
 /** Strip path-hostile characters from a KB / file name. CJK is kept; "." survives
  *  (so "notes.md" works) but ".." collapses to "_" to block traversal. */
-export function sanitizeName(name: string): string {
+function sanitizeName(name: string): string {
   const clean = (name ?? "")
     .trim()
     .replace(/[\\/:*?"<>|\x00-\x1f]/g, "_")

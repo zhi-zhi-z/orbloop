@@ -4,8 +4,7 @@
 // =============================================================================
 
 import type { AgentContract } from "../types/agents.js";
-
-export interface SkillAdapter {
+ export interface SkillAdapter {
   /** Unique name of this adapter */
   readonly name: string;
 

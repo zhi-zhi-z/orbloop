@@ -70,7 +70,7 @@ export function createTurnState(init?: Partial<TurnState>): TurnState {
   };
 }
 
-export interface ActiveAgent {
+interface ActiveAgent {
   id: string;
   type: string;
   task: string;
@@ -78,18 +78,18 @@ export interface ActiveAgent {
   tokens: number;
 }
 
-export type AutonomyRunner = (input: string, opts?: { source?: "user" | "autonomous" }) => void;
-export type PermissionDelegate = (toolName: string, args: Record<string, unknown>) => Promise<boolean | "session" | "all">;
-export type AskUserDelegate = (questions: any[], context?: string) => Promise<any>;
+type AutonomyRunner = (input: string, opts?: { source?: "user" | "autonomous" }) => void;
+type PermissionDelegate = (toolName: string, args: Record<string, unknown>) => Promise<boolean | "session" | "all">;
+type AskUserDelegate = (questions: any[], context?: string) => Promise<any>;
 
-export interface PersistentUsageState {
+interface PersistentUsageState {
   cumulative: (TokenUsage & { cacheHitTokens?: number; cacheMissTokens?: number }) | null;
   last: (TokenUsage & { cacheHitTokens?: number; cacheMissTokens?: number }) | null;
 }
 
 // ---- state domains (non-service mutable state) ----
 
-export interface ConversationState {
+interface ConversationState {
   conversationHistory: FormattedMessage[];
   userInputs: string[];
   todoList: PlanItem[];
@@ -100,7 +100,7 @@ export interface ConversationState {
   activeAgentList: ActiveAgent[];
 }
 
-export interface LoopControlState {
+interface LoopControlState {
   pendingWakePeers: WakePeer[];
   pendingGroupFinalize: boolean;
   groupReportCalledThisTurn: boolean;
@@ -111,13 +111,13 @@ export interface LoopControlState {
   _queryQueue: Promise<unknown>;
 }
 
-export interface PermissionState {
+interface PermissionState {
   permissionMode: "ask" | "accept-edits" | "bypass";
   permissionCache: Set<string>;
   _permChain: Promise<unknown>;
 }
 
-export interface AccountingState {
+interface AccountingState {
   activeAgents: number;
   tokenRate: number;
   ctxUsage: number;
@@ -134,7 +134,7 @@ export interface AccountingState {
   _askChain: Promise<unknown>;
 }
 
-export interface RuntimeIdentity {
+interface RuntimeIdentity {
   model: string;
   sessionId: string;
   instanceName: string;
@@ -143,7 +143,7 @@ export interface RuntimeIdentity {
 
 // ---- bootstrap services / config / connectors ----
 
-export interface RuntimeServices {
+interface RuntimeServices {
   autoVerifyFn: typeof autoVerify | null;
   engineSink: ((ev: any) => void) | null;
   autonomyRunner: AutonomyRunner | null;
@@ -193,7 +193,7 @@ export interface RuntimeServices {
 }
 
 /** Services that bootstrap() guarantees before any query/slash/tool execution. */
-export interface ReadyRuntimeServices extends Omit<RuntimeServices,
+interface ReadyRuntimeServices extends Omit<RuntimeServices,
   "autoVerifyFn" | "config" | "provider" | "bus" | "transcript" | "memoryStorage" | "memoryExtractor"
   | "projectIndexer" | "checkpointManager" | "skillRegistry" | "workflowRegistry" | "toolRegistry"
   | "toolExecutor" | "lifecycle" | "agentRegistry" | "slashParser" | "skillInstaller"

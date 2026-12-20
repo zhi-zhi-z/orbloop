@@ -10,7 +10,7 @@ import type { ToolFQN, ParsedFQN } from "../types/tools.js";
  * "ouroboros:read" → { namespace: "ouroboros", toolName: "read" }
  * "mcp:github:search" → { namespace: "mcp:github", toolName: "search" }
  */
-export function parseFQN(fqn: ToolFQN): ParsedFQN {
+function parseFQN(fqn: ToolFQN): ParsedFQN {
   const parts = fqn.split(":");
   if (parts.length < 2) {
     throw new Error(`Invalid ToolFQN: "${fqn}". Must be at least "namespace:name".`);
@@ -33,7 +33,7 @@ export function parseFQN(fqn: ToolFQN): ParsedFQN {
 /**
  * Build a ToolFQN from namespace and tool name.
  */
-export function buildFQN(namespace: string, toolName: string): ToolFQN {
+function buildFQN(namespace: string, toolName: string): ToolFQN {
   return `${namespace}:${toolName}`;
 }
 
@@ -51,7 +51,7 @@ export function validateFQN(fqn: string): boolean {
 /**
  * Known namespaces
  */
-export const KNOWN_NAMESPACES = [
+const KNOWN_NAMESPACES = [
   "ouroboros",
   "claude-code",
   "mcp",
@@ -62,7 +62,7 @@ export const KNOWN_NAMESPACES = [
 /**
  * Check if an FQN belongs to a known namespace.
  */
-export function isKnownNamespace(fqn: ToolFQN): boolean {
+function isKnownNamespace(fqn: ToolFQN): boolean {
   try {
     const parsed = parseFQN(fqn);
     return KNOWN_NAMESPACES.some((ns) => parsed.namespace.startsWith(ns));

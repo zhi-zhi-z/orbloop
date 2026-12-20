@@ -8,7 +8,7 @@
 /** Globally unique agent ID: {source}:{name}:{version} */
 export type AgentId = string; // e.g. "builtin:coordinator:v1"
 
-export interface AgentIdentity {
+interface AgentIdentity {
   source: string;       // "builtin" | "claude-code" | "openclaw" | "mcp"
   name: string;         // "coordinator" | "reviewer" | "planner"
   version: string;      // "v1" | "v2"
@@ -16,11 +16,11 @@ export interface AgentIdentity {
   description: string;  // for Coordinator intent-matching
 }
 
-export function agentIdToString(id: AgentIdentity): AgentId {
+function agentIdToString(id: AgentIdentity): AgentId {
   return `${id.source}:${id.name}:${id.version}`;
 }
 
-export function parseAgentId(id: AgentId): AgentIdentity {
+function parseAgentId(id: AgentId): AgentIdentity {
   const parts = id.split(":");
   if (parts.length < 3) throw new Error(`Invalid agent ID: ${id}`);
   return {
@@ -58,9 +58,9 @@ export type AgentType = "Coordinator" | "Worker" | "Specialist" | "ToolAgent";
 
 // ---- Context Policy ---------------------------------------------------------
 
-export type ContextPolicyLevel = "none" | "snapshot" | "clean";
+type ContextPolicyLevel = "none" | "snapshot" | "clean";
 
-export interface ContextPolicy {
+interface ContextPolicy {
   level: ContextPolicyLevel;
   /** For "snapshot": max messages to include in the snapshot */
   maxSnapshotMessages?: number;
@@ -70,7 +70,7 @@ export interface ContextPolicy {
 
 // ---- Lifecycle Hooks --------------------------------------------------------
 
-export interface LifecycleHooks {
+interface LifecycleHooks {
   onLoad?: () => Promise<void> | void;
   onActivate?: () => Promise<void> | void;
   onPause?: () => Promise<void> | void;

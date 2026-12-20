@@ -13,7 +13,7 @@
 
 import { desanitizeToolName } from "../llm/tool-converter.js";
 
-export interface ModelCallUsageChunk {
+interface ModelCallUsageChunk {
   totalTokens: number;
   promptTokens: number;
   completionTokens: number;
@@ -21,7 +21,7 @@ export interface ModelCallUsageChunk {
   cacheMissTokens: number;
 }
 
-export interface ModelCallCallbacks {
+interface ModelCallCallbacks {
   /** Called after a normal stream end, before token/cache summary logs. */
   onStreamComplete: () => void;
   onTextDelta: (delta: string) => void;
@@ -58,7 +58,7 @@ export interface ModelCallInput {
   timeoutMs?: number;
 }
 
-export interface ModelCallSuccess {
+interface ModelCallSuccess {
   aborted: false;
   turnText: string;
   toolCalls: any[];
@@ -67,7 +67,7 @@ export interface ModelCallSuccess {
   autonomousTokens: number;
 }
 
-export interface ModelCallAborted {
+interface ModelCallAborted {
   aborted: true;
 }
 

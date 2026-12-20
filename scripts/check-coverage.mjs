@@ -41,6 +41,7 @@ export const THRESHOLDS = {
   "src/security/egress.ts": { lines: 80, branches: 55, functions: 95 },
   "src/mcp/policy.ts": { lines: 95, branches: 90, functions: 95 },
   "src/cli/skill-installer.ts": { lines: 70, branches: 60, functions: 65 },
+  "src/security/caution-policy.ts": { lines: 95, branches: 90, functions: 95 },
 };
 
 function normalizePath(p) {

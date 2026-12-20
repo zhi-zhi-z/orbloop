@@ -27,7 +27,7 @@ export interface TaskEntry {
 
 // ---- Delegation Spec --------------------------------------------------------
 
-export interface DelegationSpec {
+interface DelegationSpec {
   taskId: string;
   taskDescription: string;
   expectedDeliverable: "diff" | "summary" | "test-report" | "file-content" | "generic";
@@ -38,7 +38,7 @@ export interface DelegationSpec {
 
 // ---- Result Aggregation -----------------------------------------------------
 
-export interface AggregatedResult {
+interface AggregatedResult {
   userResponse: string;        // what to show the user
   taskResults: Array<{
     taskId: string;
@@ -52,7 +52,7 @@ export interface AggregatedResult {
 
 // ---- Coordinator Decision ---------------------------------------------------
 
-export type CoordinatorDecision =
+type CoordinatorDecision =
   | { kind: "direct_answer"; text: string }
   | { kind: "delegate"; delegation: DelegationSpec }
   | { kind: "clarify"; question: string }

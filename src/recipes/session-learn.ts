@@ -13,12 +13,12 @@ import type { WorkflowManifest } from "../types/workflow.js";
 import { slugify, normalizeToolFqn } from "./recipe-save.js";
 import { recipeComplexity, isAutoLearned, tokens, jaccard } from "./auto-learn.js";
 
-export interface SessionRecipeStep {
+interface SessionRecipeStep {
   prompt: string;
   tools?: string[];
 }
 
-export interface SessionRecipeCandidate {
+interface SessionRecipeCandidate {
   name: string;
   description: string;
   steps: SessionRecipeStep[];
@@ -84,7 +84,7 @@ RULES:
 // ---- Parsing ---------------------------------------------------------------
 
 /** Parse the LLM's reply into validated recipe candidates (max 5). */
-export function parseSessionRecipes(llmText: string): SessionRecipeCandidate[] {
+function parseSessionRecipes(llmText: string): SessionRecipeCandidate[] {
   const out: SessionRecipeCandidate[] = [];
   const text = String(llmText ?? "");
   if (!text.trim()) return out;
@@ -128,7 +128,7 @@ export function parseSessionRecipes(llmText: string): SessionRecipeCandidate[] {
 
 // ---- Planning --------------------------------------------------------------
 
-export interface SessionLearnPlan {
+interface SessionLearnPlan {
   action: "save" | "update" | "skip-complex" | "skip-duplicate";
   id: string;
   trigger: string;
@@ -137,7 +137,7 @@ export interface SessionLearnPlan {
 }
 
 /** Dedup + auto-update decision for one LLM-derived candidate (same policy as P2). */
-export function planSessionRecipe(candidate: SessionRecipeCandidate, existing: WorkflowManifest[]): SessionLearnPlan {
+function planSessionRecipe(candidate: SessionRecipeCandidate, existing: WorkflowManifest[]): SessionLearnPlan {
   const id = slugify(candidate.name);
   const trigger = `/${id}`;
   const base = { id, trigger };
@@ -187,7 +187,7 @@ function esc(s: string): string {
 }
 
 /** Emit a registry-loadable recipe YAML (same shape as generateDraftFromExecution). */
-export function emitSessionRecipeYAML(candidate: SessionRecipeCandidate): string {
+function emitSessionRecipeYAML(candidate: SessionRecipeCandidate): string {
   const id = slugify(candidate.name);
   const steps = candidate.steps.slice(0, 6);
 

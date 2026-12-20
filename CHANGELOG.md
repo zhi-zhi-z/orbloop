@@ -2,6 +2,26 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.6.0] — 2026-12-21
+
+### Dead-code cleanup, caution hard policy, pinned-DNS egress
+
+- **Dead-code cleanup (knip baseline → 0)**:
+  - Deleted 6 unused files (701 lines): `src/agents/context.ts`, `src/budget/enforcer.ts`, `src/context/messages.ts`, `src/llm/message-converter.ts`, `src/renderer/ansi.ts`, `src/types/renderer.ts`.
+  - Removed `export` from 45 unused value exports and 120 unused type/interface exports; restored `SkillAdapter` (imported by adapters). Removed unused `@types/figlet`.
+  - Added `knip.json`, `npm run dead:check`, and an **advisory** CI step (`continue-on-error`); full knip report is clean (0 files, 0 value exports, 0 types, 0 unused deps; `cloudflared` declared ignore as optional external binary).
+  - Details: [docs/dead-code-baseline-2026-12-20.md](docs/dead-code-baseline-2026-12-20.md).
+- **Caution policy (no longer silently auto-allowed)**:
+  - Refined `CAUTION_PATTERNS`: plain `>` redirects are safe again; `npm/yarn/pnpm publish|unpublish|deprecate`, `docker rm|rmi|prune`, recursive `rm -rf`, `git clean -f*`, `git branch -D` remain caution.
+  - New `security.cautionPolicy`: **`confirm` default** (explicit approval required even in `bypass`/`accept-edits`/cached-allow; non-TTY denies), `warn` (legacy advisory/bypass behavior), `block` (hard deny); env `OUROBOROS_CAUTION_POLICY`.
+  - `askPermission` skips permission cache + auto-allow for caution under `confirm`; desktop/delegate and TTY prompt require explicit per-invocation approval; caution prompts do not cache session/all in confirm mode.
+  - Tests: classification (redirect safe, publish/delete/clean caution, dangerous precedence), policy defaults/env, bypass integration for confirm/warn/block.
+- **Pinned-DNS egress (DNS rebinding residual closed)**:
+  - `safeFetchText` now performs the request with a pinned `http`/`https` connection to the already-validated IP (custom `lookup`), so a second DNS answer cannot redirect the socket; redirect hops revalidate and re-pin; `agent:false` (no keep-alive), `Accept-Encoding: identity`, byte caps and timeout.
+  - `pinnedRequest` exported and tested against a local HTTP server (200, 302 Location, oversized body, timeout).
+- Verification: `tests2` 454 tests / 449 pass / 5 skip / 0 fail; `tests/` 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; soak 120+20 pass; coverage **78.30% lines / 74.80% branches / 74.90% functions**; **25** module gates pass; mutation 11/11 killed.
+- Still open: RuntimeState singleton/full DI threading + reset helpers; error recovery/backoff extraction from queryLoop; secret-file deny policy; 5 N/A skips; dead:check advisory (not blocking yet).
+
 ## [1.5.0] — 2026-12-20
 
 ### Security batch 2 + test typecheck + RuntimeState 5c

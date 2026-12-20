@@ -7,7 +7,7 @@ import type { WorkflowDefinition, WorkflowStep, WorkflowInstanceState, WorkflowS
 import type { ParsedSlashCommand } from "../cli/slash-parser.js";
 import type { EventBus } from "../bus/event-bus.js";
 
-export interface StepDelegateResult {
+interface StepDelegateResult {
   summary: string;
   confidence: string;
   success: boolean;

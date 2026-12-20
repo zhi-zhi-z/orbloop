@@ -57,7 +57,7 @@ export const DEFAULT_WORKER_BUDGET: BudgetSpec = {
   maxFilesModified: 10,
 };
 
-export const DEFAULT_TOOL_AGENT_BUDGET: BudgetSpec = {
+const DEFAULT_TOOL_AGENT_BUDGET: BudgetSpec = {
   maxTurns: 1,
   maxTokens: 10_000,
   timeoutMs: 30_000,

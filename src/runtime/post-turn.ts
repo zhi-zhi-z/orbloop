@@ -9,7 +9,7 @@
 import { planAutoReceipt, type WakePeer } from "../coordination/auto-receipt.js";
 import { planAutoLearn, executeAutoLearn } from "../recipes/auto-learn.js";
 
-export interface LearnedRecipeInfo {
+interface LearnedRecipeInfo {
   action: "save" | "update";
   trigger: string;
   steps: number;

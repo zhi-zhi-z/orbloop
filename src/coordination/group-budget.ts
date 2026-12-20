@@ -11,11 +11,11 @@ import { groupsDir } from "./groups.js";
 import { GROUP_ID_RE } from "./groups.js";
 import { withFileLock } from "./file-lock.js";
 
-export interface GroupSpendRecord { at: number; sessionId: string; tokens: number }
+interface GroupSpendRecord { at: number; sessionId: string; tokens: number }
 
 const HOUR_MS = 60 * 60 * 1000;
 /** Compact once the append-only ledger exceeds this size. */
-export const COMPACT_THRESHOLD_BYTES = 32 * 1024;
+const COMPACT_THRESHOLD_BYTES = 32 * 1024;
 
 function ledgerPath(groupId: string): string | null {
   if (!GROUP_ID_RE.test(groupId)) return null;

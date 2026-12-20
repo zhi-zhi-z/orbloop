@@ -93,7 +93,7 @@ export function validateContract(contract: AgentContract): ValidationResult {
 /**
  * Check whether a delegation's authorized tools are within the worker's capabilities.
  */
-export function validateDelegationTools(
+function validateDelegationTools(
   authorizedTools: string[],
   workerCaps: AgentCapabilities,
 ): { valid: boolean; disallowed: string[] } {

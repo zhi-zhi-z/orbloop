@@ -20,7 +20,7 @@ export interface SubtaskState {
   tokensUsed: number;
 }
 
-export interface WorkerMessage {
+interface WorkerMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
   toolCalls?: Array<{

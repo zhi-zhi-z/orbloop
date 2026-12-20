@@ -13,4 +13,4 @@ export interface SlashContext {
   writeForkTranscript: (sessionId: string, messages: any[]) => void;
 }
 
-export type SlashHandler = (parsed: any, ctx: SlashContext) => Promise<boolean> | boolean;
+type SlashHandler = (parsed: any, ctx: SlashContext) => Promise<boolean> | boolean;

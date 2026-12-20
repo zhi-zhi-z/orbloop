@@ -17,9 +17,9 @@ export interface ParsedFQN {
 
 // ---- Tool Definition --------------------------------------------------------
 
-export type ToolParamType = "string" | "number" | "boolean" | "object" | "array";
+type ToolParamType = "string" | "number" | "boolean" | "object" | "array";
 
-export interface ToolParamSchema {
+interface ToolParamSchema {
   name: string;
   type: ToolParamType;
   required: boolean;
@@ -42,7 +42,7 @@ export interface ToolDefinition {
   execute: (args: Record<string, unknown>, agentContext: unknown) => Promise<ToolResult>;
 }
 
-export type ToolSource = "builtin" | "skill" | "mcp" | "dynamic";
+type ToolSource = "builtin" | "skill" | "mcp" | "dynamic";
 
 export interface ToolResult {
   success: boolean;
@@ -76,4 +76,4 @@ export interface ToolOverride {
 
 // ---- Tool Alias Map ---------------------------------------------------------
 
-export type ToolAliasMap = Record<string, ToolFQN>;
+type ToolAliasMap = Record<string, ToolFQN>;

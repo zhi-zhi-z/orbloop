@@ -7,8 +7,9 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
 import { builtinTools, buildNotifyPlan, unsafeRegexReason } from "../src/tools/builtin-tools.js";
-import { isPublicIp, isPublicIpv4, isPublicIpv6, validateOutboundUrl, safeFetchText } from "../src/security/egress.js";
+import { isPublicIp, isPublicIpv4, isPublicIpv6, validateOutboundUrl, safeFetchText, pinnedRequest } from "../src/security/egress.js";
 import { SkillInstaller, isValidSkillName } from "../src/cli/skill-installer.js";
 import { mcpToolDangerous, mcpServerTrustLabel } from "../src/mcp/policy.js";
 
@@ -42,8 +43,12 @@ test("SSRF policy classifies IP literals, encoded loopback and protocols", async
     const r = await validateOutboundUrl(url);
     assert.equal(r.ok, false, `must block ${url}`);
   }
-  assert.equal((await validateOutboundUrl("http://8.8.8.8/")).ok, true);
-  assert.equal((await validateOutboundUrl("https://[2001:4860:4860::8888]/")).ok, true);
+  const pub4 = await validateOutboundUrl("http://8.8.8.8/");
+  assert.equal(pub4.ok, true);
+  assert.deepEqual(pub4.addresses, [{ address: "8.8.8.8", family: 4 }], "validation returns pinned address");
+  const pub6 = await validateOutboundUrl("https://[2001:4860:4860::8888]/");
+  assert.equal(pub6.ok, true);
+  assert.equal(pub6.addresses?.[0]?.address, "2001:4860:4860::8888");
 
   const f = await safeFetchText("http://127.0.0.1:9/");
   assert.equal(f.ok, false);
@@ -154,4 +159,30 @@ test("ReDoS guard rejects nested quantifiers and oversized search patterns", asy
   const r: any = await search.execute({ pattern: "(a+)+$", path: "." }, {});
   assert.equal(r.success, false);
   assert.match(r.error || "", /rejected/);
+});
+
+test("pinnedRequest connects to the validated IP, follows Location, enforces size/timeout", async () => {
+  const srv = createServer((req, res) => {
+    if (req.url === "/ok") { res.writeHead(200); res.end("hello"); }
+    else if (req.url === "/redir") { res.writeHead(302, { location: "/ok" }); res.end(); }
+    else if (req.url === "/big") { res.writeHead(200); res.end("x".repeat(2000)); }
+    else if (req.url === "/slow") { setTimeout(() => { res.writeHead(200); res.end("late"); }, 250); }
+    else { res.writeHead(404); res.end("no"); }
+  });
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+  const port = (srv.address() as any).port;
+  const base = `http://127.0.0.1:${port}`;
+  const opts = { method: "GET", headers: {}, address: "127.0.0.1", family: 4, timeoutMs: 2000, maxBytes: 1000 };
+  try {
+    const ok = await pinnedRequest(new URL(`${base}/ok`), opts);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.text, "hello");
+    const red = await pinnedRequest(new URL(`${base}/redir`), opts);
+    assert.equal(red.status, 302);
+    assert.equal(red.location, "/ok");
+    await assert.rejects(pinnedRequest(new URL(`${base}/big`), { ...opts, maxBytes: 100 }), /too large/i);
+    await assert.rejects(pinnedRequest(new URL(`${base}/slow`), { ...opts, timeoutMs: 40 }), /timed out/i);
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
 });

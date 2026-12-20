@@ -32,10 +32,11 @@ const DANGEROUS_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
 ];
 
 const CAUTION_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
-  { pattern: /npm\s+(publish|unpublish)/, reason: "Package registry modification" },
-  { pattern: /docker\s+(rm|prune)/, reason: "Container/image deletion" },
-  { pattern: /rm\s+-[rR]f/, reason: "Recursive delete" },
-  { pattern: />\s*\S+:/.test("> /dev/") ? /^$/ : />/, reason: "File write redirection" },
+  { pattern: /(?:npm|yarn|pnpm)\s+(?:publish|unpublish|deprecate)/i, reason: "Package registry modification" },
+  { pattern: /docker\s+(?:rm|rmi|prune|system\s+prune)/i, reason: "Container/image deletion" },
+  { pattern: /rm\s+-(?:[a-zA-Z]*r[a-zA-Z]*f|f[a-zA-Z]*r)[a-zA-Z]*\b/i, reason: "Recursive delete" },
+  { pattern: /git\s+clean\s+-[a-zA-Z]*f/i, reason: "Git clean deletes untracked files" },
+  { pattern: /git\s+branch\s+(?:-D|--delete)/, reason: "Force-deletes a git branch" },
 ];
 
 export class BashSandbox {

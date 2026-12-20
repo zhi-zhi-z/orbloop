@@ -11,9 +11,9 @@ import { join } from "node:path";
 import { dataPath } from "../data-home.js";
 import { createHash } from "node:crypto";
 
-export type InstanceState = "idle" | "reasoning" | "exited";
+type InstanceState = "idle" | "reasoning" | "exited";
 
-export interface ActiveSubtask { ticketId: string; task: string }
+interface ActiveSubtask { ticketId: string; task: string }
 
 export interface InstanceInfo {
   version: 1;

@@ -31,7 +31,7 @@ const FFFD = "�";
 /** Replace unpaired surrogate code units in `s` with U+FFFD. Valid surrogate
  *  pairs (a real emoji / astral char) are preserved verbatim. Cheap no-op when
  *  the string contains no surrogate at all. */
-export function sanitizeString(s: string): string {
+function sanitizeString(s: string): string {
   const n = s.length;
   let i = 0;
   // Scan ahead to the first lone surrogate (valid pairs skipped in pairs).

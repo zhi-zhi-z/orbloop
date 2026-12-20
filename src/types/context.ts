@@ -4,7 +4,7 @@
 
 // ---- Extended Roles ---------------------------------------------------------
 
-export type MessageRole =
+type MessageRole =
   | "system"
   | "user"
   | "assistant"
@@ -14,7 +14,7 @@ export type MessageRole =
 
 // ---- Message Intent ---------------------------------------------------------
 
-export type MessageIntent =
+type MessageIntent =
   | "task_assignment"
   | "result_report"
   | "clarification_request"
@@ -24,7 +24,7 @@ export type MessageIntent =
 
 // ---- Unified Message --------------------------------------------------------
 
-export interface UnifiedMessage {
+interface UnifiedMessage {
   /** Message role */
   role: MessageRole;
   /** Text content */
@@ -49,7 +49,7 @@ export interface UnifiedMessage {
 
 // ---- Delegation Message -----------------------------------------------------
 
-export interface DelegationMessage extends UnifiedMessage {
+interface DelegationMessage extends UnifiedMessage {
   role: "delegate";
   intent: "task_assignment";
   payload: {
@@ -64,7 +64,7 @@ export interface DelegationMessage extends UnifiedMessage {
 
 // ---- Result Report ----------------------------------------------------------
 
-export interface ResultReportMessage extends UnifiedMessage {
+interface ResultReportMessage extends UnifiedMessage {
   role: "delegate";
   intent: "result_report";
   payload: {
@@ -83,7 +83,7 @@ export interface ResultReportMessage extends UnifiedMessage {
 
 export type ContextMergeStrategy = "prepend" | "append" | "override";
 
-export interface ContextAssemblyConfig {
+interface ContextAssemblyConfig {
   mergeStrategy: ContextMergeStrategy;
   /** Files to inject as project context */
   projectContextFiles?: string[];

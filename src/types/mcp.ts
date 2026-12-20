@@ -2,7 +2,7 @@
 // MCP Protocol Types — Model Context Protocol integration (Phase 5)
 // =============================================================================
 
-export type McpTransportType = "stdio" | "sse";
+type McpTransportType = "stdio" | "sse";
 
 export interface McpServerConfig {
   name: string;

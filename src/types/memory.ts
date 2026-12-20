@@ -49,7 +49,7 @@ export interface MemoryQueryResult {
 }
 
 /** Pluggable retriever interface for future embedding/vector DB swap */
-export interface MemoryRetriever {
+interface MemoryRetriever {
   retrieve(
     query: string,
     topK: number,

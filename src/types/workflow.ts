@@ -6,10 +6,10 @@ import type { ToolFQN } from "./tools.js";
 import type { BudgetSpec } from "./budget.js";
 
 // ---- Execution Mode ----
-export type WorkflowExecutionMode = "sequential" | "parallel" | "interactive";
+type WorkflowExecutionMode = "sequential" | "parallel" | "interactive";
 
 // ---- Step Error Strategy ----
-export type StepErrorStrategy =
+type StepErrorStrategy =
   | { action: "abort" }
   | { action: "retry"; maxRetries: number }
   | { action: "fallback"; stepId: string };

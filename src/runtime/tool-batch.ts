@@ -25,7 +25,7 @@ import {
 } from "../session/file-index.js";
 import type { TurnState } from "./state.js";
 
-export interface ToolBatchPlanItem {
+interface ToolBatchPlanItem {
   tc: any;
   fqn: string;
   finish: boolean;

@@ -136,7 +136,7 @@ export function trimHistory<T extends HistoryRow>(
  * rows and the tail floor are unconditional, so a single huge tail can exceed
  * the budget rather than cut the live turn.
  */
-export function planHistoryKeepByTokens(
+function planHistoryKeepByTokens(
   rows: HistoryRow[],
   budgetTokens: number,
   cost: (row: HistoryRow) => number,

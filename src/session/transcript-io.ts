@@ -33,7 +33,7 @@ export interface TranscriptReadResult {
 }
 
 /** Effective replay tail window: env override (>=256 bytes) or the default. */
-export function getReplayTailBytes(): number {
+function getReplayTailBytes(): number {
   const raw = process.env[TRANSCRIPT_TAIL_ENV];
   if (!raw) return TRANSCRIPT_REPLAY_TAIL_BYTES;
   const n = parseInt(raw, 10);

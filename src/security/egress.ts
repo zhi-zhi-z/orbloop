@@ -4,6 +4,8 @@
 // ULA, multicast, documentation/NAT64/6to4 ranges and localhost names.
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import http from "node:http";
+import https from "node:https";
 
 const BLOCKED_HOSTNAMES = new Set([
   "localhost", "metadata.google.internal", "metadata", "instance-data",
@@ -107,6 +109,9 @@ export interface EgressValidation {
   ok: boolean;
   url?: URL;
   error?: string;
+  /** Resolved addresses returned by the validation lookup; safeFetchText pins
+   *  its TCP connection to one of these so a second DNS answer cannot rebind. */
+  addresses?: Array<{ address: string; family: number }>;
 }
 
 /** Validate a URL for outbound fetch, including DNS resolution of hostnames. */
@@ -123,7 +128,7 @@ export async function validateOutboundUrl(raw: string): Promise<EgressValidation
   const family = isIP(host);
   if (family === 4 || family === 6) {
     if (!isPublicIp(host)) return { ok: false, error: "SSRF blocked: private/loopback/link-local address" };
-    return { ok: true, url: u };
+    return { ok: true, url: u, addresses: [{ address: host, family }] };
   }
   // Hostname: resolve all addresses and reject if ANY is non-public (fail closed).
   let addresses: Array<{ address: string }>;
@@ -136,7 +141,7 @@ export async function validateOutboundUrl(raw: string): Promise<EgressValidation
   for (const a of addresses) {
     if (!isPublicIp(a.address)) return { ok: false, error: `SSRF blocked: hostname resolves to non-public address (${a.address})` };
   }
-  return { ok: true, url: u };
+  return { ok: true, url: u, addresses: addresses.map((a) => ({ address: a.address, family: isIP(a.address) || 4 })) };
 }
 
 export interface EgressFetchOptions {
@@ -151,6 +156,63 @@ export interface EgressFetchOptions {
 export type EgressFetchResult =
   | { ok: true; status: number; text: string; finalUrl: string }
   | { ok: false; error: string };
+
+interface PinnedResponse {
+  status: number;
+  location: string | null;
+  text: string;
+}
+
+/** One HTTP(S) request pinned to an already-validated IP (prevents DNS rebinding). */
+export function pinnedRequest(
+  url: URL,
+  opts: { method: string; headers: Record<string, string>; body?: string; address: string; family: number; timeoutMs: number; maxBytes: number },
+): Promise<PinnedResponse> {
+  return new Promise((resolve, reject) => {
+    const lib = url.protocol === "https:" ? https : http;
+    let req: http.ClientRequest;
+    const headers = { ...opts.headers, "Accept-Encoding": "identity" };
+    try {
+      req = lib.request(url, {
+        method: opts.method,
+        headers,
+        agent: false,
+        timeout: opts.timeoutMs,
+        lookup: (_hostname: string, lookupOpts: any, cb: any) => {
+          if (lookupOpts && lookupOpts.all) cb(null, [{ address: opts.address, family: opts.family }]);
+          else cb(null, opts.address, opts.family);
+        },
+      } as any, (res) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        let tooLarge = false;
+        res.on("data", (chunk: Buffer) => {
+          if (tooLarge) return;
+          size += chunk.length;
+          if (size > opts.maxBytes) {
+            tooLarge = true;
+            req.destroy(new Error("Response too large"));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on("end", () => {
+          if (tooLarge) return;
+          resolve({
+            status: res.statusCode || 0,
+            location: typeof res.headers.location === "string" ? res.headers.location : null,
+            text: Buffer.concat(chunks).toString("utf-8"),
+          });
+        });
+        res.on("error", reject);
+      });
+    } catch (e: any) { reject(e); return; }
+    req.on("timeout", () => req.destroy(new Error(`Request timed out after ${opts.timeoutMs}ms`)));
+    req.on("error", reject);
+    if (opts.body && opts.method !== "GET" && opts.method !== "HEAD") req.write(opts.body);
+    req.end();
+  });
+}
 
 /** Fetch with per-hop egress validation and manual redirect handling. */
 export async function safeFetchText(rawUrl: string, opts: EgressFetchOptions = {}): Promise<EgressFetchResult> {
@@ -167,17 +229,20 @@ export async function safeFetchText(rawUrl: string, opts: EgressFetchOptions = {
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const check = await validateOutboundUrl(url);
     if (!check.ok || !check.url) return { ok: false, error: check.error || "SSRF blocked" };
-    let res: Response;
+    const pinned = check.addresses?.[0];
+    if (!pinned) return { ok: false, error: "SSRF blocked: no validated address" };
+    let res: PinnedResponse;
     try {
-      res = await fetch(check.url, {
+      res = await pinnedRequest(check.url, {
         method, headers,
         body: method === "GET" || method === "HEAD" ? undefined : body,
-        redirect: "manual",
-        signal: AbortSignal.timeout(opts.timeoutMs ?? 15000),
+        address: pinned.address, family: pinned.family,
+        timeoutMs: opts.timeoutMs ?? 15000,
+        maxBytes: Math.max(64_000, Math.min(8_000_000, maxChars * 2)),
       });
     } catch (e: any) { return { ok: false, error: e?.message || String(e) }; }
     if ([301, 302, 303, 307, 308].includes(res.status)) {
-      const loc = res.headers.get("location");
+      const loc = res.location;
       if (!loc) return { ok: false, error: "Redirect without Location header" };
       if (hop === maxRedirects) return { ok: false, error: "Too many redirects" };
       try { url = new URL(loc, check.url).toString(); } catch { return { ok: false, error: "Invalid redirect URL" }; }
@@ -186,9 +251,7 @@ export async function safeFetchText(rawUrl: string, opts: EgressFetchOptions = {
       }
       continue;
     }
-    let text: string;
-    try { text = await res.text(); } catch (e: any) { return { ok: false, error: e?.message || String(e) }; }
-    return { ok: true, status: res.status, text: text.slice(0, maxChars), finalUrl: check.url.toString() };
+    return { ok: true, status: res.status, text: res.text.slice(0, maxChars), finalUrl: check.url.toString() };
   }
   return { ok: false, error: "Too many redirects" };
 }

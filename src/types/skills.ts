@@ -40,7 +40,7 @@ export interface SkillImport {
 
 // ---- Skill Adapter Interface ------------------------------------------------
 
-export interface SkillAdapter {
+interface SkillAdapter {
   /** Unique name of this adapter */
   readonly name: string;
   /** Does this adapter recognize the path? */

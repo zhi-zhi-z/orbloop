@@ -12,7 +12,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export interface ContinueLiveOwner {
+interface ContinueLiveOwner {
   name?: string;
   pid?: number;
   state?: string;
