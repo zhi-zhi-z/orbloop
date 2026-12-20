@@ -39,4 +39,4 @@ third-party penetration test.
 - `test:soak`: 120 turns + 20 group cycles pass.
 - Coverage: 77.73% lines / 75.13% branches / 74.13% functions; 21 module gates pass (`runtime/turn-limits.ts`, `security/paths.ts` added).
 - `test:mutation`: 11/11 killed.
-- New regression tests: `tests2/security-seams.test.ts` (6), `tests2/turn-limits.test.ts` (5), plus a tool-batch caution test.
+- New regression tests: `tests2/security-seams.test.ts` (5), `tests2/turn-limits.test.ts` (5), plus a tool-batch caution test.

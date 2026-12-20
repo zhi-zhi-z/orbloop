@@ -15,7 +15,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 - **Secret hygiene**: `shellEnv()` strips `*_API_KEY/*_TOKEN/*_SECRET/*_PASSWORD` from child tools; search/grep/git outputs are redacted (bash already redacted stdout/stderr).
 - **Hard turn limits + explicit LLM timeout** (`runtime/turn-limits.ts`): defaults max 40 steps, 15 min wall clock, 300k tokens, 180s per LLM call; env override `OUROBOROS_MAX_STEPS`, `OUROBOROS_TURN_TIMEOUT_MS`, `OUROBOROS_TURN_MAX_TOKENS`, `OUROBOROS_LLM_TIMEOUT_MS` (0 disables). `TURN_LIMIT_EXCEEDED` event + user-facing stop message; per-call `AbortSignal.any` timeout; provider `maxRetries: 0` (retries owned by bounded recovery).
 - **Hygiene**: `iconv-lite` ESM `require`/undeclared dependency replaced by built-in `TextDecoder("gbk")`; `adm-zip`, `docx`, `pptxgenjs` removed (unused); `figlet` retained (dynamic import in bootstrap); stale `dist/` removed and `npm start` now runs `tsx src/repl.ts`; obsolete all-skip `subtask-notice.test.ts` (9 tsc errors) deleted.
-- New tests: `tests2/security-seams.test.ts` (6), `tests2/turn-limits.test.ts` (5), tool-batch caution test. Audit details + open findings: [docs/security-audit-2026-12-20.md](docs/security-audit-2026-12-20.md).
+- New tests: `tests2/security-seams.test.ts` (5), `tests2/turn-limits.test.ts` (5), tool-batch caution test. Audit details + open findings: [docs/security-audit-2026-12-20.md](docs/security-audit-2026-12-20.md).
 
 ### Verification
 
