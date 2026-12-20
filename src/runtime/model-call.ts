@@ -54,6 +54,8 @@ export interface ModelCallInput {
   persistUsageMeta: () => void;
   /** Test seam for deterministic durations. */
   now?: () => number;
+  /** Explicit per-call timeout in ms (combined with the user abort signal). 0/undefined = no timer. */
+  timeoutMs?: number;
 }
 
 export interface ModelCallSuccess {
@@ -76,6 +78,16 @@ export async function runModelCall(input: ModelCallInput): Promise<ModelCallResu
   // AbortController for Ctrl+C interrupt.
   const ac = new AbortController();
   input.setAbortCurrent(() => ac.abort());
+  const timeoutMs = input.timeoutMs ?? 0;
+  const timeoutAc = new AbortController();
+  const timeoutTimer = timeoutMs > 0 ? setTimeout(() => timeoutAc.abort(), timeoutMs) : null;
+  const combinedSignal = timeoutMs > 0 ? AbortSignal.any([ac.signal, timeoutAc.signal]) : ac.signal;
+  const timedOutError = () => {
+    const err: any = new Error(`LLM call timed out after ${timeoutMs}ms`);
+    err.name = "TimeoutError";
+    err.code = "ETIMEDOUT";
+    return err;
+  };
 
   let turnText = "";
   const toolCalls: any[] = [];
@@ -91,7 +103,7 @@ export async function runModelCall(input: ModelCallInput): Promise<ModelCallResu
       thinking: input.thinking,
       tools: input.tools && input.tools.length > 0 ? input.tools : undefined,
       toolChoice: input.toolChoice ?? "auto",
-      signal: ac.signal,
+      signal: combinedSignal,
     });
     try {
       for await (const c of s) {
@@ -128,6 +140,10 @@ export async function runModelCall(input: ModelCallInput): Promise<ModelCallResu
         }
       }
     } catch (e2: any) {
+      if (timeoutMs > 0 && timeoutAc.signal.aborted && !ac.signal.aborted) {
+        input.setAbortCurrent(null);
+        throw timedOutError();
+      }
       const aborted = ac.signal.aborted || e2?.name === "AbortError" || e2?.name === "APIUserAbortError"
         || (typeof e2?.message === "string" && /aborted/i.test(e2.message));
       if (aborted) {
@@ -135,6 +151,11 @@ export async function runModelCall(input: ModelCallInput): Promise<ModelCallResu
         return { aborted: true };
       }
       throw e2;
+    }
+
+    if (timeoutMs > 0 && timeoutAc.signal.aborted && !ac.signal.aborted) {
+      input.setAbortCurrent(null);
+      throw timedOutError();
     }
 
     // Some SDK/stream paths end the iterator cleanly when the signal aborts
@@ -193,5 +214,7 @@ export async function runModelCall(input: ModelCallInput): Promise<ModelCallResu
   } catch (e) {
     input.setAbortCurrent(null);
     throw e;
+  } finally {
+    if (timeoutTimer) clearTimeout(timeoutTimer);
   }
 }

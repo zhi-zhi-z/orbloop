@@ -146,6 +146,20 @@ test("plan/permission/concurrency: dangerous denied, safe executes, boxes/messag
   assert.deepEqual(res.modifiedFiles, []);
 });
 
+test("caution bash command is surfaced to audit and the permission prompt", async () => {
+  let caution: any = null;
+  let warning: any = null;
+  const { input } = baseInput({
+    toolCalls: [{ id: "c1", name: "ouroboros:bash", args: { command: "echo x > out.txt" } }],
+    classifyBash: () => ({ class: "caution", reason: "File write redirection" }),
+    onCaution: (reason: string, args: any) => { caution = [reason, args]; },
+    askPermission: async (_name: string, _args: any, cautionReason?: string) => { warning = cautionReason; return false; },
+  });
+  await runToolBatch(input);
+  assert.deepEqual(caution, ["File write redirection", { command: "echo x > out.txt" }], "onCaution fires once with the reason");
+  assert.equal(warning, "File write redirection", "caution is passed to the permission prompt");
+});
+
 test("autonomy and cross-group policy hard-deny without prompting or executing", async () => {
   const { input, state } = baseInput({
     isAutonomous: true,

@@ -33,6 +33,8 @@ export interface ToolBatchPlanItem {
   allowed: boolean;
   blocked: boolean;
   autonomyBlocked: boolean;
+  /** Set when the bash classifier returned `caution`: surfaced to the prompt/audit. */
+  cautionReason?: string;
 }
 
 export interface ToolBatchInput {
@@ -45,8 +47,12 @@ export interface ToolBatchInput {
   toolExecutor: any;
   autonomousToolFqns: ReadonlySet<string>;
   resolveToolFqn: (name: string) => string;
-  askPermission: (toolName: string, args: any) => Promise<boolean>;
-  askPermissionLocked: (toolName: string, args: any) => Promise<boolean>;
+  askPermission: (toolName: string, args: any, caution?: string) => Promise<boolean>;
+  askPermissionLocked: (toolName: string, args: any, caution?: string) => Promise<boolean>;
+  /** Injected bash classifier; returns caution/dangerous classification for a command. */
+  classifyBash?: (cmd: string) => { class: string; reason?: string } | null;
+  /** Called once per caution command, before permission/execution (log + audit). */
+  onCaution?: (reason: string, args: any) => void;
   printInBox: (fqn: string, args: any) => void;
   printOutBox: (fqn: string, r: any) => void;
   sanitizeToolOutput: (output: string, fqn?: string) => string;
@@ -107,15 +113,21 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
     // Autonomous turns: any tool outside the restricted set is HARD-denied at
     // the plan level (no permission prompt — an unattended agent must not nag).
     const autonomyBlocked = input.isAutonomous && !input.autonomousToolFqns.has(fqn);
-    return { tc, fqn, finish: fqn === "ouroboros:finish_task", dangerous: base || (cross && !blocked), allowed: true, blocked, autonomyBlocked };
+    let cautionReason: string | undefined;
+    if (/:bash$/.test(fqn) && typeof tc.args?.command === "string") {
+      const cls = input.classifyBash?.(tc.args.command);
+      if (cls?.class === "caution") cautionReason = cls.reason || "caution command";
+    }
+    return { tc, fqn, finish: fqn === "ouroboros:finish_task", dangerous: base || (cross && !blocked) || !!cautionReason, allowed: true, blocked, autonomyBlocked, cautionReason };
   });
 
   // askPermission is a single-stdin listener — the pre-pass MUST stay serial.
   input.setToolAbortGlobal(null); // Clean up stale abort
   for (const item of plan) {
     if (item.autonomyBlocked) continue; // denied below — never prompt on autonomous turns
+    if (item.cautionReason) input.onCaution?.(item.cautionReason, item.tc.args);
     if (item.dangerous) {
-      item.allowed = await input.askPermission(item.fqn.replace(/:/g, "_"), item.tc.args);
+      item.allowed = await input.askPermission(item.fqn.replace(/:/g, "_"), item.tc.args, item.cautionReason);
     }
   }
 

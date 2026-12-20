@@ -34,7 +34,7 @@ import { SubtaskRegistry } from "./orchestration/subtasks.js";
 import { saveRecipeFromTrace, writeRecipeTemplate, saveUserWorkflow, slugify } from "./recipes/recipe-save.js";
 import { isAutoLearned } from "./recipes/auto-learn.js";
 import { buildSessionTranscript, learnFromSession, SESSION_SUMMARY_SYSTEM } from "./recipes/session-learn.js";
-import { builtinTools, toolCount, setBashClassifier } from "./tools/builtin-tools.js";
+import { builtinTools, toolCount, setBashClassifier, classifyBashCommand } from "./tools/builtin-tools.js";
 import type { AgentContract } from "./types/agents.js";
 import type { MemoryCategory } from "./types/memory.js";
 import { createWechatServer } from "./wechat/server.js";
@@ -82,6 +82,7 @@ import { prepareTurnPrompt } from "./runtime/prompt.js";
 import { runPostTurn } from "./runtime/post-turn.js";
 import { runModelCall } from "./runtime/model-call.js";
 import { runToolBatch } from "./runtime/tool-batch.js";
+import { getTurnLimits, turnLimitReason } from "./runtime/turn-limits.js";
 import { runtimeState, createTurnState } from "./runtime/state.js";
 import { dispatchSlash } from "./cli/slash/index.js";
 import {
@@ -733,7 +734,8 @@ function grantJitToken(scope: "one-shot" | "session", tool: string, reason?: str
   } catch { /* JIT must never block the permission prompt */ }
 }
 
-async function askPermission(toolName: string, args: any, mainRl: readline.Interface): Promise<boolean> {
+async function askPermission(toolName: string, args: any, mainRl: readline.Interface, caution?: string): Promise<boolean> {
+  if (caution) ln(`  ${A.y}⚠ Caution: ${caution}${A.R}`);
   if (runtimeState.permissionCache.has("*")) return true; // allow-all session
   const key = `${toolName}:${JSON.stringify(args).slice(0, 80)}`;
   if (runtimeState.permissionCache.has(toolName) || runtimeState.permissionCache.has(key)) return true;
@@ -808,8 +810,8 @@ async function askPermission(toolName: string, args: any, mainRl: readline.Inter
 
 // askPermission uses a single stdin listener — serialize calls so concurrent
 // write-gate prompts (from parallel tools) never stack listeners.
-function askPermissionLocked(toolName: string, args: any, mainRl: readline.Interface): Promise<boolean> {
-  const run = runtimeState._permChain.then(() => askPermission(toolName, args, mainRl));
+function askPermissionLocked(toolName: string, args: any, mainRl: readline.Interface, caution?: string): Promise<boolean> {
+  const run = runtimeState._permChain.then(() => askPermission(toolName, args, mainRl, caution));
   runtimeState._permChain = run.catch(() => {});
   return run;
 }
@@ -1073,7 +1075,6 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   runtimeState.lastPrefixHash = prefixHash;
   logEvent("PREFIX_HASH", { hash: prefixHash, length: prepared.prefixLength, dynamicLength: prepared.dynamicLength });
   logEvent("USER_INPUT", { text: input, raw: input });
-  logEvent("USER_INPUT", { text: input, raw: input });
   let finalText="",stepNum=0;
   let consecutiveEmptyTurns = 0; // Loop escape detection
   let cleanExit = false; // P2: only learn from clean task completions
@@ -1090,10 +1091,22 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   let failedStrategies: string[] = []; // Failure memory for this turn
   let turnCheckpoint: any[] = []; // Checkpoint before each step for rollback
   let lastToolErrors: string[] = []; // Track errors for root cause analysis
+  const turnLimits = getTurnLimits();
+  const turnStartedAt = Date.now();
+  let turnTokensSpent = 0;
 
   runtimeState.globalLoopAborted = false;
   while(true){
     if(runtimeState.globalLoopAborted){ln(`  ${A.y}⟳ Loop aborted by user${A.R}`);break;}
+    // Hard turn bounds: unlike the soft empty/repeat/recovery detectors below,
+    // these cannot be dodged by changing tools/arguments every step.
+    const preLimit = turnLimitReason(turnLimits, { steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent });
+    if (preLimit) {
+      ln(`  ${A.r}⛔ Turn stopped: ${preLimit}${A.R}`);
+      logEvent("TURN_LIMIT_EXCEEDED", { reason: preLimit, steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent });
+      errToChat(`本轮已停止：${preLimit}。可简化任务、拆分步骤，或调高 OUROBOROS_MAX_STEPS / OUROBOROS_TURN_TIMEOUT_MS / OUROBOROS_TURN_MAX_TOKENS。`);
+      break;
+    }
     stepNum++;
     // Loop escape: 3 consecutive empty turns → inject recovery nudge
     if(consecutiveEmptyTurns >= 3){
@@ -1235,14 +1248,24 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         telemetry,
         persistentUsage: runtimeState.persistentUsage,
         persistUsageMeta,
+        timeoutMs: turnLimits.llmCallTimeoutMs,
       });
       if (model.aborted) { ln(`  ${A.y}Interrupted${A.R}`); break; }
       const { turnText, toolCalls, turnUsage } = model;
       finalText += turnText;
       autonomousTokens = model.autonomousTokens;
+      turnTokensSpent += Number(turnUsage?.totalTokens || 0);
+      const postLimit = turnLimitReason(turnLimits, { steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent });
 
       const tcForMsg=toolCalls.map((tc:any)=>({id:tc.id,type:"function"as const,function:{name:tc.name.replace(/:/g,"_"),arguments:JSON.stringify(tc.args)}}));
       messages.push(tcForMsg.length>0?{role:"assistant",content:turnText||"",toolCalls:tcForMsg,...(turnUsage?{usage:turnUsage}:{})}:{role:"assistant",content:turnText||" ",...(turnUsage?{usage:turnUsage}:{})});
+
+      if (postLimit) {
+        ln(`  ${A.r}⛔ Turn stopped: ${postLimit}${A.R}`);
+        logEvent("TURN_LIMIT_EXCEEDED", { reason: postLimit, steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent });
+        errToChat(`本轮已停止：${postLimit}。可简化任务、拆分步骤，或调高 OUROBOROS_MAX_STEPS / OUROBOROS_TURN_TIMEOUT_MS / OUROBOROS_TURN_MAX_TOKENS。`);
+        break;
+      }
 
       // Exit Gate: no tools AND turnText is non-empty → candidate for completion.
       // A plan with pending items is NOT complete: nudge the model back to work
@@ -1283,8 +1306,13 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         toolExecutor: runtimeState.toolExecutor,
         autonomousToolFqns: AUTONOMOUS_TOOL_FQNS,
         resolveToolFqn,
-        askPermission: (toolName, args) => askPermission(toolName, args, runtimeState._mainRl!),
-        askPermissionLocked: (toolName, args) => runtimeState._mainRl ? askPermissionLocked(toolName, args, runtimeState._mainRl) : Promise.resolve(false),
+        askPermission: (toolName, args, caution) => askPermission(toolName, args, runtimeState._mainRl!, caution),
+        askPermissionLocked: (toolName, args, caution) => runtimeState._mainRl ? askPermissionLocked(toolName, args, runtimeState._mainRl, caution) : Promise.resolve(false),
+        classifyBash: (cmd) => classifyBashCommand(cmd),
+        onCaution: (reason, args) => {
+          ln(`  ${A.y}⚠ Command caution: ${reason}${A.R}`);
+          logEvent("BASH_CAUTION", { reason, command: String(args?.command ?? "").slice(0, 200) });
+        },
         printInBox,
         printOutBox,
         sanitizeToolOutput,

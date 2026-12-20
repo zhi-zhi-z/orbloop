@@ -57,6 +57,8 @@ test("hardened module set stays covered by gates", () => {
     "src/cli/slash/sessions.ts",
     "src/cli/slash/runtime.ts",
     "src/cli/slash/workflows.ts",
+    "src/runtime/turn-limits.ts",
+    "src/security/paths.ts",
   ]) {
     assert.ok(required in THRESHOLDS, `${required} must have a coverage gate`);
   }

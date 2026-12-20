@@ -39,6 +39,9 @@ export class OpenAiProvider implements LlmProvider {
     this.client = config.client ?? new OpenAI({
       apiKey: config.apiKey,
       baseURL: config.baseUrl,
+      // Retries/timeouts are owned by queryLoop + runtime/model-call (explicit
+      // AbortSignal timeout + bounded recovery), not hidden SDK defaults.
+      maxRetries: 0,
     });
   }
 

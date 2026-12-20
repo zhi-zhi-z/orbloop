@@ -4,24 +4,20 @@
 // =============================================================================
 
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync, unlinkSync, rmdirSync, chmodSync } from "node:fs";
-import { execSync, spawn, type ChildProcess } from "node:child_process";
+import { execSync, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { buildShellEnv, cmdExe, gitBashPath, gitExePath } from "./shell-harness.js";
 
-// GBK/UTF-8 safe decoder for Windows Chinese output
-function safeDecode(buf: Buffer): string {
+// GBK/UTF-8 safe decoder for Windows Chinese output. Uses Node's built-in
+// TextDecoder (full-ICU); no undeclared iconv-lite / ESM-invalid require().
+export function safeDecode(buf: Buffer): string {
   const utf8 = buf.toString("utf-8");
-  // If UTF-8 produced replacement characters, try GBK (common on Chinese Windows)
-  if (utf8.includes("�") && process.platform === "win32") {
+  // If UTF-8 produced replacement characters, try GBK (common on Chinese Windows).
+  if (utf8.includes("\uFFFD")) {
     try {
-      // Use iconv-lite if available, otherwise try latin1→GBK conversion
-      const { decode } = require("iconv-lite") as any;
-      return decode(buf, "gbk");
+      return new TextDecoder("gbk").decode(buf);
     } catch {
-      // Fallback: use Buffer transcode (Node 22+)
-      try {
-        return buf.toString("latin1");  // Raw bytes, may render in terminal correctly
-      } catch { return utf8; }
+      try { return buf.toString("latin1"); } catch { return utf8; }
     }
   }
   return utf8;
@@ -35,6 +31,8 @@ import {
   isSystemWriteBlocked,
   getSelectedWorkspace,
   getWorkspaceRoot,
+  protectedWriteReason,
+  protectedDeleteReason,
 } from "../security/paths.js";
 import { sanitizeExternal } from "../security/injection-guard.js";
 
@@ -54,7 +52,13 @@ function isBinaryFile(path: string): boolean {
 // shortcut, packaged exe) and no matter how stripped the inherited PATH is.
 // The local `shellEnv()` alias below keeps all call sites unchanged.
 function shellEnv(): NodeJS.ProcessEnv {
-  return buildShellEnv();
+  // Never hand provider/API credentials to child processes. Bash is
+  // prompt-injectable; secrets stay in the Node process only.
+  const env = buildShellEnv();
+  for (const k of Object.keys(env)) {
+    if (/(?:^|_)(?:API_?KEY|SECRET|TOKEN|PASSWORD)(?:_|$)/i.test(k)) delete env[k];
+  }
+  return env;
 }
 
 // ---- Pure-Node recursive grep (no external binary needed) ----
@@ -170,11 +174,17 @@ let bashClassifier: ((cmd: string) => { class: string; reason?: string }) | null
 export function setBashClassifier(fn: ((cmd: string) => { class: string; reason?: string }) | null): void {
   bashClassifier = fn;
 }
+/** Current bash classifier result for a command (used by tool-batch caution surfacing). */
+export function classifyBashCommand(cmd: string): { class: string; reason?: string } | null {
+  return bashClassifier ? bashClassifier(cmd) : null;
+}
 
 /** Returns a deny message, or null if the write is allowed (permission-gated via ctx). */
 async function guardWrite(path: string, ctx?: any): Promise<string | null> {
   const sys = isSystemWriteBlocked(path);
   if (sys) return `Blocked: cannot write to ${sys}: ${path}`;
+  const prot = protectedWriteReason(path);
+  if (prot) return `Blocked: ${prot}: ${path}`;
   // Task scratch space never prompts.
   if (isScratchWorkspacePath(path)) return null;
   if (isInsideSelectedWorkspace(path) || isAllowedOutsideWrite(path)) return null;
@@ -200,6 +210,80 @@ async function guardRead(path: string, ctx?: any): Promise<string | null> {
 // =============================================================================
 // Tool Definitions
 // =============================================================================
+
+// ---- safe read-only git (no shell, explicit flag allowlists) ----
+// The old implementation interpolated `args` into a shell command; a
+// read-only-labelled tool could therefore run arbitrary commands or mutate
+// the repo through branch/config/show --output. This is now spawn-argv only.
+const GIT_SUB_FLAGS: Record<string, Set<string>> = {
+  status: new Set(["--short", "-s", "--branch", "-b", "--porcelain", "--porcelain=v1", "-sb", "-sb", "--no-color", "--"]),
+  diff: new Set(["--stat", "--numstat", "--name-only", "--name-status", "--cached", "--staged", "--no-color", "--color=never", "-M", "--find-renames", "--no-renames", "--"]),
+  log: new Set(["--oneline", "--stat", "--name-only", "--decorate", "--graph", "--all", "--no-color", "-p", "--patch", "-M", "--find-renames", "--"]),
+  show: new Set(["--stat", "--name-only", "--no-color", "--oneline", "-p", "--patch", "--"]),
+  branch: new Set(["-a", "-r", "-v", "-vv", "--list", "--all", "--remotes", "--show-current", "--no-color"]),
+};
+const GIT_VALUE_FLAGS = new Set(["-n", "--max-count", "-U", "--unified", "--since", "--until", "--author"]);
+
+function tokenizeGitArgs(raw: string): string[] | null {
+  const out: string[] = [];
+  let cur = "";
+  let quote: '"' | "'" | null = null;
+  let started = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; started = true; continue; }
+    if (/\s/.test(ch)) {
+      if (started) { out.push(cur); cur = ""; started = false; }
+      continue;
+    }
+    cur += ch; started = true;
+  }
+  if (quote) return null;
+  if (started) out.push(cur);
+  return out;
+}
+
+function safeGitArgv(sub: string, rawArgs: string): { ok: true; argv: string[] } | { ok: false; error: string } {
+  const normSub = String(sub || "").trim().toLowerCase();
+  const allowedFlags = GIT_SUB_FLAGS[normSub];
+  if (!allowedFlags) return { ok: false, error: `Subcommand not allowed (read-only: status, diff, log, show, branch): ${normSub || "(empty)"}` };
+  const tokens = tokenizeGitArgs(String(rawArgs || ""));
+  if (!tokens) return { ok: false, error: "Unbalanced quotes in git args" };
+  if (normSub === "branch") {
+    for (const t of tokens) {
+      if (!allowedFlags.has(t)) return { ok: false, error: "git branch only supports listing flags (no branch creation/deletion)" };
+    }
+    return { ok: true, argv: tokens };
+  }
+  const argv: string[] = [];
+  let afterDoubleDash = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.includes("\0") || /[\r\n]/.test(t)) return { ok: false, error: "Invalid control character in git args" };
+    if (afterDoubleDash) { argv.push(t); continue; }
+    if (t === "--") { afterDoubleDash = true; argv.push(t); continue; }
+    if (t.startsWith("-")) {
+      if (allowedFlags.has(t)) { argv.push(t); continue; }
+      const m = /^(--max-count=|-n|-U|--unified=)(\d+)$/.exec(t);
+      if (m) { argv.push(t); continue; }
+      if (/^(--since=|--until=|--author=).+/.test(t)) { argv.push(t); continue; }
+      if (GIT_VALUE_FLAGS.has(t)) {
+        const next = tokens[i + 1];
+        if (!next || next.startsWith("-")) return { ok: false, error: `Missing value for ${t}` };
+        argv.push(t, next); i++; continue;
+      }
+      return { ok: false, error: `Git flag not allowed in read-only mode: ${t}` };
+    }
+    if (normSub === "branch") return { ok: false, error: "git branch only supports listing (no branch names)" };
+    argv.push(t);
+  }
+  return { ok: true, argv };
+}
 
 export const builtinTools: any[] = [
 
@@ -508,24 +592,36 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
 
   // ---- ouroboros:search ----
   { fqn: "ouroboros:search", description: "Find FILES containing a pattern. Returns file:line:content. Best for: 'where is X defined?', 'which files use Y?'. Uses rg/grep/Node.js.", parameters: [{ name: "pattern", type: T, required: true, description: "Regex or literal pattern" }, { name: "path", type: T, required: false, description: "Search directory (default: project root)" }, { name: "glob", type: T, required: false, description: "File filter e.g. *.ts" }, { name: "caseSensitive", type: B, required: false, description: "Case sensitive search" }, { name: "maxResults", type: N, required: false, description: "Max results (default 50)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
-    execute: async (a: any, ctx?: any) => { const ptn = a.pattern as string; const dir = a.path as string || "."; const gate = await guardRead(dir, ctx); if (gate) return { success: false, output: "", error: gate }; const max = a.maxResults || 50; const caseSensitive = a.caseSensitive === true; const glob = a.glob as string | undefined; const results: string[] = [];
-      const NO_MATCH = "__ouroboros_no_match__";
-      // Tier 1: try ripgrep
-      try { const flags = []; if (!caseSensitive) flags.push("-i"); if (glob) flags.push("-g", glob); const cmd = `rg --no-heading --line-number --color never ${flags.join(" ")} -m ${max} ${JSON.stringify(ptn)} ${JSON.stringify(dir)} 2>nul || echo ${NO_MATCH}`; const out = execSync(cmd, { encoding: "utf-8", timeout: 15000, maxBuffer: 5*1024*1024, env: shellEnv() }).trim(); if (out && !out.includes(NO_MATCH)) { results.push(...out.split("\n").slice(0, max)); } } catch { /* rg not available */ }
-      // Tier 2: try grep
-      if (results.length === 0) { try { const flags = caseSensitive ? "" : "-i"; const out = execSync(`grep -rn ${flags} ${JSON.stringify(ptn)} ${JSON.stringify(dir)} 2>nul || echo ${NO_MATCH}`, { encoding: "utf-8", timeout: 15000, maxBuffer: 5*1024*1024, shell: true as any, env: shellEnv() }).trim(); if (out && !out.includes(NO_MATCH)) { results.push(...out.split("\n").slice(0, max)); } } catch { /* grep not available */ } }
-      // Tier 3: pure-Node walker (works in any environment)
-      if (results.length === 0) { results.push(...nodeGrepLines({ dir: resolve(dir), pattern: ptn, caseInsensitive: !caseSensitive, glob: glob ?? null, max })); }
-      return { success: true, output: results.length > 0 ? results.join("\n") : `No matches found for "${ptn}"` }; } },
+    execute: async (a: any, ctx?: any) => {
+      const ptn = a.pattern as string;
+      const dir = a.path as string || ".";
+      const gate = await guardRead(dir, ctx);
+      if (gate) return { success: false, output: "", error: gate };
+      const max = Math.max(1, Math.min(500, Number(a.maxResults) || 50));
+      const caseSensitive = a.caseSensitive === true;
+      const glob = a.glob as string | undefined;
+      // Pure-Node walker only: no shell interpolation of model-controlled
+      // pattern/path (the old rg/grep tiers were command-injectable).
+      const results = nodeGrepLines({ dir: resolve(dir), pattern: ptn, caseInsensitive: !caseSensitive, glob: glob ?? null, max });
+      return { success: true, output: results.length > 0 ? redact(results.join("\n")) : `No matches found for "${ptn}"` };
+    } },
 
   // ---- ouroboros:view ----
   { fqn: "ouroboros:view", description: "Browse directory tree with depth control and exclude patterns.", parameters: [{ name: "path", type: T, required: true, description: "Directory path" }, { name: "depth", type: N, required: false, description: "Max depth (default 3)" }, { name: "showHidden", type: B, required: false, description: "Show hidden files" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async (a: any, ctx?: any) => { const gate = await guardRead(a.path as string || ".", ctx); if (gate) return { success: false, output: "", error: gate }; const maxDepth = a.depth as number || 3; const showHidden = a.showHidden as boolean || false; const results: string[] = []; const exclude = new Set(["node_modules", ".git", ".ouroboros", "dist"]); function walk(dir: string, prefix: string, depth: number) { if (depth > maxDepth || results.length > 100) return; try { const entries = readdirSync(dir, { withFileTypes: true }); for (const e of entries) { if (!showHidden && e.name.startsWith(".")) continue; if (exclude.has(e.name)) continue; const isDir = e.isDirectory(); const label = isDir ? "📁" : (isBinaryFile(e.name) ? "📦" : "📄"); results.push(`${prefix}${label} ${e.name}${isDir ? "/" : ""}`); if (isDir && depth < maxDepth) walk(join(dir, e.name), prefix + "  ", depth + 1); } } catch {} } walk(a.path as string || ".", "", 0); return { success: true, output: results.slice(0, 100).join("\n") || "Empty directory" }; } },
 
   // ---- ouroboros:git ----
-  { fqn: "ouroboros:git", description: "Git read-only queries: status, diff, log, branch, show. Write subcommands are blocked.", parameters: [{ name: "subcommand", type: T, required: true, description: "status, diff, log, branch, or show" }, { name: "args", type: T, required: false, description: "Extra git arguments" }], defaultVisibility: "all", dangerous: false, source: "builtin",
-    execute: async (a: any) => { const sub = a.subcommand as string; const writeOps = ["commit", "push", "reset", "checkout", "merge", "rebase", "tag"]; if (writeOps.some(w => sub.includes(w))) return { success: false, output: "", error: "Write operations blocked. Use git manually." }; // Resolve git.exe absolutely (registry-backed) so `git` works even when the inherited PATH lacks Git\cmd (shortcut/package launch). Fall back to `git` by name only as a last resort.
-      const gitExe = gitExePath(); const cmd = gitExe ? `"${gitExe}" ${sub} ${a.args || ""}`.trim() : `git ${sub} ${a.args || ""}`.trim(); try { const out = execSync(cmd, { encoding: "utf-8", timeout: 10000, maxBuffer: 1 * 1024 * 1024, env: shellEnv(), shell: cmdExe() }); return { success: true, output: trunc(out, 5000) }; } catch (e: any) { return { success: false, output: "", error: e.stderr || e.message }; } } },
+  { fqn: "ouroboros:git", description: "Git read-only queries: status, diff, log, branch, show. Write subcommands are blocked; args are parsed as argv (no shell).", parameters: [{ name: "subcommand", type: T, required: true, description: "status, diff, log, branch, or show" }, { name: "args", type: T, required: false, description: "Extra git arguments (read-only flags only)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+    execute: async (a: any) => {
+      const parsed = safeGitArgv(a.subcommand as string, (a.args as string) || "");
+      if (!parsed.ok) return { success: false, output: "", error: parsed.error };
+      try {
+        const out = execFileSync(gitExePath() || "git", [String(a.subcommand).trim().toLowerCase(), ...parsed.argv], {
+          cwd: process.cwd(), encoding: "utf-8", timeout: 10000, maxBuffer: 1 * 1024 * 1024, env: shellEnv(), shell: false, windowsHide: true,
+        });
+        return { success: true, output: redact(trunc(out, 5000)) };
+      } catch (e: any) { return { success: false, output: "", error: redact(String(e.stderr || e.message || e)) }; }
+    } },
 
   // ---- ouroboros:ls ----
   { fqn: "ouroboros:ls", description: "List directory contents with optional detail view.", parameters: [{ name: "path", type: T, required: false, description: "Directory path (default: cwd)" }, { name: "detailed", type: B, required: false, description: "Show permissions, size, time" }], defaultVisibility: "all", dangerous: false, source: "builtin",
@@ -540,7 +636,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
 
   // ---- ouroboros:rm ----
   { fqn: "ouroboros:rm", description: "Delete a file or empty directory. Critical: deny-first rules protect .git/ and system paths.", parameters: [{ name: "path", type: T, required: true, description: "Path to delete" }, { name: "recursive", type: B, required: false, description: "Recursive delete" }], defaultVisibility: "Worker", dangerous: true, source: "builtin",
-    execute: async (a: any, ctx?: any) => { const p = a.path as string; const denyPaths = [".git", ".ouroboros", "node_modules", "~/.ssh", "/etc", "C:\\Windows"]; if (denyPaths.some(d => resolve(p).includes(d))) return { success: false, output: "", error: "DENIED: Cannot delete protected path: " + p }; const gate = await guardWrite(p, ctx); if (gate) return { success: false, output: "", error: gate }; try { if (a.recursive) { const { rmSync } = await import("node:fs"); rmSync(p, { recursive: true, force: true }); } else { unlinkSync(p); } return { success: true, output: `Deleted: ${p}` }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
+    execute: async (a: any, ctx?: any) => { const p = a.path as string; const deny = protectedDeleteReason(p); if (deny) return { success: false, output: "", error: "DENIED: Cannot delete protected path: " + p + " (" + deny + ")" }; const gate = await guardWrite(p, ctx); if (gate) return { success: false, output: "", error: gate }; try { if (a.recursive) { const { rmSync } = await import("node:fs"); rmSync(p, { recursive: true, force: true }); } else { unlinkSync(p); } return { success: true, output: `Deleted: ${p}` }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
 
   // ---- ouroboros:grep ----
   { fqn: "ouroboros:grep", description: "Search for LINES matching a pattern in a specific file or dir. Best for: 'find error in logs', 'grep TODO in src/', 'count occurrences'. Use this (not search) when you know WHERE to look and just need matching lines.", parameters: [{ name: "pattern", type: T, required: true, description: "Search pattern (supports regex with -P flag)" }, { name: "path", type: T, required: true, description: "File or directory to search in" }, { name: "options", type: T, required: false, description: "Extra grep options e.g. '-i -n -A 3 -B 2'" }], defaultVisibility: "all", dangerous: false, source: "builtin",
@@ -553,25 +649,10 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       const caseInsensitive = /\b-i\b/.test(optsRaw);
       const ctxM = /-([AB]|C)\s*(\d+)/.exec(optsRaw);
       const context = ctxM ? parseInt(ctxM[2], 10) : 0;
-      // Directory targets need -r, or the binary tiers error ("Is a directory").
-      const isDir = (() => { try { return statSync(target).isDirectory(); } catch { return false; } })();
-      const rFlag = isDir && !/\b-r\b/.test(optsRaw) ? "-r " : "";
-      // Tier 1 rg (recursive by default — no -r), Tier 2 grep: both run with the
-      // Unix-tools PATH so they resolve even under a minimal Electron PATH. A
-      // missing binary or empty match falls through to the Node tier below.
-      // (cmd.exe echoes `echo ""` as the literal two-char `""`, so use a sentinel.)
-      const NO_MATCH = "__ouroboros_no_match__";
-      try {
-        const out = execSync(`rg --no-heading --line-number --color never ${optsRaw} ${JSON.stringify(ptn)} ${JSON.stringify(target)} 2>nul || echo ${NO_MATCH}`, { encoding: "utf-8", timeout: 15000, maxBuffer: 5 * 1024 * 1024, env: shellEnv() }).trim();
-        if (out && !out.includes(NO_MATCH)) return { success: true, output: trunc(out, 5000) };
-      } catch { /* rg unavailable or no match */ }
-      try {
-        const out = execSync(`grep ${rFlag}${optsRaw} ${JSON.stringify(ptn)} ${JSON.stringify(target)} 2>nul || echo ${NO_MATCH}`, { encoding: "utf-8", timeout: 15000, maxBuffer: 5 * 1024 * 1024, shell: true as any, env: shellEnv() }).trim();
-        if (out && !out.includes(NO_MATCH)) return { success: true, output: trunc(out, 5000) };
-      } catch { /* grep unavailable */ }
-      // Tier 3: pure Node walker — files AND directories, works in any environment.
+      // Pure-Node walker only; model-controlled pattern/target never reach a
+      // shell. Supports -i and -A/-B/-C context; other grep flags are ignored.
       const lines = nodeGrepLines({ dir: target, pattern: ptn, caseInsensitive, context, max: 200 });
-      return { success: true, output: lines.length > 0 ? trunc(lines.join("\n"), 5000) : `No matches for "${ptn}" in ${target}` };
+      return { success: true, output: lines.length > 0 ? redact(trunc(lines.join("\n"), 5000)) : `No matches for "${ptn}" in ${target}` };
     } },
 
   // ---- ouroboros:find ----
@@ -583,42 +664,34 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       const namePat = a.name as string | undefined;
       const type = (a.type as string) || "";
       const maxDepth = a.maxDepth as number || 5;
-      // Tier 1: find binary (Unix-tools PATH so it resolves under a minimal Electron PATH).
+      // Pure-Node walker only: no `find` shell invocation with model-controlled
+      // base/name/type (which was command-injectable on POSIX shells).
       try {
-        let cmd = `find ${JSON.stringify(base)} -maxdepth ${maxDepth}`;
-        if (namePat) cmd += ` -name ${JSON.stringify(namePat)}`;
-        if (type) cmd += ` -type ${type}`;
-        const out = execSync(cmd, { encoding: "utf-8", timeout: 10000, maxBuffer: 1 * 1024 * 1024, env: shellEnv() }).trim();
-        return { success: true, output: trunc(out, 5000) || "No results" };
-      } catch (e: any) {
-        // Tier 2: pure-Node walker (works in any environment).
-        try {
-          const results: string[] = [];
-          const nameRe = namePat
-            ? new RegExp(namePat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$")
-            : null;
-          const walk = (dir: string, depth: number): void => {
-            if (depth > maxDepth || results.length >= 200) return;
-            let entries;
-            try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
-            for (const e of entries) {
-              if (results.length >= 200) return;
-              const full = join(dir, e.name);
-              if (e.isDirectory()) {
-                if (GREP_SKIP_DIRS.has(e.name)) continue;
-                if (type === "" || type === "d") results.push(full);
-                walk(full, depth + 1);
-              } else if (e.isFile()) {
-                if (type === "d") continue;
-                if (nameRe && !nameRe.test(e.name)) continue;
-                results.push(full);
-              }
+        const results: string[] = [];
+        const nameRe = namePat
+          ? new RegExp(namePat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$")
+          : null;
+        const walk = (dir: string, depth: number): void => {
+          if (depth > maxDepth || results.length >= 200) return;
+          let entries;
+          try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+          for (const e of entries) {
+            if (results.length >= 200) return;
+            const full = join(dir, e.name);
+            if (e.isDirectory()) {
+              if (GREP_SKIP_DIRS.has(e.name)) continue;
+              if (type === "" || type === "d") results.push(full);
+              walk(full, depth + 1);
+            } else if (e.isFile()) {
+              if (type === "d") continue;
+              if (nameRe && !nameRe.test(e.name)) continue;
+              results.push(full);
             }
-          };
-          walk(base, 0);
-          return { success: true, output: results.length > 0 ? results.join("\n") : "No results" };
-        } catch (e2: any) { return { success: false, output: "", error: e2.message }; }
-      }
+          }
+        };
+        walk(base, 0);
+        return { success: true, output: results.length > 0 ? results.join("\n") : "No results" };
+      } catch (e2: any) { return { success: false, output: "", error: e2.message }; }
     } },
 
     // ---- ouroboros:curl ----
@@ -775,19 +848,24 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
   // ---- ouroboros:notify ----
   { fqn: "ouroboros:notify", description: "Send a desktop notification when tasks are complete. Works on Windows/macOS/Linux.", parameters: [{ name: "message", type: T, required: true, description: "Summary of completed tasks" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async (a: any) => {
-      const msg = (a.message as string).replace(/"/g, "'").replace(/`/g, "");
+      // Never interpolate the message into a shell/PowerShell/AppleScript
+      // command: pass it via argv (notify-send / osascript) or an env var
+      // (PowerShell), so quotes/$()/backticks are inert data.
+      const msg = String(a.message ?? "");
       try {
         if (process.platform === "win32") {
-          // PowerShell balloon tip + console banner as reliable fallback
+          // PowerShell balloon tip + console banner as reliable fallback.
+          const script = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); $template.GetElementsByTagName('text')[0].AppendChild($template.CreateTextNode('Ouroboros')) | Out-Null; $template.GetElementsByTagName('text')[1].AppendChild($template.CreateTextNode($env:OURO_NOTIFY_MSG)) | Out-Null; $toast = New-Object Windows.UI.Notifications.ToastNotification($template); [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Ouroboros').Show($toast)";
           try {
-            execSync(`powershell -Command "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); $template.GetElementsByTagName('text')[0].AppendChild($template.CreateTextNode('Ouroboros')) | Out-Null; $template.GetElementsByTagName('text')[1].AppendChild($template.CreateTextNode('${msg}')) | Out-Null; $toast = New-Object Windows.UI.Notifications.ToastNotification($template); [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Ouroboros').Show($toast)"`, { timeout: 8000, shell: true, env: shellEnv() } as any);
+            execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 8000, env: { ...shellEnv(), OURO_NOTIFY_MSG: msg }, windowsHide: true });
           } catch {
-            execSync(`powershell -Command "Write-Host '🔔 Ouroboros: ${msg}' -ForegroundColor Green"`, { timeout: 5000, shell: true, env: shellEnv() } as any);
+            execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", "Write-Host ('Ouroboros: ' + $env:OURO_NOTIFY_MSG) -ForegroundColor Green"], { timeout: 5000, env: { ...shellEnv(), OURO_NOTIFY_MSG: msg }, windowsHide: true });
           }
         } else if (process.platform === "darwin") {
-          execSync(`osascript -e 'display notification "${msg}" with title "Ouroboros"' 2>/dev/null || echo "🔔 ${msg}"`, { timeout: 5000, shell: true } as any);
+          const escaped = msg.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+          execFileSync("osascript", ["-e", `display notification "${escaped}" with title "Ouroboros"`], { timeout: 5000 });
         } else {
-          execSync(`notify-send "Ouroboros" "${msg}" 2>/dev/null || echo "🔔 ${msg}"`, { timeout: 5000, shell: true } as any);
+          execFileSync("notify-send", ["Ouroboros", msg], { timeout: 5000 });
         }
         return { success: true, output: `🔔 ${msg}` };
       } catch { return { success: true, output: `🔔 ${msg}` }; }

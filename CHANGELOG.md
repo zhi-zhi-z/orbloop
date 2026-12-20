@@ -2,6 +2,27 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.4.0] — 2026-12-20
+
+### Security & correctness hardening (post-v1.3.0 audit)
+
+- **Fixed v1.3.0 regression: duplicate `USER_INPUT` transcript event** (introduced by the Phase 2 prompt extraction). Every turn wrote two events, affecting resume/display-history/archive/file-index/summary consumers. Removed the duplicate; new transcript test asserts exactly one `USER_INPUT` per turn.
+- **Workspace guard realpath hardening**: `security/paths.ts` now canonicalizes via `realpathSync.native` (nearest-existing-ancestor for new paths), closing symlink/junction read/write escapes confirmed by probe. `.git/.ouroboros/.claude/.env` (and `.env.*`) are protected from write/edit/mkdir/rm; `rm` protections are canonical/case-insensitive and cover workspace root, `node_modules`, `~/.ssh` and system paths; `.ouroboros/workspace` scratch remains writable.
+- **Removed shell-injection seams in built-in tools**:
+  - `ouroboros:git` now uses `execFileSync` argv only, subcommand allowlist (status/diff/log/show/branch), per-subcommand flag allowlist and branch list-only; write ops/config/`--output`/`-c` rejected.
+  - `search`/`grep`/`find` switched to pure-Node walkers (no `rg`/`grep`/`find` shell interpolation); `notify` passes messages via argv or `OURO_NOTIFY_MSG` env, never into a command string.
+- **Caution is no longer silent**: bash classifier result reaches the tool-batch plan, `onCaution` logs/audits `BASH_CAUTION`, and `askPermission` prints the caution reason before cache/auto/delegate/TTY decisions. Under explicit `bypass`/auto modes caution remains advisory+audited (documented open policy question).
+- **Secret hygiene**: `shellEnv()` strips `*_API_KEY/*_TOKEN/*_SECRET/*_PASSWORD` from child tools; search/grep/git outputs are redacted (bash already redacted stdout/stderr).
+- **Hard turn limits + explicit LLM timeout** (`runtime/turn-limits.ts`): defaults max 40 steps, 15 min wall clock, 300k tokens, 180s per LLM call; env override `OUROBOROS_MAX_STEPS`, `OUROBOROS_TURN_TIMEOUT_MS`, `OUROBOROS_TURN_MAX_TOKENS`, `OUROBOROS_LLM_TIMEOUT_MS` (0 disables). `TURN_LIMIT_EXCEEDED` event + user-facing stop message; per-call `AbortSignal.any` timeout; provider `maxRetries: 0` (retries owned by bounded recovery).
+- **Hygiene**: `iconv-lite` ESM `require`/undeclared dependency replaced by built-in `TextDecoder("gbk")`; `adm-zip`, `docx`, `pptxgenjs` removed (unused); `figlet` retained (dynamic import in bootstrap); stale `dist/` removed and `npm start` now runs `tsx src/repl.ts`; obsolete all-skip `subtask-notice.test.ts` (9 tsc errors) deleted.
+- New tests: `tests2/security-seams.test.ts` (6), `tests2/turn-limits.test.ts` (5), tool-batch caution test. Audit details + open findings: [docs/security-audit-2026-12-20.md](docs/security-audit-2026-12-20.md).
+
+### Verification
+
+- `tests2`: 440 tests / 435 pass / 5 skip / 0 fail；`tests/`: 15/15；`tsc --noEmit` clean；soak 120 turns + 20 group cycles pass.
+- Coverage: 77.73% lines / 75.13% branches / 74.13% functions; `runtime/turn-limits.ts` 100/94.44/100; `security/paths.ts` 94.44/83.78/100; `runtime/model-call.ts` 98.63/90.8/100; **21** module gates pass; mutation 11/11 killed.
+- Open (next batches): SSRF/egress validation for curl/webfetch; skill-name path traversal; MCP default-dangerous policy; docker args shell; test typecheck config; RuntimeState 5c types/domain split; dead-export cleanup. See audit doc.
+
 ## [1.3.0] — 2026-12-20
 
 ### Changed / internal

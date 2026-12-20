@@ -5,8 +5,9 @@
 // paths through here, and out-of-workspace writes trigger a permission prompt.
 // =============================================================================
 
-import { resolve, join, normalize } from "node:path";
+import { resolve, join, dirname, basename } from "node:path";
 import { homedir } from "node:os";
+import { realpathSync } from "node:fs";
 
 export interface SecurityPathsConfig {
   workspaceRoot?: string;
@@ -68,14 +69,34 @@ export function getWorkspaceRoot(): string {
   return resolve(config.workspaceRoot || process.cwd());
 }
 
-/** Normalize for comparison: absolute, forward slashes, case-folded (Windows-safe). */
-function norm(p: string): string {
+/** Expand ~ then canonicalize through symlinks/junctions. For paths that do not
+ *  exist yet, resolve the nearest existing ancestor and append the tail, so a
+ *  junction/symlink parent cannot make a lexical "inside workspace" path point
+ *  outside. */
+export function canonicalPath(p: string): string {
   let expanded = p.trim();
   if (expanded === "~") expanded = homedir();
   else if (expanded.startsWith("~/") || expanded.startsWith("~\\")) {
     expanded = join(homedir(), expanded.slice(2));
   }
-  return resolve(expanded).replace(/[\\/]+/g, "/").toLowerCase();
+  let current = resolve(expanded);
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const real = realpathSync.native(current);
+      return tail.length ? resolve(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return resolve(expanded);
+      tail.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+/** Normalize for comparison: canonical absolute, forward slashes, case-folded (Windows-safe). */
+function norm(p: string): string {
+  return canonicalPath(p).replace(/[\\/]+/g, "/").toLowerCase();
 }
 
 /** True if `path` equals the workspace root or lives underneath it. */
@@ -127,6 +148,46 @@ export function isSystemWriteBlocked(path: string): string | null {
       return reason;
     }
   }
+  return null;
+}
+
+// Workspace metadata / agent-control files that write/edit/rm may never touch
+// through the file tools. `.ouroboros/workspace` is the explicit scratch exception.
+const PROTECTED_WRITE_SEGMENTS = new Set([".git", ".ouroboros", ".claude", ".env"]);
+
+/** Returns a reason when a write/edit/delete targets workspace control metadata. */
+export function protectedWriteReason(path: string): string | null {
+  if (isScratchWorkspacePath(path)) return null;
+  const target = norm(path);
+  const roots = [norm(getWorkspaceRoot()), ...(selectedWorkspace ? [norm(selectedWorkspace)] : [])];
+  for (const root of roots) {
+    if (target === root) return "workspace root";
+    if (!target.startsWith(root + "/")) continue;
+    const rel = target.slice(root.length + 1);
+    for (const seg of rel.split("/")) {
+      if (PROTECTED_WRITE_SEGMENTS.has(seg) || seg.startsWith(".env.")) {
+        return `protected workspace metadata (${seg})`;
+      }
+    }
+  }
+  return null;
+}
+
+/** Extra hard-delete protections on top of guardWrite (case-insensitive, realpath). */
+export function protectedDeleteReason(path: string): string | null {
+  const target = norm(path);
+  const segments = target.split("/");
+  for (const seg of segments) {
+    if (seg === ".git" || seg === ".ouroboros" || seg === "node_modules") {
+      return `protected path (${seg})`;
+    }
+  }
+  const ssh = norm(join(homedir(), ".ssh"));
+  if (target === ssh || target.startsWith(ssh + "/")) return "SSH config";
+  const sys = isSystemWriteBlocked(path);
+  if (sys) return sys;
+  const prot = protectedWriteReason(path);
+  if (prot) return prot;
   return null;
 }
 

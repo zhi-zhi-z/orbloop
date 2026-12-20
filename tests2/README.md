@@ -1,6 +1,6 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-20 状态：`tests2` **436 条：424 通过 / 12 跳过 / 0 失败**；
+> 2026-12-20 状态：`tests2` **440 条：435 通过 / 5 跳过 / 0 失败**；
 > `tests/` **15/15 通过**；`tsc --noEmit` 通过；`test:soak` 通过；`npm run test:coverage`（含 per-module gates）与 `npm run test:mutation` 通过。
 
 ## 为什么这样组织
@@ -60,7 +60,6 @@
 | `task-tree.test.ts` | 🔵 | 从 transcript 重建任务树、实时 overlay、plan id 不冲突 |
 | `subtasks.test.ts` | 🔵 | worker 工具授权、persona 边界、并发上限、结果只交付一次 |
 | `subtask-cancel.test.ts` | 🔵 | 取消/超时/杀工具进程；取消后新任务仍可跑 |
-| `subtask-notice.test.ts` | ⏭ | 快照特性（subtask-notice 模块）在本仓库不存在，7 条显式 N/A |
 | `workflow-engine.test.ts` | 🔵 | 顺序/并行 DAG、交互暂停/恢复、重试、取消、死锁、终态只触发一次 |
 | `subtasks-security.test.ts` | 🔵 | SubtaskRegistry 真循环、注入守卫、工作区写/读门禁 |
 | `concurrency-sandbox.test.ts` | 🔵 | `withConcurrency` 不重复领取/不拒绝；bash 危险命令分级 |
@@ -154,6 +153,8 @@
 | `tool-batch.test.ts` | 🟢 | 抽出的 `runtime/tool-batch.ts`：危险工具预检/拒绝、autonomous & 跨组硬拒绝、finish_task 清 todo/goal/taskRegistry、auto-verify 反馈与两次失败取消、IN/OUT/spinner/abort 顺序 |
 | `runtime-state.test.ts` | 🟢 | Phase 5 显式 RuntimeState/TurnState：create/reset 独立默认值；seam 的 todo/permission/history/goal 写穿 state；resetHistory/resetRuntimeState 清理 |
 | `slash-commands.test.ts` | 🟢 | Phase 6 slash 域模块：help/memory/skills/sessions/tasks/history/instances/groups/send/sandbox/metrics/diff/debug/recipe/workflow fallback/unknown 建议 |
+| `security-seams.test.ts` | 🟢 | 安全缝：每轮仅 1 条 USER_INPUT；junction/symlink realpath 守卫；`.git/.ouroboros/.claude/.env` 保护与 rm 大小写；git/search/grep/find 无 shell 注入；密钥 env 剥离与输出脱敏；GBK TextDecoder |
+| `turn-limits.test.ts` | 🟢 | 硬步数/墙钟/token 上限；换工具循环也会停；runModelCall 显式 timeout 中止 provider signal |
 
 > 安全相关的跨文件断言还在：`subtasks-security.test.ts`（注入守卫、工作区写/读门禁）、
 > `concurrency-sandbox.test.ts`（危险命令）、`auto-verify.test.ts`（失败输出不污染上下文）。
@@ -266,11 +267,10 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**436 / 424 pass / 12 skip / 0 fail**（2026-12-20）。
+- `tests2`：**440 / 435 pass / 5 skip / 0 fail**（2026-12-20）。
 - `tests`：**15 / 15 pass**（删除 `tests/assembler.test.ts` 后）。
 - `test:soak`：默认 120 轮 + 20 个 3 成员 group cycles（=60 turns）通过；实测 loop 20/60/120/500 轮、group 5/20 cycles（CI 60+20 cycles、nightly 500+50 cycles）；120 轮含 transcript 822 行/318KB 且 resume 480 msgs；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
-- 12 条 skip 全部是 N/A 规格，不是隐藏失败：
-  - `subtask-notice.test.ts`（7）：本仓库没有 `src/orchestration/subtask-notice.ts`，通知段在 `repl.ts` 内联
+- 5 条 skip 全部是 N/A 规格，不是隐藏失败（已删除全 skip 且 tsc 报 9 错的过时 `subtask-notice.test.ts`）：
   - `subtasks.test.ts`（3）、`task-tree.test.ts`（1）：没有 scout 人格 / `ouroboros:scout`
   - `workflow-engine.test.ts`（1）：`WorkflowDefinition.pitfalls` 未实现
 
@@ -278,9 +278,9 @@ npx tsx tests2/smoke-multi.ts
 
 `npm run test:coverage`（c8，跑全部 `tests2`，输出 `coverage/` + text/json summary；nightly 上传 artifact）。**这是风险基线，不是全局门槛**：
 
-- 全量：**77.10% lines / 75.00% branches / 73.68% functions**
-- 关键模块：`config-server.ts` 98.32% / 75.47% / 93.33%；`session-gc.ts` 96.32% / 77.67% / 100%；`message-sanitize.ts` 95.65% / 87.5% / 100%；`resume.ts` 97.31% / 77.5% / 100%；`auto-receipt.ts` 100% / 91.66% / 100%；`permission-mode.ts` 100% / 94.73% / 100%；`openai-provider.ts` 81.27% / 70.76% / 88.88%；`builtin-tools.ts` 68.93% / 70.58% / 90.9%；`runtime/prompt.ts` 99.14% / 82.72% / 100%；`runtime/post-turn.ts` 99.15% / 86.11% / 100%；`runtime/model-call.ts` 100% / 88.23% / 100%；`runtime/tool-batch.ts` 93.55% / 71.27% / 100%；`runtime/state.ts` 100% / 100% / 100%；`cli/slash/index.ts` 100% / 89.65% / 100%；`cli/slash/memory.ts` 81.44% / 53.57% / 100%；`cli/slash/coordination.ts` 80% / 64.51% / 100%；`cli/slash/sessions.ts` 74.14% / 51.28% / 100%；`cli/slash/runtime.ts` 58.57% / 58.33% / 100%；`cli/slash/workflows.ts` 59.45% / 38.46% / 100%；`repl.ts` 60.78% / 67.78% / 61.36%（Phase 2–6 把约 860 行+全部顶层可变状态移出，文件覆盖率分母变小；抽取模块 ≥58%，全量覆盖率上升）。
-- **per-module gates**（`scripts/check-coverage.mjs`，`npm run test:coverage` 末尾执行；nightly 同样执行）覆盖上述除 `repl.ts` 外的 **19** 个安全/协议/抽取模块；低于门槛即失败。`repl.ts` 只做趋势，不设硬阈值。
+- 全量：**77.73% lines / 75.13% branches / 74.13% functions**（v1.4.0）
+- 关键模块：`config-server.ts` 98.32% / 75.47% / 93.33%；`session-gc.ts` 96.32% / 77.67% / 100%；`message-sanitize.ts` 95.65% / 87.5% / 100%；`resume.ts` 97.31% / 77.5% / 100%；`auto-receipt.ts` 100% / 91.66% / 100%；`permission-mode.ts` 100% / 94.73% / 100%；`openai-provider.ts` 81.27% / 70.76% / 88.88%；`builtin-tools.ts` 68.93% / 70.58% / 90.9%；`runtime/prompt.ts` 99.14% / 82.72% / 100%；`runtime/post-turn.ts` 99.15% / 86.11% / 100%；`runtime/model-call.ts` 98.63% / 90.8% / 100%；`runtime/tool-batch.ts` 93.81% / 72.81% / 100%；`runtime/state.ts` 100% / 100% / 100%；`runtime/turn-limits.ts` 100% / 94.44% / 100%；`security/paths.ts` 94.44% / 83.78% / 100%；`cli/slash/index.ts` 100% / 89.65% / 100%；`repl.ts` 60.88% / 68.04% / 62.12%。
+- **per-module gates**（`scripts/check-coverage.mjs`，`npm run test:coverage` 末尾执行；nightly 同样执行）覆盖上述除 `repl.ts` 外的 **21** 个安全/协议/抽取模块；低于门槛即失败。`repl.ts` 只做趋势，不设硬阈值。
 - 大型单体 `repl.ts` 只作为趋势跟踪，不设硬阈值；下一步按 `docs/repl-refactor-plan.md` 渐进抽模块后，再对抽出的模块设 per-module 门槛。
 
 ## 已知缺口（下一批要补）
@@ -297,7 +297,7 @@ npx tsx tests2/smoke-multi.ts
 10. **resume/continue 语义**：`resume` 是 fork 到新 session，`continue` 是复用旧 session；两者会长期并存，需在命令帮助里保持区分。
 11. **单 session 硬上限**：`maxSessionSizeBytes` 目前只触发 checkpoint 保留与 oversized 告警；**不截断活跃 transcript、不做 segment 轮转**（已评估：会牵动 file-index watermark / clear_history `.bak` / archive / fork / `continue` 语义，等真实长会话出现再做）。回放侧已由 4MB 尾部窗口兜底；P1 已补截断边界、行首保留、resume orphan 自清理与 task-tree 截断标记。
 12. **GC 并发/恢复边界**：P1 已覆盖坏心跳保守保护、foreign/链接目标不跟删、trash 冲突不覆盖、二次幂等、future mtime、run-state 非隐式 pin、trash TTL 从移入时间计算。仍保留：没有全局 GC 锁（并发靠原子 rename + warning）、没有 CLI restore（`.trash/<sid>-<ts>` 人工移回）、无 paused-workflow pin（paused 状态本就不持久化）；metrics `pruneStaleMetrics` 只删 `metrics.json`、不碰 inbox。
-13. **`repl` 单体/重构**：Phase 1–6 全部完成：`runtime/prompt.ts`（469 行）、`runtime/post-turn.ts`（118 行）、`runtime/model-call.ts`（197 行）、`runtime/tool-batch.ts`（~299 行）、`runtime/state.ts`（240 行）、`cli/slash/*`（547 行，7 个域/分发文件）已抽出；`repl.ts` **3814 → 2897 行**、`queryLoop` **982 → 426 行**；**全部 63 个顶层 `let` 行/50+ 变量 + 3 个可变 const 单例**迁入 `RuntimeState`（当前顶层 `let` **0** 行）；turn-local finish/verify 收进显式 `TurnState`；`slash()` 只保留 parse + dispatch。覆盖率 `repl.ts` 60.78% line / 67.78% branch / 61.36% funcs；全量 77.10% / 75.00% / 73.68%；`repl.ts` 仍只做趋势。残余：错误分类/重试恢复仍在 queryLoop；增量 reset helper 清单（`resetHistory`/`resetAutonomyState`/`resetAskState` 等）仍保留兼容；部分服务字段仍为 `any`。见 [docs/repl-refactor-plan.md](../docs/repl-refactor-plan.md)。
+13. **`repl` 单体/重构**：Phase 1–6 全部完成：`runtime/prompt.ts`（469 行）、`runtime/post-turn.ts`（118 行）、`runtime/model-call.ts`（197 行）、`runtime/tool-batch.ts`（~299 行）、`runtime/state.ts`（240 行）、`cli/slash/*`（547 行，7 个域/分发文件）已抽出；`repl.ts` **3814 → 2897 行**、`queryLoop` **982 → 426 行**；**全部 63 个顶层 `let` 行/50+ 变量 + 3 个可变 const 单例**迁入 `RuntimeState`（当前顶层 `let` **0** 行）；turn-local finish/verify 收进显式 `TurnState`；`slash()` 只保留 parse + dispatch。覆盖率 `repl.ts` 60.88% line / 68.04% branch / 62.12% funcs；全量 77.73% / 75.13% / 74.13%；`repl.ts` 仍只做趋势。残余：错误分类/重试恢复仍在 queryLoop；增量 reset helper 清单（`resetHistory`/`resetAutonomyState`/`resetAskState` 等）仍保留兼容；**RuntimeState 仍是 83 字段单例、36 个 any / 22 个 `undefined as any`，Phase 5c 类型/域拆分未完成**。安全审计修复与未闭环项见 [docs/security-audit-2026-12-20.md](../docs/security-audit-2026-12-20.md)。
 14. **配置/文件工具残余**：`/switch` 已加 30m 空闲 TTL（`OUROBOROS_SWITCH_TTL_MS`）并移除 env 写入 API；`read`/`edit`/`write`（含 append）已统一 8MB 上限；`read`/`edit`/`write` 对 >8MB 直接拒绝，未做流式 offset/大文件分块；`bypass` 仅跳过 permission prompt，硬门禁仍依赖原路径（已由 bootstrap E2E + 系统路径/危险 bash 测试钉住）；coverage 已有 per-module gates + nightly artifact，仍无 PR 全局阈值。
 15. **P2 metrics 加固**：`/api/metrics` 对畸形 `updatedAt`/异常字段的健壮性、跨设备/时序存储仍未做；`pruneStaleMetrics` 与实例启动的竞态未测。
 
