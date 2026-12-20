@@ -2,6 +2,30 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.5.0] — 2026-12-20
+
+### Security batch 2 + test typecheck + RuntimeState 5c
+
+- **SSRF/egress hardening** (`src/security/egress.ts`): URL protocol/credential validation, IPv4/IPv6 special-range classification, DNS resolution of all addresses, per-redirect revalidation with manual redirect loop and response caps; `curl` is now `dangerous:true` (POST/exfil) and cannot override Host; `webfetch` uses the validated GET path. Tests cover decimal/hex/octal loopback, `[::1]`, IPv4-mapped IPv6, metadata, DNS and protocol bypasses.
+- **Skill path traversal closed**: `isValidSkillName` + repo allowlist enforced in install/load/uninstall/update; `../`, separators, leading dot, >64 chars rejected; tests prove outside `SKILL.md` is never read and invalid names never fetch.
+- **MCP trust policy**: `McpServerConfig.trusted?: boolean` defaults false; all tools from untrusted servers register `dangerous:true` (permission required) and startup logs `approval-required`; `trusted:true` is an explicit opt-in.
+- **Docker argv-only**: subcommand allowlist (ps/logs/build/images/inspect/version/info), run/exec/compose blocked, no shell interpolation; injection test.
+- **Notify**: pure `buildNotifyPlan()` (Windows env var, macOS escaped argv, Linux argv) exported/tested; message never enters script text.
+- **Search ReDoS guard**: `unsafeRegexReason()` caps pattern length at 400 and rejects nested quantifiers/repeated wildcards before pure-Node search/grep.
+- **Tests are now typechecked**: new `tsconfig.tests.json`; `npm run typecheck` = `tsc --noEmit && tsc -p tsconfig.tests.json` (CI already runs this script); fixed 28 test type errors across 12 files (spawn tickets, OuroborosEvent, N/A scout expectations, event helper, etc.); `subtask-notice` was already removed. Golden prompt fixture refreshed for the intentional docker descriptor change.
+- **Phase 5c RuntimeState typing/domains**:
+  - `RuntimeState` is now Conversation (8) + LoopControl (8) + Permission (3) + Accounting (14) + RuntimeIdentity (4) state plus one `services` container (46 typed service fields: config/provider/connectors/registries/engine/lifecycle/tooling/autonomy delegates); the old 83-field flat object is gone.
+  - Typed service fields replace 36 `any` fields; only `engineSink` callback remains `any`; **22 `undefined as any` → 0**; `ReadyRuntimeServices`/`ReadyRuntimeState` document the post-bootstrap invariant with one boundary cast; 334 repl + 49 slash + 13 test refs moved to `runtimeState.services.*`.
+  - Fresh services/state isolation + no-undefined-as-any tests added; `RuntimeState` coverage stays 100%.
+- **P2 baseline**: added `knip.json` and [docs/dead-code-baseline-2026-12-20.md](docs/dead-code-baseline-2026-12-20.md): configured baseline **6 unused files (701 lines) / 45 unused exports**; no deletions yet (review public/dynamic entries first). Earlier 119/7/780 claim not reproduced as-is.
+- Residual: module-level `runtimeState` singleton + reset helpers remain (full DI threading deferred); caution under explicit bypass is advisory; DNS rebinding between validation/fetch not pinned; finite redaction patterns.
+
+### Verification
+
+- `tests2`: 449 tests / 444 pass / 5 skip / 0 fail；`tests/`: 15/15；`npm run typecheck` (src + tests) clean；soak 120 turns + 20 group cycles pass.
+- Coverage: 78.13% lines / 74.82% branches / 74.59% functions; `security/egress.ts` 85.56/61.45/100; `mcp/policy.ts` 100/100/100; `cli/skill-installer.ts` 78.47/77.63/73.68; **24** module gates pass; mutation 11/11 killed.
+- Audit updated: [docs/security-audit-2026-12-20.md](docs/security-audit-2026-12-20.md).
+
 ## [1.4.0] — 2026-12-20
 
 ### Security & correctness hardening (post-v1.3.0 audit)

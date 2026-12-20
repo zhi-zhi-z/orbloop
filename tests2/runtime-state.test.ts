@@ -8,13 +8,14 @@ process.env.OUROBOROS_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   runtimeState,
   createRuntimeState,
   resetRuntimeState,
+  type ReadyRuntimeState,
 } from "../src/runtime/state.js";
 
 process.env.OUROBOROS_DATA_HOME = mkdtempSync(join(tmpdir(), "ouro-state-"));
@@ -30,7 +31,7 @@ test("createRuntimeState returns independent fresh defaults", () => {
   assert.notEqual(a.todoList, b.todoList);
   assert.notEqual(a.conversationHistory, b.conversationHistory);
   assert.notEqual(a.permissionCache, b.permissionCache);
-  a.todoList.push({ id: 1 });
+  a.todoList.push({ id: 1, content: "x", status: "pending" });
   a.permissionCache.add("x");
   a.conversationHistory.push({ role: "user", content: "x" });
   assert.deepEqual(b.todoList, []);
@@ -40,6 +41,29 @@ test("createRuntimeState returns independent fresh defaults", () => {
   assert.equal(a.persistentUsage.cumulative, null);
   assert.equal(a.coordCtxWin, 0);
   assert.equal(a.compressionEnabled, true);
+});
+
+test("Phase 5c: state is separate from typed bootstrap services", () => {
+  const a = createRuntimeState();
+  const b = createRuntimeState();
+  assert.equal("config" in a, false, "services no longer live as flat fields on state");
+  assert.equal("provider" in a, false);
+  assert.equal("memoryStorage" in a, false);
+  assert.notEqual((a as any).services, (b as any).services);
+  assert.notEqual(a.services.allContracts, b.services.allContracts);
+  assert.equal(a.services.config, null, "fresh state services start unready");
+  assert.equal(a.services.provider, null);
+  assert.equal(a.services.toolRegistry, null);
+  assert.equal(typeof a.services.autoVerifyFn, "function");
+  assert.equal(a.services.allContracts.length, 0);
+
+  const ready: ReadyRuntimeState = runtimeState;
+  assert.ok(ready.services, "live state exposes a services container");
+});
+
+test("Phase 5c: no undefined-as-any defaults remain in state.ts", () => {
+  const src = readFileSync(join(process.cwd(), "src", "runtime", "state.ts"), "utf-8");
+  assert.equal(/:\s*undefined as any\b|=\s*undefined as any\b/.test(src), false);
 });
 
 test("repl seam mutators write through to runtimeState (todos / permission / history / goal)", () => {
@@ -69,7 +93,7 @@ test("repl seam mutators write through to runtimeState (todos / permission / his
 });
 
 test("resetRuntimeState restores defaults and drops pending queues/promises", async () => {
-  runtimeState.todoList.push({ id: 1 });
+  runtimeState.todoList.push({ id: 1, content: "x", status: "pending" });
   runtimeState.permissionMode = "bypass";
   runtimeState.permissionCache.add("*");
   runtimeState.conversationHistory.push({ role: "user", content: "kept?" });

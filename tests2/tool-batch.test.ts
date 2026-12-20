@@ -108,7 +108,7 @@ test("plan/permission/concurrency: dangerous denied, safe executes, boxes/messag
   const res = await runToolBatch(input);
 
   assert.deepEqual(state.permissionAsked, ["ouroboros_bash"], "only dangerous tools prompt");
-  assert.deepEqual(state.tools.map((t) => t[0]), ["ouroboros:read"], "denied tool never executes");
+  assert.deepEqual(state.tools.map((t: any) => t[0]), ["ouroboros:read"], "denied tool never executes");
   assert.deepEqual(state.lockedAsked, ["write_outside_workspace"], "executor outside-write gate is bridged");
   assert.deepEqual(state.boxesIn, ["ouroboros:read", "ouroboros:bash"]);
   assert.deepEqual(state.boxesOut, ["ouroboros:read", "ouroboros:bash"]);
@@ -171,7 +171,7 @@ test("autonomy and cross-group policy hard-deny without prompting or executing",
   });
   await runToolBatch(input);
   assert.deepEqual(state.permissionAsked, [], "autonomous blocked tools never prompt");
-  assert.deepEqual(state.tools.map((t) => t[0]), ["ouroboros:read"]);
+  assert.deepEqual(state.tools.map((t: any) => t[0]), ["ouroboros:read"]);
   const denied = state.messages.find((m: any) => m.toolCallId === "a2");
   assert.match(denied.content, /自主运行模式下禁止该操作/);
 

@@ -137,7 +137,7 @@ async function main(): Promise<void> {
 
     // ---- ④ exit ----
     kid.proc.stdin!.write("/exit\n");
-    await waitFor("final exit", 30_000, () => kid.proc.exitCode !== null);
+    await waitFor("final exit", 30_000, () => kid!.proc.exitCode !== null);
     if (kid.proc.exitCode !== 0) throw new Error(`final CLI exit code ${kid.proc.exitCode}`);
     kid = null;
     console.log("\n  ★ GROUPS SMOKE PASS — CLI derived membership at boot, /groups listed it, lead knew its group");

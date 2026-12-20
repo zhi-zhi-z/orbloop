@@ -169,7 +169,7 @@ test("cross-group policy defaults to isolated (false) and round-trips via setGro
   setGroupPolicy(g.id, { allowAutonomousDangerous: true });
   assert.deepEqual(groupPolicy(getGroup(g.id)!), { allowViewOthers: true, allowMessageOthers: true, allowAutonomousDangerous: true, allowAutonomousCreate: false });
   const reloaded = getGroup(g.id)!;
-  assert.equal(groupAllowsAutoDangerous({ groupId: g.id, role: "lead", name: "组长甲" }), true);
+  assert.equal(groupAllowsAutoDangerous({ groupId: g.id, role: "lead" }), true);
 
   // lead auto-create toggle flips independently and persists
   setGroupPolicy(g.id, { allowAutonomousCreate: true });

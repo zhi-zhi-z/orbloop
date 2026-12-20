@@ -40,6 +40,7 @@ import { getDefaults } from "../src/config/defaults.js";
 import { detectCapabilities } from "../src/terminal/detector.js";
 import type { OuroborosConfig } from "../src/types/config.js";
 import type { FormattedMessage } from "../src/types/messages.js";
+import type { OuroborosEvent } from "../src/types/events.js";
 
 // ---- helpers ----------------------------------------------------------------
 
@@ -59,7 +60,7 @@ function configWithSessionsDir(dir: string): OuroborosConfig {
   return cfg;
 }
 
-function event(type: string, payload: Record<string, unknown>, sessionId = "sess-under-test") {
+function event(type: string, payload: Record<string, unknown>, sessionId = "sess-under-test"): OuroborosEvent {
   return {
     eventId: randomUUID(),
     type,
@@ -67,7 +68,7 @@ function event(type: string, payload: Record<string, unknown>, sessionId = "sess
     sessionId,
     causalChainId: randomUUID(),
     payload,
-  };
+  } as OuroborosEvent;
 }
 
 function writeJsonl(path: string, events: unknown[]): void {

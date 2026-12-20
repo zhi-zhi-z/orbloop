@@ -20,6 +20,13 @@ export interface SkillMeta {
 /** One HTTP fetch. Injectable so installer failure/retry paths are testable without network. */
 export type SkillFetcher = (url: string, opts?: { accept?: string; timeoutMs?: number }) => string | null;
 
+/** Skill names become directory names and GitHub path segments: strict allowlist. */
+const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SKILL_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export function isValidSkillName(name: unknown): name is string {
+  return typeof name === "string" && SKILL_NAME_RE.test(name) && !name.includes("..");
+}
+
 /** Default fetcher: curl via execFileSync (no shell; works on Windows without 2>/dev/null). */
 function defaultSkillFetcher(url: string, opts: { accept?: string; timeoutMs?: number } = {}): string | null {
   const args = ["-sL", ...(opts.accept ? ["-H", `Accept: ${opts.accept}`] : []), "--connect-timeout", "5", url];
@@ -57,6 +64,7 @@ export class SkillInstaller {
 
   /** Install a skill from a GitHub repo path */
   installFromGitHub(skillName: string, repo: string = "anthropics/skills"): SkillMeta | null {
+    if (!isValidSkillName(skillName) || !SKILL_REPO_RE.test(repo) || repo.includes("..")) return null;
     const skillDir = join(this.installDir, skillName);
     if (existsSync(skillDir)) {
       const existing = this.loadMeta(skillName);
@@ -99,6 +107,7 @@ export class SkillInstaller {
 
   /** Install from a local directory */
   installFromLocal(sourcePath: string, skillName: string): SkillMeta | null {
+    if (!isValidSkillName(skillName)) return null;
     const skillDir = join(this.installDir, skillName);
     if (!existsSync(sourcePath)) return null;
 
@@ -129,6 +138,7 @@ export class SkillInstaller {
   }
 
   loadMeta(skillName: string): SkillMeta | null {
+    if (!isValidSkillName(skillName)) return null;
     for (const baseDir of this._skillDirs()) {
       const skillDir = join(baseDir, skillName);
       if (!existsSync(skillDir)) continue;
@@ -164,6 +174,7 @@ export class SkillInstaller {
 
   /** Load the FULL skill content (for when the model requests it) */
   loadFullContent(skillName: string): string | null {
+    if (!isValidSkillName(skillName)) return null;
     // Check both home dir and project dir
     const dirs = [
       join(this.installDir, skillName),
@@ -189,6 +200,7 @@ export class SkillInstaller {
    *  <project>/.ouroboros/skills/claude-code). The project .claude/skills dir is
    *  reserved for hand-authored skills and is never touched. */
   uninstall(skillName: string): { ok: boolean; error?: string } {
+    if (!isValidSkillName(skillName)) return { ok: false, error: "Invalid skill name" };
     const projectSkills = join(process.cwd(), ".claude", "skills");
     for (const dir of this._skillDirs()) {
       if (dir === projectSkills) continue; // never remove hand-authored project skills
@@ -208,6 +220,7 @@ export class SkillInstaller {
   /** Re-download a skill, overwriting the installed copy (removes user-dir copies
    *  first so a stale SKILL.md is replaced; project .claude/skills is untouched). */
   update(skillName: string, repo: string = "anthropics/skills"): { ok: boolean; error?: string } {
+    if (!isValidSkillName(skillName) || !SKILL_REPO_RE.test(repo) || repo.includes("..")) return { ok: false, error: "Invalid skill name or repo" };
     const projectSkills = join(process.cwd(), ".claude", "skills");
     for (const dir of this._skillDirs()) {
       if (dir === projectSkills) continue;

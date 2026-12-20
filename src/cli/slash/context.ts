@@ -1,11 +1,11 @@
 // Shared context for slash command handlers (Phase 6 extraction from repl.ts).
-import type { RuntimeState } from "../../runtime/state.js";
+import type { ReadyRuntimeState } from "../../runtime/state.js";
 
 export interface SlashContext {
   log: (line: string) => void;
   /** ANSI color table (same values as repl.ts). */
   A: Record<string, string>;
-  state: RuntimeState;
+  state: ReadyRuntimeState;
   telemetry: any;
   saveSessionState: (quiet?: boolean) => void;
   saveSessionAndExit: () => Promise<void> | void;

@@ -349,7 +349,7 @@ test("bash 取消：ctx.onAbort 触发后子进程被真正杀掉，结果标记
     );
     await sleep(700);
     assert.ok(abort, "ctx.onAbort 必须在命令启动时注册回调");
-    abort!();
+    (abort as unknown as () => void)();
 
     const r = await pending;
     assert.strictEqual(r.success, false);

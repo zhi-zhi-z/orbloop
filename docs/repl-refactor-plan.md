@@ -1,23 +1,23 @@
 # `repl.ts` / `queryLoop` refactor plan (incremental)
 
-Status: **Phases 1–6 complete** (released as v1.3.0). `repl.ts` is now bootstrap/wiring + queryLoop + dispatch; prompt, post-turn, model-call, tool-batch, runtime state/services and slash commands live in dedicated modules. Treating raw line count as the only target would still be the wrong metric.
+Status: **Phases 1–6 + 5c complete** (v1.3.0, then v1.4.0 security audit, v1.5.0 tests typecheck + RuntimeState 5c). `repl.ts` is bootstrap/wiring + queryLoop + dispatch; prompt, post-turn, model-call, tool-batch, runtime state/services and slash commands live in dedicated modules. Treating raw line count as the only target would still be the wrong metric.
 
-## Baseline (2026-12-20, v1.3.0 after Phase 6 slash extraction)
+## Baseline (2026-12-20, v1.5.0 after security audit + RuntimeState 5c)
 
 | Metric | Value |
 |---|---|
-| `src/repl.ts` lines | **2897** (Phases 2–6 moved ~860 lines out + all mutable state) |
-| `queryLoop` span | L1023–L1449 (**426 lines**) |
+| `src/repl.ts` lines | **2926** (security/limits wiring added ~30; Phases 2–6 moved ~860 lines out + all mutable state) |
+| `queryLoop` span | L1026–L1478 (**452 lines**; +26 for hard-limit checks/events) |
 | top-level `let` lines | **0** (down from 63: 50+ variables + 3 mutable consts moved to `RuntimeState`; turn control in `TurnState`) |
-| remaining top-level mutable state | none via `let`; `RuntimeState` owns services/config/connectors, turn/loop/permission state and accounting |
-| `repl.ts` coverage | **60.78% lines / 67.78% branches / 61.36% funcs** (moved-out lines; trend only) |
+| remaining top-level mutable state | none via `let`; `RuntimeState` (37 state fields) + separate `services` (46 typed fields) own config/connectors/turn/loop/permission/accounting |
+| `repl.ts` coverage | **60.9% lines / 68.04% branches / 62.12% funcs** (moved-out lines; trend only) |
 | `runtime/prompt.ts` | 469 lines; **99.14% / 82.72% / 100%** |
 | `runtime/post-turn.ts` | 118 lines; **99.15% / 86.11% / 100%** |
 | `runtime/model-call.ts` | 197 lines; **100% / 88.23% / 100%** |
 | `runtime/tool-batch.ts` | 300 lines; **93.7% / 71.27% / 100%** |
-| `runtime/state.ts` | 240 lines; **100% / 100% / 100%** |
+| `runtime/state.ts` | 342 lines; **100% / 100% / 100%**; 0 `undefined as any`, 1 `any` service field |
 | `cli/slash/*` | 7 files / 547 lines; index 100% lines, rest 58–81% lines |
-| total `tests2` coverage | **77.10% lines / 75.00% branches / 73.68% funcs** |
+| total `tests2` coverage | **78.13% lines / 74.82% branches / 74.59% funcs** |
 
 Coverage baseline command: `npm run test:coverage` (c8; output in `coverage/`, nightly artifact; per-module gates in `scripts/check-coverage.mjs`). See `tests2/README.md` for full per-area numbers.
 
@@ -95,6 +95,13 @@ src/runtime/state.ts     # explicit session/turn state object (replaces module g
 - `/help`, `/memory`, `/skills`+`/install`, `/sessions`+`/session`+`/checkpoint`+`/fork`+`/rewind`+`/history`+`/tasks`, `/instances`+`/groups`+`/group-sync`+`/send`, `/switch`+`/diff`+`/sandbox`+`/metrics`+`/debug`, `/resume`+`/recipe`, dynamic workflow triggers + unknown suggestions preserved.
 - `slash-commands.test.ts` (6 tests) covers handlers; `session-switch-disabled` passes through the dispatcher; 6 slash modules added to coverage gates (19 total).
 - Residual: incremental reset helper list; error classification/recovery in queryLoop; some service fields still `any`; handler tests do not exercise `/switch` browser launch, `/fork`/`/rewind` success paths, or `/debug` fresh start (covered indirectly/no network).
+
+### Phase 5c — RuntimeState typing + domain split (done, v1.5.0)
+- `RuntimeState` no longer a flat 83-field bag: ConversationState(8) + LoopControlState(8) + PermissionState(3) + AccountingState(14) + RuntimeIdentity(4) + one `services` container with 46 typed fields (config/provider/connectors/registries/engines/delegates/tooling).
+- `any` fields 36 → 1 (`engineSink` callback); `undefined as any` defaults 22 → 0; typed `ReadyRuntimeServices`/`ReadyRuntimeState` describe the post-bootstrap contract with one documented boundary cast.
+- 334 repl + 49 slash + 13 test references moved to `runtimeState.services.*`; all slash handlers receive `state: ReadyRuntimeState` through `SlashContext`.
+- New tests: state/services separation, fresh services isolation, no `undefined as any` source guard; `runtime/state.ts` stays 100%/100%/100%.
+- Residual: `runtimeState` is still a module singleton filled by bootstrap (full constructor/context DI threading not done); incremental reset helpers remain; error recovery remains in queryLoop; dead-code baseline not cleaned yet.
 
 ## Guardrails
 

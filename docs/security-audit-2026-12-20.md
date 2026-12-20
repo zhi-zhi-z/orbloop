@@ -4,6 +4,12 @@ Scope: built-in tool execution, workspace path guards, bash classifier, secrets,
 network tools, LLM loop limits, test/build hygiene. This is a focused audit, not a
 third-party penetration test.
 
+> **v1.5.0 update**: SSRF egress, skill-name traversal, MCP trust default, docker argv,
+> notify tests, search ReDoS guard, test typecheck and RuntimeState 5c are now closed —
+> see "Batch 2 (v1.5.0)" at the end. Remaining open: dead-code cleanup, caution
+> bypass policy, finite secret-redaction coverage, and the RuntimeState singleton /
+> reset-helper compatibility layer.
+
 ## Fixed in v1.4.0
 
 | # | Severity | Seam | Fix |
@@ -40,3 +46,33 @@ third-party penetration test.
 - Coverage: 77.73% lines / 75.13% branches / 74.13% functions; 21 module gates pass (`runtime/turn-limits.ts`, `security/paths.ts` added).
 - `test:mutation`: 11/11 killed.
 - New regression tests: `tests2/security-seams.test.ts` (5), `tests2/turn-limits.test.ts` (5), plus a tool-batch caution test.
+
+## Batch 2 (v1.5.0) — closed
+
+| Severity | Seam | Fix / evidence |
+|---|---|---|
+| P1 | `curl`/`webfetch` SSRF substring filter bypasses; network tools unpermissioned | New `security/egress.ts`: URL protocol/credential checks, IPv4/IPv6 special-range classification (loopback/private/link-local/ULA/multicast/documentation/NAT64/6to4), DNS lookup of all addresses (fail closed), redirect revalidation with manual redirect loop, response caps. `curl` is now `dangerous:true`; `webfetch` uses validated GET; headers cannot override Host. Tests cover encoded loopback (`2130706433`, `0x7f000001`, `0177.0.0.1`), `[::1]`, `[::ffff:127.0.0.1]`, metadata, redirects code path. |
+| P1 | Skill installer/loader path traversal (`../`, separators, bad repo) | `isValidSkillName` allowlist + repo allowlist; enforced in `installFromGitHub`, `installFromLocal`, `loadMeta`, `loadFullContent`, `uninstall`, `update`; tests include outside `SKILL.md` non-disclosure and invalid names never reaching fetcher. |
+| P1 | MCP tools all `dangerous:false` | `McpServerConfig.trusted?: boolean` (default false); `mcpToolDangerous()` returns true unless explicitly trusted; tool registration uses it; startup log shows trust label; unit test. |
+| P1 | `docker` args still shell-interpolated | argv-only `execFileSync`, subcommand allowlist (ps/logs/build/images/inspect/version/info; run/exec/compose blocked), tokenization with control-char rejection; injection test. |
+| P2 | `notify` had no independent test | Pure `buildNotifyPlan()` (Windows env `OURO_NOTIFY_MSG`, macOS escaped AppleScript argv, Linux argv) + test asserting message never appears in script args. |
+| P2 | Pure-Node search/grep lost external timeout → model regex ReDoS | `unsafeRegexReason()` (400-char cap, nested-quantifier and repeated-wildcard guards) applied to `search`/`grep`; unit + tool test. |
+| P1 | Tests excluded from typecheck; `subtask-notice` removed but 28 other test type errors remained | Added `tsconfig.tests.json`; `npm run typecheck` now runs both `tsc --noEmit` and `tsc -p tsconfig.tests.json`; fixed 28 errors across 12 files (non-null spawn tickets, OuroborosEvent typing, N/A scout expect-error, event type, etc.); CI's existing `npm run typecheck` now covers tests. |
+| P1 | RuntimeState 83-field object, 36 `any` fields, 22 `undefined as any` | Phase 5c: state split into Conversation/Loop/Permission/Accounting/Identity domains (37 fields) + `services` (46 typed service fields); only 1 `any` service field (`engineSink` callback) remains; **0 `undefined as any`**; 334 repl + 49 slash + 13 test refs moved to `runtimeState.services.*`; `ReadyRuntimeState` / `ReadyRuntimeServices` contract + single documented boundary cast; fresh-state/domain tests. |
+
+## Still open after v1.5.0
+
+- Dead-code cleanup: configured knip baseline is **6 unused files (701 lines) / 45 unused exports** (see [dead-code-baseline-2026-12-20.md](dead-code-baseline-2026-12-20.md)); no deletions yet — review public/dynamic entries first, then advisory CI.
+- Caution under explicit `bypass`/auto remains advisory (logged + `BASH_CAUTION` + prompt warning, not blocked); `>` redirection makes caution noisy; decide hard-block policy / refine patterns.
+- RuntimeState is still a module-level singleton filled by `bootstrap()`; `ReadyRuntimeState` boundary cast documents the invariant, and reset helpers remain. Full constructor/context DI threading is not done.
+- Secret redaction is pattern-based; `.env`-like content via unusual formats or non-redacted tools may leak; revisit secret-file deny policy.
+- DNS rebinding between validation and fetch is reduced but not fully pinned (no custom pinned-dns dispatcher); redirect hops are revalidated.
+- Dead-code numbers vs earlier user claim (119/7/780): configured baseline differs (45/6/701); configuration-dependent.
+
+## Verification (v1.5.0)
+
+- `tests2`: 449 tests / 444 pass / 5 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` (src + tests) clean.
+- `test:soak`: 120 turns + 20 group cycles pass.
+- Coverage: 78.13% lines / 74.82% branches / 74.59% functions; **24** module gates pass (added `security/egress.ts`, `mcp/policy.ts`, `cli/skill-installer.ts`).
+- `test:mutation`: 11/11 killed.
+- New/updated tests: `tests2/security-p1.test.ts` (7), runtime-state Phase 5c checks (+2), golden fixture refreshed for the intentional docker tool-description change.

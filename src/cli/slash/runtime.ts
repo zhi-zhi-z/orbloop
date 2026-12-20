@@ -20,14 +20,14 @@ export async function handleRuntime(parsed: any, ctx: SlashContext): Promise<boo
     return true;
   }
   if (parsed.command === "/diff") {
-    if (!state.git) state.git = new GitIntegration(process.cwd());
-    ln(`  ${state.git.getDiff(40)}`);
+    if (!state.services.git) state.services.git = new GitIntegration(process.cwd());
+    ln(`  ${state.services.git.getDiff(40)}`);
     return true;
   }
   if (parsed.command === "/sandbox") {
     ln(`  ${A.w}Bash Sandbox${A.R}`);
     ln(`  ${A.D}Status: active — classifying all bash commands (dangerous → blocked)${A.R}`);
-    ln(`  ${A.D}Rules: ${state.bashSandbox?.dangerousRuleCount() ?? 0} dangerous patterns (incl. config permissions.dangerousCommands)${A.R}`);
+    ln(`  ${A.D}Rules: ${state.services.bashSandbox?.dangerousRuleCount() ?? 0} dangerous patterns (incl. config permissions.dangerousCommands)${A.R}`);
     ln(`  ${A.D}Workspace: ${getWorkspaceRoot()}${A.R}`);
     ln(`  ${A.D}Write guard: outside-workspace writes require permission; system paths always blocked${A.R}`);
     return true;
@@ -41,28 +41,28 @@ export async function handleRuntime(parsed: any, ctx: SlashContext): Promise<boo
     return true;
   }
   if (parsed.command === "/debug") {
-    if (!state.debugServer) {
+    if (!state.services.debugServer) {
       try {
-        state.debugServer = new DebugServer({
-          agentRegistry: state.agentRegistry,
-          bus: state.bus,
-          tasks: state.taskRegistry,
-          hookRegistry: state.hookRegistry,
+        state.services.debugServer = new DebugServer({
+          agentRegistry: state.services.agentRegistry,
+          bus: state.services.bus,
+          tasks: state.services.taskRegistry,
+          hookRegistry: state.services.hookRegistry,
           telemetry: ctx.telemetry,
           audit: { getRecent: (n?: number) => ctx.telemetry.getAudit(n ?? 50) },
           sessionId: state.sessionId,
           instanceName: state.instanceName,
-          device: state.blackboard?.me()?.device,
+          device: state.services.blackboard?.me()?.device,
           instancesDir: dataPath("instances"),
         }, 9877);
-        state.debugServer.start((p) => {
+        state.services.debugServer.start((p) => {
           ln(`  ${A.g}✓ Debug server started${A.R}`);
-          ln(`  ${A.D}Dashboard: http://localhost:${p}/?token=${state.debugServer!.getAuthToken()}${A.R}`);
+          ln(`  ${A.D}Dashboard: http://localhost:${p}/?token=${state.services.debugServer!.getAuthToken()}${A.R}`);
           ln(`  ${A.D}API (Authorization: Bearer <token>): /api/agents · /api/tasks · /api/metrics · /api/audit · /api/hooks${A.R}`);
         });
       } catch (e: any) { ln(`  ${A.r}✕ Failed to start: ${e.message}${A.R}`); }
     } else {
-      ln(`  ${A.D}Debug server already running: http://localhost:${state.debugServer.getPort()}/?token=${state.debugServer.getAuthToken()}${A.R}`);
+      ln(`  ${A.D}Debug server already running: http://localhost:${state.services.debugServer.getPort()}/?token=${state.services.debugServer.getAuthToken()}${A.R}`);
     }
     return true;
   }

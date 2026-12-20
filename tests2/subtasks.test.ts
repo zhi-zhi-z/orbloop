@@ -71,7 +71,7 @@ test("delegate with tools='ouroboros:bash' puts bash in the worker's schema and 
     systemPromptFor: (task) => `task: ${task}`,
   });
 
-  const ticket = registry.spawn("用 bash 列目录", ["ouroboros:bash"]);
+  const ticket = registry.spawn("用 bash 列目录", ["ouroboros:bash"])!;
   const s = await waitTerminal(registry, ticket);
 
   assert.equal(s.status, "completed", "worker finishes once it can act");
@@ -98,7 +98,7 @@ test("default worker (no tools=) never sees a dangerous tool", async () => {
     systemPromptFor: () => "task",
   });
 
-  const ticket = registry.spawn("只读任务");
+  const ticket = registry.spawn("只读任务")!;
   const s = await waitTerminal(registry, ticket);
 
   assert.equal(s.status, "completed");
@@ -126,7 +126,7 @@ test("worker passes the deps model accessor onto every provider call", async () 
     systemPromptFor: () => "task",
   });
 
-  const ticket = registry.spawn("worker-slot task");
+  const ticket = registry.spawn("worker-slot task")!;
   const s = await waitTerminal(registry, ticket);
   assert.equal(s.status, "completed");
   assert.deepEqual(seenModels, ["deepseek-worker-pro"], "resolved worker-slot model sent on the wire");
@@ -151,7 +151,7 @@ test("spawn opts override the default turn budget", async () => {
     systemPromptFor: (t) => t,
   });
   // default budget would be 6 turns; per-ticket opts pin it to 2
-  const ticket = reg.spawn("list", [], undefined, { maxTurns: 2 });
+  const ticket = reg.spawn("list", [], undefined, { maxTurns: 2 })!;
   const s = await waitTerminal(reg, ticket);
   assert.equal(s.status, "failed");
   assert.ok(calls.length === 2, `worker stopped after opts.maxTurns turns (got ${calls.length})`);
@@ -177,6 +177,7 @@ test.skip("scout runs on its own persona: provider, model, tools and prompt", as
     buildWorkerTools: () => [shape("ouroboros:bash")], // worker 集（这里故意给个危险的）
     executeTool: async () => ({ success: true, output: "" }),
     systemPromptFor: () => "WORKER PROMPT",
+    // @ts-expect-error scout persona is N/A in this repo
     scout: {
       provider: () => instant(seen),
       model: () => "specialist-model",
@@ -207,6 +208,7 @@ test.skip("scout ignores coordinator-granted extras (read-only persona is a hard
     buildExtraTools: (fqns) => fqns.map(shape), // 会老老实实把 bash 交出去
     executeTool: async () => ({ success: true, output: "" }),
     systemPromptFor: () => "task",
+    // @ts-expect-error scout persona is N/A in this repo
     scout: { buildTools: () => [shape("ouroboros:grep")] },
   });
 
@@ -225,6 +227,7 @@ test("worker still accepts granted extras (scout's read-only rule must not leak)
     buildExtraTools: (fqns) => fqns.map(shape),
     executeTool: async () => ({ success: true, output: "" }),
     systemPromptFor: () => "task",
+    // @ts-expect-error scout persona is N/A in this repo
     scout: { buildTools: () => [] },
   });
 
@@ -267,6 +270,7 @@ test.skip("scout has its own sub-cap, and it does not block workers", async () =
     executeTool: async () => ({ success: true, output: "ok" }),
     systemPromptFor: () => "task",
     maxConcurrent: 10,
+    // @ts-expect-error scout persona is N/A in this repo
     scout: { buildTools: () => [shape("ouroboros:grep")], maxConcurrent: 1 },
   });
 

@@ -5,8 +5,8 @@ import type { SlashContext } from "./context.js";
 export async function handleCoordination(parsed: any, ctx: SlashContext): Promise<boolean> {
   const { log: ln, A, state } = ctx;
   if (parsed.command === "/instances") {
-    const me = state.blackboard?.me();
-    const others = state.blackboard?.list() ?? [];
+    const me = state.services.blackboard?.me();
+    const others = state.services.blackboard?.list() ?? [];
     const now = Date.now();
     const fmt = (i: any, isSelf: boolean) => {
       const age = Math.round((now - (i.heartbeat || 0)) / 1000);
@@ -29,7 +29,7 @@ export async function handleCoordination(parsed: any, ctx: SlashContext): Promis
       return true;
     }
     ln(`  ${A.w}Agent groups (${all.length}):${A.R}`);
-    const me = state.myGroupContext;
+    const me = state.services.myGroupContext;
     for (const g of all) {
       const role = me && me.groupId === g.id ? ` ${A.y}← you (${me.role})${A.R}` : "";
       ln(`  ${A.B}◈${A.R} ${A.w}${g.name}${A.R} ${A.D}${g.id}${A.R} — ${g.members.length} members${role}`);
@@ -52,11 +52,11 @@ export async function handleCoordination(parsed: any, ctx: SlashContext): Promis
     return true;
   }
   if (parsed.command === "/send") {
-    if (!state.inbox) { ln(`  ${A.D}Inbox not initialized${A.R}`); return true; }
+    if (!state.services.inbox) { ln(`  ${A.D}Inbox not initialized${A.R}`); return true; }
     const target = parsed.args[0];
     const text = parsed.args.slice(1).join(" ");
     if (!target || !text) { ln(`  ${A.y}Usage: /send <session-id> <message>${A.R}`); return true; }
-    const r = state.inbox.send(target, text);
+    const r = state.services.inbox.send(target, text);
     if (r.ok) ln(`  ${A.g}✓ Sent to ${target}${A.R}`);
     else ln(`  ${A.r}✕ ${r.error || "failed"}${A.R}`);
     return true;

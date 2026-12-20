@@ -13,7 +13,7 @@ export async function handleHelp(parsed: any, ctx: SlashContext): Promise<boolea
   if (parsed.command === "/exit" || parsed.command === "/quit") { await ctx.saveSessionAndExit(); return true; }
   if (parsed.command !== "/help") return false;
   if (parsed.args[0]) {
-    const h = state.slashParser.renderHelp(parsed.args[0]);
+    const h = state.services.slashParser.renderHelp(parsed.args[0]);
     for (const l of h.split("\n")) ln(`  ${A.D}${l}${A.R}`);
     return true;
   }
@@ -49,7 +49,7 @@ export async function handleHelp(parsed: any, ctx: SlashContext): Promise<boolea
 export async function handleSessions(parsed: any, ctx: SlashContext): Promise<boolean> {
   const { log: ln, A, state } = ctx;
   if (parsed.command === "/checkpoint") {
-    const c = state.checkpointManager.create({ messages: state.conversationHistory.slice(), sharedState: {}, budgets: {}, label: `REPL-${Date.now()}` });
+    const c = state.services.checkpointManager.create({ messages: state.conversationHistory.slice(), sharedState: {}, budgets: {}, label: `REPL-${Date.now()}` });
     ln(`  ${A.g}✓ Checkpoint: ${c.checkpointId}${A.R} ${A.D}(${state.conversationHistory.length} messages)${A.R}`);
     return true;
   }
@@ -90,7 +90,7 @@ export async function handleSessions(parsed: any, ctx: SlashContext): Promise<bo
     return true;
   }
   if (parsed.command === "/tasks") {
-    const tasks = state.taskRegistry.getAllTasks();
+    const tasks = state.services.taskRegistry.getAllTasks();
     if (tasks.length === 0) { ln(`  ${A.D}No active tasks${A.R}`); }
     else {
       ln(`  ${A.w}Task Tree (${tasks.length}):${A.R}`);
@@ -103,7 +103,7 @@ export async function handleSessions(parsed: any, ctx: SlashContext): Promise<bo
   }
   if (parsed.command === "/history") {
     try {
-      const h = (state.promptHistory as any).entries || [];
+      const h = (state.services.promptHistory as any).entries || [];
       if (h.length === 0) { ln(`  ${A.D}No history${A.R}`); }
       else {
         ln(`  ${A.w}History (last 15):${A.R}`);
@@ -115,7 +115,7 @@ export async function handleSessions(parsed: any, ctx: SlashContext): Promise<bo
   if (parsed.command === "/fork") {
     try {
       ctx.saveSessionState();
-      const fork = forkSession(state.config, detectCapabilities(), process.cwd(), state.conversationHistory as any, {});
+      const fork = forkSession(state.services.config, detectCapabilities(), process.cwd(), state.conversationHistory as any, {});
       ctx.writeForkTranscript(fork.newSessionId, state.conversationHistory as any);
       ln(`  ${A.g}✓ Forked session: ${fork.newSessionId}${A.R} ${A.D}(${fork.messageCount} messages → ${fork.path})${A.R}`);
       ln(`  ${A.D}Continue it with: ourob continue ${fork.newSessionId}${A.R}`);
@@ -123,7 +123,7 @@ export async function handleSessions(parsed: any, ctx: SlashContext): Promise<bo
     return true;
   }
   if (parsed.command === "/rewind") {
-    const cs = state.checkpointManager.list();
+    const cs = state.services.checkpointManager.list();
     if (cs.length === 0) { ln(`  ${A.y}No checkpoints available${A.R}`); return true; }
     if (!parsed.args[0]) {
       ln(`  ${A.D}Checkpoints (use /rewind <id> to restore):${A.R}`);
@@ -133,7 +133,7 @@ export async function handleSessions(parsed: any, ctx: SlashContext): Promise<bo
     const target = cs.find((c: any) => (c as any).id === parsed.args[0] || (c as any).checkpointId === parsed.args[0]);
     if (!target) { ln(`  ${A.r}✕ Checkpoint not found: ${parsed.args[0]}${A.R}`); return true; }
     const stateRef = { contentLines: [] as string[], sharedState: {} as Record<string, unknown>, messages: [] as any[] };
-    const res = rewindTo((target as any).id ?? (target as any).checkpointId, state.checkpointManager, state.bus, state.transcript, state.sessionId, stateRef);
+    const res = rewindTo((target as any).id ?? (target as any).checkpointId, state.services.checkpointManager, state.services.bus, state.services.transcript, state.sessionId, stateRef);
     if (res.success) {
       state.conversationHistory.length = 0;
       state.conversationHistory.push(...stateRef.messages);

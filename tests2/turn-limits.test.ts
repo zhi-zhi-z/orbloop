@@ -110,10 +110,10 @@ test("wall-clock budget stops a slow tool loop", async () => {
 });
 
 test("runModelCall has an explicit aborting timeout independent of the user signal", async () => {
-  let signalSeen: AbortSignal | null = null;
+  const signalSeen: { signal?: AbortSignal } = {};
   const provider = {
     call: (p: any) => {
-      signalSeen = p.signal;
+      signalSeen.signal = p.signal;
       return (async function* () {
         await new Promise((_resolve, reject) => {
           p.signal.addEventListener("abort", () => {
@@ -139,5 +139,5 @@ test("runModelCall has an explicit aborting timeout independent of the user sign
     /timed out after 30ms/,
   );
   assert.ok(Date.now() - t0 < 1000, "timeout must not wait for SDK defaults");
-  assert.equal(signalSeen?.aborted, true, "provider signal is aborted on timeout");
+  assert.equal(signalSeen.signal?.aborted, true, "provider signal is aborted on timeout");
 });

@@ -21,7 +21,7 @@ function makeCtx(overrides: Record<string, any> = {}): { ctx: SlashContext; out:
   const out: string[] = [];
   const calls: any[] = [];
   const state: any = createRuntimeState();
-  state.slashParser = {
+  state.services.slashParser = {
     renderHelp: (cmd: string) => `help for ${cmd}`,
     parse: () => null,
   };
@@ -76,7 +76,7 @@ test("help + clear + exit dispatch", async () => {
 test("/memory count/list/migrate and /skills /install", async () => {
   const { ctx, out, state } = makeCtx();
   const queries: string[] = [];
-  state.memoryStorage = {
+  state.services.memoryStorage = {
     counts: () => ({ working: 2, longterm: 3 }),
     query: (q: string) => { queries.push(q); return [{ category: "pref", confidence: "user_confirmed", fact: "likes tea" }]; },
     migrateLegacy: (apply: boolean) => ({ legacyFacts: 4, skippedShared: 1, migrated: apply ? 3 : 0, alreadyMigrated: 0, bySession: { s1: 2 }, backupPath: "/bak" }),
@@ -97,7 +97,7 @@ test("/memory count/list/migrate and /skills /install", async () => {
   await run("/memory migrate --rollback /bak", ctx);
   assert.ok(out.some((l) => l.includes("Rolled back memory migration")));
 
-  state.skillInstaller = {
+  state.services.skillInstaller = {
     loadReport: () => ({ installed: [{ name: "docx", description: "d" }], invalid: [{ name: "bad", reason: "r", path: "/p" }] }),
     installFromGitHub: (name: string) => (name === "docx" ? { name: "docx", description: "Word docs" } : null),
   };
@@ -115,13 +115,13 @@ test("/memory count/list/migrate and /skills /install", async () => {
 
 test("/sessions /session /checkpoint /tasks /history", async () => {
   const { ctx, out, state } = makeCtx();
-  state.checkpointManager = {
+  state.services.checkpointManager = {
     create: () => ({ checkpointId: "cp-1" }),
     list: () => [{ id: "cp-1", label: "first" }],
   };
   state.conversationHistory = [{ role: "user", content: "hi" }];
-  state.taskRegistry = { getAllTasks: () => [{ taskId: "t1", status: "completed", description: "do" }] };
-  state.promptHistory = { entries: [{ input: "/help" }] };
+  state.services.taskRegistry = { getAllTasks: () => [{ taskId: "t1", status: "completed", description: "do" }] };
+  state.services.promptHistory = { entries: [{ input: "/help" }] };
 
   await run("/checkpoint", ctx);
   assert.ok(out.some((l) => l.includes("Checkpoint: cp-1")));
@@ -148,7 +148,7 @@ test("/sessions /session /checkpoint /tasks /history", async () => {
 
 test("/instances /groups /group-sync /send", async () => {
   const { ctx, out, state } = makeCtx();
-  state.blackboard = {
+  state.services.blackboard = {
     me: () => ({ name: "Me", sessionId: "self-session", device: "pc", state: "reasoning", currentTask: "work", pid: 1, ports: { engine: 1 }, heartbeat: Date.now() }),
     list: () => [{ name: "Other", sessionId: "other-session", device: "pc", state: "idle", pid: 2, ports: {}, heartbeat: Date.now() }],
   };
@@ -165,7 +165,7 @@ test("/instances /groups /group-sync /send", async () => {
   await run("/group-sync", ctx);
   assert.ok(out.some((l) => l.includes("Synced — you are lead of Team")));
 
-  state.inbox = {
+  state.services.inbox = {
     send: (to: string, text: string) => (to === "bad" ? { ok: false, error: "nope" } : { ok: true }),
   };
   out.length = 0;
@@ -181,9 +181,9 @@ test("/instances /groups /group-sync /send", async () => {
 
 test("/sandbox /metrics /diff /debug reuse", async () => {
   const { ctx, out, state } = makeCtx();
-  state.bashSandbox = { dangerousRuleCount: () => 7 };
-  state.git = { getDiff: () => "DIFF-BODY" };
-  state.debugServer = { getPort: () => 9877, getAuthToken: () => "tok" };
+  state.services.bashSandbox = { dangerousRuleCount: () => 7 };
+  state.services.git = { getDiff: () => "DIFF-BODY" };
+  state.services.debugServer = { getPort: () => 9877, getAuthToken: () => "tok" };
   await run("/sandbox", ctx);
   assert.ok(out.some((l) => l.includes("7 dangerous patterns")));
   out.length = 0;
@@ -206,13 +206,13 @@ test("/recipe list/run + workflow fallback + unknown suggestion", async () => {
     warnings: [],
     definition: { trigger: "/ship", name: "Ship", description: "ship it", steps: [{}, {}], type: "workflow" },
   };
-  state.workflowRegistry = {
+  state.services.workflowRegistry = {
     listAll: () => [wf],
     getByTrigger: (t: string) => (t === "/ship" || t === "/recipe-ship" ? wf : null),
     suggestCorrection: (c: string) => (c === "/shp" ? "/ship" : null),
     reload: () => {},
   };
-  state.workflowEngine = { getState: () => null, invoke: async () => ({ status: "completed", steps: [] }) };
+  state.services.workflowEngine = { getState: () => null, invoke: async () => ({ status: "completed", steps: [] }) };
 
   await run("/recipe list", ctx);
   assert.ok(out.some((l) => l.includes("Recipes (1)")));

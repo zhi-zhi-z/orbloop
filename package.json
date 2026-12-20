@@ -1,6 +1,6 @@
 {
   "name": "ouroboros-agent",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "CLI-native AI agent framework — ReAct engine, 30+ tools, memory, skills, WeChat bot. The terminal is the operating system.",
   "type": "module",
   "main": "src/repl.ts",
@@ -19,7 +19,8 @@
     "dev": "tsx src/repl.ts",
     "build": "tsc",
     "start": "tsx src/repl.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.tests.json",
+    "typecheck:tests": "tsc -p tsconfig.tests.json",
     "test": "npm run test:legacy && npm run test:tests2",
     "test:legacy": "tsx tests/run.ts",
     "test:tests2": "tsx tests2/run-all.ts",

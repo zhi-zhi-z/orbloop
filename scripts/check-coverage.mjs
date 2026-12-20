@@ -38,6 +38,9 @@ export const THRESHOLDS = {
   "src/cli/slash/workflows.ts": { lines: 50, branches: 30, functions: 95 },
   "src/runtime/turn-limits.ts": { lines: 95, branches: 85, functions: 95 },
   "src/security/paths.ts": { lines: 90, branches: 75, functions: 95 },
+  "src/security/egress.ts": { lines: 80, branches: 55, functions: 95 },
+  "src/mcp/policy.ts": { lines: 95, branches: 90, functions: 95 },
+  "src/cli/skill-installer.ts": { lines: 70, branches: 60, functions: 65 },
 };
 
 function normalizePath(p) {

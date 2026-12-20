@@ -94,7 +94,7 @@ test("successful stream: request fields, callbacks order, usage/telemetry/persis
   assert.equal(abortCalls[1], null);
   assert.equal(input._request.signal.aborted, false, "normal completion does not abort");
 
-  assert.deepEqual(logEvents.map((e) => e[0]), ["TOOL_CALL", "LLM_RESPONSE_COMPLETE"]);
+  assert.deepEqual(logEvents.map((e: any) => e[0]), ["TOOL_CALL", "LLM_RESPONSE_COMPLETE"]);
   assert.deepEqual(logEvents[0][1], { id: "t1", name: "ouroboros:read", args: { path: "a.txt" } });
   assert.equal(logEvents[1][1].prefixHash, "abc123");
   assert.equal(logEvents[1][1].finishReason, "tool_calls");

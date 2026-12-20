@@ -35,6 +35,7 @@ import {
   protectedDeleteReason,
 } from "../security/paths.js";
 import { sanitizeExternal } from "../security/injection-guard.js";
+import { safeFetchText } from "../security/egress.js";
 
 const T = "string" as const, N = "number" as const, B = "boolean" as const;
 const BINARY_EXTS = new Set([".exe",".dll",".so",".dylib",".wasm",".bin",".dat",".zip",".tar",".gz",".7z",".rar",".docx",".pptx",".xlsx",".pdf",".png",".jpg",".jpeg",".gif",".ico",".mp3",".mp4",".avi",".mov",".woff",".woff2",".ttf",".eot",".class",".pyc",".o",".obj",".lib",".a"]);
@@ -141,6 +142,14 @@ function trunc(s: string, max: number, kind?: string): string {
 /** Hard cap for read/edit input files. Env-overridable for tests/tuning (min 512 bytes). */
 const DEFAULT_MAX_TEXT_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_READ_OUTPUT_CHARS = 50_000;
+/** Cheap ReDoS guard for model-controlled search regexes (pure-Node walker has no external timeout). */
+export function unsafeRegexReason(pattern: string): string | null {
+  if (typeof pattern !== "string" || pattern.length === 0) return "empty pattern";
+  if (pattern.length > 400) return "pattern too long (max 400 chars)";
+  if (/\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*[+*{]/.test(pattern)) return "nested quantifier";
+  if (/(?:\.\*|\.\+){2,}/.test(pattern)) return "repeated wildcard quantifiers";
+  return null;
+}
 export function maxTextFileBytes(): number {
   const raw = process.env["OUROBOROS_MAX_TEXT_FILE_BYTES"];
   if (!raw) return DEFAULT_MAX_TEXT_FILE_BYTES;
@@ -283,6 +292,36 @@ function safeGitArgv(sub: string, rawArgs: string): { ok: true; argv: string[] }
     argv.push(t);
   }
   return { ok: true, argv };
+}
+
+export interface NotifyPlan {
+  command: string;
+  args: string[];
+  /** Message is passed out-of-band (env), never embedded in a script/command string. */
+  env?: Record<string, string>;
+  /** Secondary argv if the native toast command fails (Windows PowerShell fallback). */
+  fallback?: { command: string; args: string[] };
+}
+
+/** Pure command-plan builder, exported for tests: message never enters argv/script. */
+export function buildNotifyPlan(platform: NodeJS.Platform, message: string): NotifyPlan {
+  if (platform === "win32") {
+    const script = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); $template.GetElementsByTagName('text')[0].AppendChild($template.CreateTextNode('Ouroboros')) | Out-Null; $template.GetElementsByTagName('text')[1].AppendChild($template.CreateTextNode($env:OURO_NOTIFY_MSG)) | Out-Null; $toast = New-Object Windows.UI.Notifications.ToastNotification($template); [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Ouroboros').Show($toast)";
+    return {
+      command: "powershell",
+      args: ["-NoProfile", "-NonInteractive", "-Command", script],
+      env: { OURO_NOTIFY_MSG: message },
+      fallback: {
+        command: "powershell",
+        args: ["-NoProfile", "-NonInteractive", "-Command", "Write-Host ('Ouroboros: ' + $env:OURO_NOTIFY_MSG) -ForegroundColor Green"],
+      },
+    };
+  }
+  if (platform === "darwin") {
+    const escaped = message.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    return { command: "osascript", args: ["-e", `display notification "${escaped}" with title "Ouroboros"`] };
+  }
+  return { command: "notify-send", args: ["Ouroboros", message] };
 }
 
 export const builtinTools: any[] = [
@@ -594,6 +633,8 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
   { fqn: "ouroboros:search", description: "Find FILES containing a pattern. Returns file:line:content. Best for: 'where is X defined?', 'which files use Y?'. Uses rg/grep/Node.js.", parameters: [{ name: "pattern", type: T, required: true, description: "Regex or literal pattern" }, { name: "path", type: T, required: false, description: "Search directory (default: project root)" }, { name: "glob", type: T, required: false, description: "File filter e.g. *.ts" }, { name: "caseSensitive", type: B, required: false, description: "Case sensitive search" }, { name: "maxResults", type: N, required: false, description: "Max results (default 50)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async (a: any, ctx?: any) => {
       const ptn = a.pattern as string;
+      const badRegex = unsafeRegexReason(ptn);
+      if (badRegex) return { success: false, output: "", error: `Search pattern rejected: ${badRegex}` };
       const dir = a.path as string || ".";
       const gate = await guardRead(dir, ctx);
       if (gate) return { success: false, output: "", error: gate };
@@ -642,6 +683,8 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
   { fqn: "ouroboros:grep", description: "Search for LINES matching a pattern in a specific file or dir. Best for: 'find error in logs', 'grep TODO in src/', 'count occurrences'. Use this (not search) when you know WHERE to look and just need matching lines.", parameters: [{ name: "pattern", type: T, required: true, description: "Search pattern (supports regex with -P flag)" }, { name: "path", type: T, required: true, description: "File or directory to search in" }, { name: "options", type: T, required: false, description: "Extra grep options e.g. '-i -n -A 3 -B 2'" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async (a: any, ctx?: any) => {
       const ptn = a.pattern as string;
+      const badRegex = unsafeRegexReason(ptn);
+      if (badRegex) return { success: false, output: "", error: `Search pattern rejected: ${badRegex}` };
       const target = a.path as string;
       const gate = await guardRead(target, ctx);
       if (gate) return { success: false, output: "", error: gate };
@@ -700,20 +743,19 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
     { name: "method", type: T, required: false, description: "HTTP method (default GET)" },
     { name: "headers", type: T, required: false, description: "JSON headers as string" },
     { name: "body", type: T, required: false, description: "Request body for POST" },
-  ], defaultVisibility: "Worker", dangerous: false, source: "builtin",
+  ], defaultVisibility: "Worker", dangerous: true, source: "builtin",
     execute: async (a: any) => {
       const url = a.url as string;
-      const blocked = ["localhost", "127.0.0.1", "169.254.169.254", "0.0.0.0", "metadata.google.internal"];
-      if (blocked.some(b => url.includes(b))) return { success: false, output: "", error: "SSRF blocked: internal address" };
+      const method = ((a.method as string) || "GET").toUpperCase();
+      if (!["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].includes(method)) {
+        return { success: false, output: "", error: `Method not allowed: ${method}` };
+      }
       try {
-        const method = (a.method as string) || "GET";
         const headers: Record<string, string> = { "User-Agent": "Ouroboros/1.0" };
-        if (a.headers) { try { Object.assign(headers, JSON.parse(a.headers as string)); } catch {} }
-        const opts: any = { method, headers, redirect: "follow", signal: AbortSignal.timeout(15000) };
-        if (a.body && method !== "GET") opts.body = a.body as string;
-        const r = await fetch(url, opts);
-        const text = await r.text();
-        return { success: true, output: sanitizeExternal(`HTTP ${r.status}\n${trunc(text, 50000)}`, "web") };
+        if (a.headers) { try { const h = JSON.parse(a.headers as string); if (h && typeof h === "object" && !Array.isArray(h)) Object.assign(headers, h); } catch {} }
+        const r = await safeFetchText(url, { method, headers, body: a.body as string | undefined, timeoutMs: 15000, maxChars: 400_000 });
+        if (!r.ok) return { success: false, output: "", error: r.error };
+        return { success: true, output: sanitizeExternal(`HTTP ${r.status}\n${trunc(r.text, 50000)}`, "web") };
       } catch (e: any) { return { success: false, output: "", error: e.message }; }
     } },
 
@@ -723,14 +765,13 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
   ], defaultVisibility: "Worker", dangerous: false, source: "builtin",
     execute: async (a: any) => {
       const url = a.url as string;
-      const blocked = ["localhost", "127.0.0.1", "169.254.169.254", "0.0.0.0"];
-      if (blocked.some(b => url.includes(b))) return { success: false, output: "", error: "SSRF blocked." };
       try {
-        const r = await fetch(url, {
+        const r = await safeFetchText(url, {
           headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" },
-          redirect: "follow", signal: AbortSignal.timeout(15000),
+          timeoutMs: 15000, maxChars: 2_000_000,
         });
-        let html = await r.text();
+        if (!r.ok) return { success: false, output: "", error: r.error };
+        let html = r.text;
         // Strip scripts, styles, HTML tags -> readable text
         html = html.replace(/<script[^>]*>[\s\S]*?<\/script>/gi, " ");
         html = html.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, " ");
@@ -837,8 +878,18 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
     execute: async (a: any) => { const token = process.env["GITHUB_TOKEN"] || process.env["GH_TOKEN"]; if (!token) return { success: false, output: "", error: "GITHUB_TOKEN not set" }; const repo = a.repo || "unknown/unknown"; const op = a.operation as string; try { let url = `https://api.github.com/repos/${repo}`; if (op === "getPR" && a.number) url += `/pulls/${a.number}`; else if (op === "getIssue" && a.number) url += `/issues/${a.number}`; const r = await fetch(url, { headers: { "Authorization": `Bearer ${token}`, "Accept": "application/vnd.github+json", "User-Agent": "Ouroboros" }, signal: AbortSignal.timeout(10000) }); const data = await r.json() as any; return { success: true, output: sanitizeExternal(JSON.stringify({ title: data.title, state: data.state, body: (data.body || "").slice(0, 1000), url: data.html_url }, null, 2), "web") }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
 
   // ---- ouroboros:docker ----
-  { fqn: "ouroboros:docker", description: "Docker container operations (ps, logs, build, run).", parameters: [{ name: "subcommand", type: T, required: true, description: "ps, logs, build, or run" }, { name: "args", type: T, required: false, description: "Extra docker arguments" }], defaultVisibility: "Worker", dangerous: true, source: "builtin",
-    execute: async (a: any) => { const sub = a.subcommand as string; const args = a.args || ""; if (["run", "exec"].some(s => sub.includes(s))) return { success: false, output: "", error: "docker run/exec blocked for safety. Use docker manually." }; try { const out = execSync(`docker ${sub} ${args}`, { encoding: "utf-8", timeout: 30000, maxBuffer: 1 * 1024 * 1024, shell: true as any, env: shellEnv() }).trim(); return { success: true, output: trunc(out, 5000) }; } catch (e: any) { return { success: false, output: "", error: e.stderr || e.message || "Docker not available" }; } } },
+  { fqn: "ouroboros:docker", description: "Docker read/inspect/build operations (ps, logs, build, images, inspect, version, info). run/exec and shell interpolation are blocked.", parameters: [{ name: "subcommand", type: T, required: true, description: "ps, logs, build, images, inspect, version, or info" }, { name: "args", type: T, required: false, description: "Extra docker arguments (argv, no shell)" }], defaultVisibility: "Worker", dangerous: true, source: "builtin",
+    execute: async (a: any) => {
+      const sub = String(a.subcommand || "").trim().toLowerCase();
+      const allowed = new Set(["ps", "logs", "build", "images", "inspect", "version", "info"]);
+      if (!allowed.has(sub)) return { success: false, output: "", error: `docker subcommand not allowed: ${sub || "(empty)"} (run/exec/compose blocked)` };
+      const argv = tokenizeGitArgs(String(a.args || ""));
+      if (!argv || argv.some((t) => t.includes("\0") || /[\r\n]/.test(t))) return { success: false, output: "", error: "Invalid docker args" };
+      try {
+        const out = execFileSync("docker", [sub, ...argv], { encoding: "utf-8", timeout: 30000, maxBuffer: 1 * 1024 * 1024, env: shellEnv(), shell: false, windowsHide: true }).trim();
+        return { success: true, output: trunc(out, 5000) };
+      } catch (e: any) { return { success: false, output: "", error: e.stderr || e.message || "Docker not available" }; }
+    } },
 
   // ---- ouroboros:db ----
   { fqn: "ouroboros:db", description: "Database query (read-only SELECT). Write operations blocked.", parameters: [{ name: "connection", type: T, required: true, description: "Connection string or alias" }, { name: "query", type: T, required: true, description: "SQL query (SELECT only)" }], defaultVisibility: "Worker", dangerous: true, source: "builtin",
@@ -853,19 +904,13 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       // (PowerShell), so quotes/$()/backticks are inert data.
       const msg = String(a.message ?? "");
       try {
-        if (process.platform === "win32") {
-          // PowerShell balloon tip + console banner as reliable fallback.
-          const script = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); $template.GetElementsByTagName('text')[0].AppendChild($template.CreateTextNode('Ouroboros')) | Out-Null; $template.GetElementsByTagName('text')[1].AppendChild($template.CreateTextNode($env:OURO_NOTIFY_MSG)) | Out-Null; $toast = New-Object Windows.UI.Notifications.ToastNotification($template); [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Ouroboros').Show($toast)";
-          try {
-            execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 8000, env: { ...shellEnv(), OURO_NOTIFY_MSG: msg }, windowsHide: true });
-          } catch {
-            execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", "Write-Host ('Ouroboros: ' + $env:OURO_NOTIFY_MSG) -ForegroundColor Green"], { timeout: 5000, env: { ...shellEnv(), OURO_NOTIFY_MSG: msg }, windowsHide: true });
-          }
-        } else if (process.platform === "darwin") {
-          const escaped = msg.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-          execFileSync("osascript", ["-e", `display notification "${escaped}" with title "Ouroboros"`], { timeout: 5000 });
-        } else {
-          execFileSync("notify-send", ["Ouroboros", msg], { timeout: 5000 });
+        const plan = buildNotifyPlan(process.platform, msg);
+        const env = { ...shellEnv(), ...(plan.env || {}) };
+        try {
+          execFileSync(plan.command, plan.args, { timeout: plan.env ? 8000 : 5000, env, windowsHide: true });
+        } catch (e) {
+          if (!plan.fallback) throw e;
+          execFileSync(plan.fallback.command, plan.fallback.args, { timeout: 5000, env, windowsHide: true });
         }
         return { success: true, output: `🔔 ${msg}` };
       } catch { return { success: true, output: `🔔 ${msg}` }; }

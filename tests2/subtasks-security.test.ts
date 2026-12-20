@@ -42,7 +42,7 @@ test("SubtaskRegistry: worker completes with text result", async () => {
     executeTool: async () => ({ success: true, output: "ok" }),
     systemPromptFor: (t) => `do ${t}`,
   });
-  const ticket = reg.spawn("compute");
+  const ticket = reg.spawn("compute")!;
   const s = await waitFor(reg, ticket);
   assert.strictEqual(s.status, "completed");
   assert.ok((s.result || "").includes("42"));
@@ -63,7 +63,7 @@ test("SubtaskRegistry: executes tool calls, feeds results back, then completes",
     },
     systemPromptFor: (t) => `do ${t}`,
   });
-  const ticket = reg.spawn("read a file");
+  const ticket = reg.spawn("read a file")!;
   const s = await waitFor(reg, ticket);
   assert.strictEqual(s.status, "completed");
   assert.ok((s.result || "").includes("done reading"));
@@ -89,7 +89,7 @@ test("SubtaskRegistry: aborts worker on timeout", async () => {
     systemPromptFor: (t) => t,
     timeoutMs: 80,
   });
-  const ticket = reg.spawn("hang");
+  const ticket = reg.spawn("hang")!;
   const s = await waitFor(reg, ticket, 3000);
   assert.strictEqual(s.status, "failed");
   assert.ok((s.error || "").includes("timed out"));
@@ -108,7 +108,7 @@ test("SubtaskRegistry: worker failure sets failed state", async () => {
     executeTool: async () => ({ success: true, output: "" }),
     systemPromptFor: (t) => t,
   });
-  const ticket = reg.spawn("boom");
+  const ticket = reg.spawn("boom")!;
   const s = await waitFor(reg, ticket);
   assert.strictEqual(s.status, "failed");
   assert.ok((s.error || "").includes("provider exploded"));

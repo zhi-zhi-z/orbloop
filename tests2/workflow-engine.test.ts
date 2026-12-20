@@ -413,7 +413,7 @@ test("parallel: cancel mid-run aborts in-flight steps and stops scheduling depen
 // WorkflowDefinition — not implemented here. Kept for reference.
 test.skip("pitfalls: workflow.pitfalls is prepended to EVERY step prompt (sequential)", async () => {
   const wf = def("sequential", [step("s1", "alpha"), step("s2", "beta")]);
-  wf.pitfalls = ["不要用 DuckDuckGo，会被墙", "摘要输出控制在 600 字内"];
+  (wf as any).pitfalls = ["不要用 DuckDuckGo，会被墙", "摘要输出控制在 600 字内"];
   const h = mkHarness(wf);
   await h.engine.invoke(wf, parsed);
 

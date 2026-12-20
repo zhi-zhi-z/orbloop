@@ -85,7 +85,7 @@ test("cancelAll: 卡死的工具也必须让 worker 立刻收口，并且真去�
     },
   });
 
-  const ticket = registry.spawn("跑一个很长的命令");
+  const ticket = registry.spawn("跑一个很长的命令")!;
   assert.ok(ticket, "应该派得出去");
   await until(() => toolStarted, 5000, "worker 里的工具开始执行");
 
@@ -118,14 +118,14 @@ test("cancelAll: 停止之后新派的任务照常能跑（不是把整条通道
   });
 
   // 先派一个、停掉
-  const first = registry.spawn("第一个");
+  const first = registry.spawn("第一个")!;
   await until(() => toolStarted, 5000, "第一个任务跑起来");
   registry.cancelAll();
   await until(() => registry.poll(first)!.status !== "running", 5000, "第一个收口");
 
   // 再派一个：必须仍然能完成（cancelAll 只掐在跑的，不是把注册表废掉）
   toolStarted = false;
-  const second = registry.spawn("第二个");
+  const second = registry.spawn("第二个")!;
   assert.ok(second, "停止之后仍然派得出去");
   await until(() => registry.poll(second)!.status === "completed", 5000, "第二个任务正常完成");
   assert.equal(registry.poll(second)!.result, "完成了");

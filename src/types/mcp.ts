@@ -17,6 +17,9 @@ export interface McpServerConfig {
   autoConnect?: boolean;
   /** Timeout for tool calls in ms */
   timeoutMs?: number;
+  /** Explicit opt-in for unattended MCP tools. Default false: every tool from
+   *  this server is registered dangerous:true and requires user approval. */
+  trusted?: boolean;
 }
 
 export interface McpToolDefinition {
