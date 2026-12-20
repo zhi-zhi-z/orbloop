@@ -168,57 +168,6 @@ const instant = (seen: any[]) => ({
   },
 });
 
-// N/A: scout personas are not implemented in this repo (no ouroboros:scout tool).
-test.skip("scout runs on its own persona: provider, model, tools and prompt", async () => {
-  const seen: any[] = [];
-  const reg = new SubtaskRegistry({
-    provider: () => instant(seen),
-    model: () => "worker-model",
-    buildWorkerTools: () => [shape("ouroboros:bash")], // worker 集（这里故意给个危险的）
-    executeTool: async () => ({ success: true, output: "" }),
-    systemPromptFor: () => "WORKER PROMPT",
-    // @ts-expect-error scout persona is N/A in this repo
-    scout: {
-      provider: () => instant(seen),
-      model: () => "specialist-model",
-      buildTools: () => [shape("ouroboros:grep"), shape("ouroboros:websearch")],
-      systemPromptFor: () => "SCOUT PROMPT",
-    },
-  });
-
-  const ticket = reg.spawn("找一下 X", [], undefined, { kind: "scout" })!;
-  const s = await waitTerminal(reg, ticket);
-
-  assert.equal(s.status, "completed");
-  assert.equal(s.kind, "scout", "kind 记在 state 上");
-  const opts = seen[0];
-  assert.equal(opts.model, "specialist-model", "scout 用自己的模型槽");
-  assert.equal(opts.messages[0].content, "SCOUT PROMPT", "scout 用自己的 system prompt");
-  const names = (opts.tools ?? []).map((t: any) => t.name);
-  assert.deepEqual(names.sort(), ["ouroboros_grep", "ouroboros_websearch"], "scout 用只读白名单");
-  assert.ok(!names.includes("ouroboros_bash"), "scout 看不到 bash");
-});
-
-// N/A: scout is absent in this repo.
-test.skip("scout ignores coordinator-granted extras (read-only persona is a hard boundary)", async () => {
-  const seen: any[] = [];
-  const reg = new SubtaskRegistry({
-    provider: () => instant(seen),
-    buildWorkerTools: () => [],
-    buildExtraTools: (fqns) => fqns.map(shape), // 会老老实实把 bash 交出去
-    executeTool: async () => ({ success: true, output: "" }),
-    systemPromptFor: () => "task",
-    // @ts-expect-error scout persona is N/A in this repo
-    scout: { buildTools: () => [shape("ouroboros:grep")] },
-  });
-
-  const ticket = reg.spawn("只读侦察", ["ouroboros:bash"], undefined, { kind: "scout" })!;
-  await waitTerminal(reg, ticket);
-
-  const names = (seen[0].tools ?? []).map((t: any) => t.name);
-  assert.deepEqual(names, ["ouroboros_grep"], "extras 不得进入侦察子代理的工具集");
-});
-
 test("worker still accepts granted extras (scout's read-only rule must not leak)", async () => {
   const seen: any[] = [];
   const reg = new SubtaskRegistry({
@@ -255,28 +204,6 @@ test("concurrency cap rejects instead of silently queueing", async () => {
   assert.ok(reg.spawn("a"), "第 1 个可以派");
   assert.ok(reg.spawn("b"), "第 2 个可以派");
   assert.equal(reg.spawn("c"), null, "超出上限必须返回 null（显式失败优于静默排队）");
-});
-
-// N/A: scout is absent in this repo.
-test.skip("scout has its own sub-cap, and it does not block workers", async () => {
-  const stuck = () => ({
-    async *call(): AsyncGenerator<any> {
-      yield { type: "tool_use_stop", id: "tc", name: "ouroboros:grep", parsedArgs: {} };
-    },
-  });
-  const reg = new SubtaskRegistry({
-    provider: stuck,
-    buildWorkerTools: () => [shape("ouroboros:ls")],
-    executeTool: async () => ({ success: true, output: "ok" }),
-    systemPromptFor: () => "task",
-    maxConcurrent: 10,
-    // @ts-expect-error scout persona is N/A in this repo
-    scout: { buildTools: () => [shape("ouroboros:grep")], maxConcurrent: 1 },
-  });
-
-  assert.ok(reg.spawn("s1", [], undefined, { kind: "scout" }), "第 1 个侦察可以派");
-  assert.equal(reg.spawn("s2", [], undefined, { kind: "scout" }), null, "侦察子闸生效");
-  assert.ok(reg.spawn("w1"), "侦察满了不影响通用 worker");
 });
 
 test("takeCompletedNotices hands each result out exactly once", async () => {

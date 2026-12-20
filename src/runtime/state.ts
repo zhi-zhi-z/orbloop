@@ -1,13 +1,12 @@
 // =============================================================================
-// Explicit runtime state — Phase 5c: domain-typed state + separate typed
-// bootstrap services. Modules that were extracted in Phases 2–6 receive
-// state/context explicitly; repl.ts remains the composition root that fills
-// `runtimeState.services` in bootstrap().
+// Explicit runtime state — Phase 5c/8: domain-typed state + separate typed
+// bootstrap services. This module is a PURE factory/type module: it no longer
+// owns a live singleton or reset helper. repl.ts is the composition root that
+// creates the live instance and fills `services` in bootstrap(); extracted
+// modules receive state/context explicitly.
 //
-// `runtimeState` is exposed as ReadyRuntimeState: after bootstrap() all required
-// services are present. createRuntimeState() produces an unready state for
-// tests/fresh instances (services null) — the single `as` cast lives at the
-// live-instance boundary below, no `undefined as any` defaults remain.
+// createRuntimeState() produces an unready state (services null). The
+// composition-root boundary cast lives in repl.ts, not here.
 // =============================================================================
 
 import { autoVerify } from "../verify/auto-verify.js";
@@ -328,15 +327,4 @@ export function createRuntimeState(): RuntimeState {
 
     services: createRuntimeServices(),
   };
-}
-
-/** Live state for the current repl process. bootstrap() fills `services`;
- *  this boundary cast mirrors that composition-root invariant (previously it
- *  was 22 `undefined as any` defaults that hid missing init from TS). */
-export const runtimeState: ReadyRuntimeState = createRuntimeState() as unknown as ReadyRuntimeState;
-
-/** Reset all fields to fresh defaults (tests / future multi-runtime bootstrap). */
-export function resetRuntimeState(): RuntimeState {
-  Object.assign(runtimeState, createRuntimeState());
-  return runtimeState;
 }

@@ -2,6 +2,24 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.8.0] — 2026-12-21
+
+### RuntimeState module purity + zero skipped tests
+
+- **State module no longer owns a live singleton**:
+  - Removed `export const runtimeState` and `export function resetRuntimeState()` from `src/runtime/state.ts`; it is now a pure factory/type module (`createRuntimeState`, `createTurnState`, domain/service types).
+  - The live instance is owned by the `repl.ts` composition root (`const runtimeState: ReadyRuntimeState = createRuntimeState() as ...`; one documented bootstrap-invariant cast). Extracted modules continue to receive state/context explicitly.
+  - Test seam exposes `state()` / `resetRuntimeState()`; `runtime-state.test.ts` switched from importing the singleton/reset to the seam. `runtime/state.ts` remains 100% / 100% / 100% (330 lines).
+  - Residual: `repl.ts` still holds one process-level live instance and functions close over it (full per-instance DI threading is not done); seam reset helpers remain for test compatibility.
+- **Removed all remaining N/A `test.skip` cases**:
+  - 3 scout-persona cases in `subtasks.test.ts`, 1 scout replay case in `task-tree.test.ts`, 1 `workflow.pitfalls` case in `workflow-engine.test.ts`.
+  - `tests2`: **453 tests / 453 pass / 0 skip / 0 fail** (previously 458/453/5).
+
+### Verification
+
+- `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0 (blocking); soak 120+20 pass.
+- Coverage: **78.48% lines / 75.04% branches / 75.04% functions**; 27 module gates; mutation 11/11 killed.
+
 ## [1.7.0] — 2026-12-21
 
 ### Error-recovery extraction, secret-file deny policy, dead:check blocking

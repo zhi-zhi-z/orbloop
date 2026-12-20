@@ -405,27 +405,6 @@ test("parallel: cancel mid-run aborts in-flight steps and stops scheduling depen
   assert.ok(!h.delegated.includes("gamma"), "dependent s3 never scheduled after cancel");
 });
 
-// ----------------------------------------------------------------------------
-// Pitfalls injection (task-arc lessons ride every step prompt)
-// ----------------------------------------------------------------------------
-
-// N/A: workflow.pitfalls is a newer feature absent from this repo's
-// WorkflowDefinition — not implemented here. Kept for reference.
-test.skip("pitfalls: workflow.pitfalls is prepended to EVERY step prompt (sequential)", async () => {
-  const wf = def("sequential", [step("s1", "alpha"), step("s2", "beta")]);
-  (wf as any).pitfalls = ["不要用 DuckDuckGo，会被墙", "摘要输出控制在 600 字内"];
-  const h = mkHarness(wf);
-  await h.engine.invoke(wf, parsed);
-
-  assert.equal(h.delegated.length, 2);
-  for (const prompt of h.delegated) {
-    assert.match(prompt, /^已知坑点（此前执行本工作流时踩过的坑，务必规避）:/);
-    assert.match(prompt, /不要用 DuckDuckGo，会被墙/);
-    assert.match(prompt, /摘要输出控制在 600 字内/);
-  }
-  assert.ok(h.delegated[0].endsWith("alpha"), "original prompt preserved after the block");
-});
-
 test("pitfalls: absent → step prompts byte-identical to before", async () => {
   const wf = def("sequential", [step("s1", "alpha")]);
   const h = mkHarness(wf);

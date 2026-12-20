@@ -12,9 +12,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  runtimeState,
   createRuntimeState,
-  resetRuntimeState,
   type ReadyRuntimeState,
 } from "../src/runtime/state.js";
 
@@ -23,6 +21,7 @@ process.env.OUROBOROS_DATA_HOME = mkdtempSync(join(tmpdir(), "ouro-state-"));
 await import("../src/repl.js");
 const seam = (globalThis as any).__ouroborosTest;
 assert.ok(seam, "test seam must be exposed when OUROBOROS_TEST=1");
+const runtimeState = seam.state() as ReadyRuntimeState;
 
 test("createRuntimeState returns independent fresh defaults", () => {
   const a = createRuntimeState();
@@ -99,7 +98,7 @@ test("resetRuntimeState restores defaults and drops pending queues/promises", as
   runtimeState.conversationHistory.push({ role: "user", content: "kept?" });
   runtimeState.activeAgents = 3;
   runtimeState.abortCurrent = () => {};
-  const fresh = resetRuntimeState();
+  const fresh = seam.resetRuntimeState();
   assert.equal(fresh, runtimeState);
   assert.deepEqual(runtimeState.todoList, []);
   assert.equal(runtimeState.permissionMode, "ask");

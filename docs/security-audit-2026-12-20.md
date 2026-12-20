@@ -118,3 +118,19 @@ third-party penetration test.
 
 - `tests2`: 458 tests / 453 pass / 5 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0 (blocking CI).
 - Coverage: 78.48% lines / 75.04% branches / 75.02% functions; **27** module gates; mutation 11/11; soak 120+20 pass.
+
+## Batch 5 (v1.8.0) — closed
+
+- **State module purity**: removed `runtimeState` singleton and `resetRuntimeState()` from `src/runtime/state.ts` (now pure factory/types; 330 lines; 100/100/100). Live instance is owned by the `repl.ts` composition root; test seam exposes `state()` / `resetRuntimeState()`; runtime-state tests no longer import a state-module singleton.
+- **Zero skipped tests**: deleted the remaining 5 N/A `test.skip` cases (3 scout subtasks, 1 scout replay, 1 workflow pitfalls); `tests2` is 453/453/0 skip/0 fail.
+
+## Still open after v1.8.0
+
+- `repl.ts` still holds one process-level live `runtimeState` closed over by its functions; full per-instance DI threading (constructor/context injection through all runtime helpers) is not done.
+- Seam reset helpers (`resetHistory`, `resetAutonomyState`, `resetAskState`, `resetRuntimeState`) remain as test-compatibility wrappers.
+- Secret reads via shell remain redaction-based; non-standard secret formats may evade; DNS/TLS uses Node defaults with pinned validated IP.
+
+## Verification (v1.8.0)
+
+- `tests2`: 453 tests / 453 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0 (blocking); soak 120+20 pass.
+- Coverage: 78.48% lines / 75.04% branches / 75.04% functions; 27 module gates; mutation 11/11.

@@ -86,7 +86,7 @@ import { runModelCall } from "./runtime/model-call.js";
 import { recoverFromModelError } from "./runtime/model-recovery.js";
 import { runToolBatch } from "./runtime/tool-batch.js";
 import { getTurnLimits, turnLimitReason } from "./runtime/turn-limits.js";
-import { runtimeState, createTurnState } from "./runtime/state.js";
+import { createRuntimeState, createTurnState, type ReadyRuntimeState } from "./runtime/state.js";
 import { dispatchSlash } from "./cli/slash/index.js";
 import {
   registerSessionFile,
@@ -134,6 +134,8 @@ function ln(s:string){(ENGINE_MODE?process.stderr:process.stdout).write(s+"\n")}
 
 /** Process-wide real telemetry: LLM/tool/compression metrics + bounded audit ring. */
 const telemetry = new TelemetryCollector();
+/** Live runtime state, owned by this composition root (Phase 8: no state-module singleton). */
+const runtimeState: ReadyRuntimeState = createRuntimeState() as unknown as ReadyRuntimeState;
 /** Auto-verify implementation; overridable from the test seam. */
 /** Hard cap for the dynamic context block (chars). Env override for tests/tuning. */
 const DYNAMIC_PROMPT_BUDGET_CHARS = (() => {
@@ -2819,6 +2821,8 @@ if (process.env.OUROBOROS_ENGINE === "1") {
 if (process.env.OUROBOROS_TEST === "1") {
   (globalThis as any).__ouroborosTest = {
     queryLoop,
+    state() { return runtimeState; },
+    resetRuntimeState() { Object.assign(runtimeState, createRuntimeState()); return runtimeState; },
     setDeps(d: any) {
       if (d.provider !== undefined) runtimeState.services.provider = d.provider;
       if (d.toolRegistry !== undefined) runtimeState.services.toolRegistry = d.toolRegistry;

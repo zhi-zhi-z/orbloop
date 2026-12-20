@@ -45,36 +45,6 @@ function makeTranscript(): string {
   ].join("");
 }
 
-// scout 走的也是同一条 ticket 通道。回放白名单里漏掉它的话，侦察子任务会在
-// 桌面任务树/历史回放里**凭空消失**（历史永不消失是一条硬纪律）。
-// N/A: scout is a newer (desktop-snapshot) persona with no implementation in this
-// repo — the ouroboros:scout tool does not exist here. Kept for reference.
-test.skip("rebuildTaskTreeFromTranscript: scout subtasks replay like delegates", () => {
-  const home = mkdtempSync(join(tmpdir(), "ouro-tree-scout-"));
-  const sessDir = join(home, "sessions", "sess-000001");
-  mkdirSync(sessDir, { recursive: true });
-  const transcript = [
-    writeEvent({ type: "USER_INPUT", payload: { text: "查一下" } }),
-    writeEvent({ type: "TOOL_CALL", payload: { id: "tc-scout", name: "ouroboros:scout", args: { task: "grep 一下配置加载" } } }),
-    writeEvent({ type: "TOOL_RESULT", payload: { toolCallId: "tc-scout", success: true, output: "Scout dispatched → ticket t-scout01" } }),
-    writeEvent({ type: "TOOL_CALL", payload: { id: "tc-p2", name: "ouroboros:poll", args: { ticketId: "t-scout01" } } }),
-    writeEvent({ type: "TOOL_RESULT", payload: { toolCallId: "tc-p2", success: true, output: "[t-scout01] completed (7s, 88 tokens)\nFINDINGS\n- 在 src/config/loader.ts:25" } }),
-  ].join("");
-  writeFileSync(join(sessDir, "transcript.jsonl"), transcript, "utf-8");
-
-  try {
-    const tree = rebuildTaskTreeFromTranscript(join(sessDir, "transcript.jsonl"), "sess-000001");
-    assert.equal(tree.subtasks.length, 1, "scout subtask must replay (not vanish)");
-    const st = tree.subtasks[0];
-    assert.equal(st.ticketId, "t-scout01", "ticket parsed from the scout TOOL_RESULT");
-    assert.equal(st.task, "grep 一下配置加载");
-    assert.equal(st.status, "completed");
-    assert.match(st.result ?? "", /FINDINGS/);
-  } finally {
-    try { rmSync(home, { recursive: true, force: true }); } catch {}
-  }
-});
-
 test("rebuildTaskTreeFromTranscript: plan + delegated subtask with status/tokens", () => {
   const home = mkdtempSync(join(tmpdir(), "ouro-tree-"));
   const sessDir = join(home, "sessions", "sess-000001");

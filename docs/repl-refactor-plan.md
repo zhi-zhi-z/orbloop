@@ -6,11 +6,11 @@ Status: **Phases 1–6 + 5c complete** (v1.3.0, then v1.4.0 security audit, v1.5
 
 | Metric | Value |
 |---|---|
-| `src/repl.ts` lines | **2900** (Phases 2–7 moved ~960 lines out + all mutable state; security/limits wiring added) |
+| `src/repl.ts` lines | **2904** (Phases 2–8; state module now pure factory, composition root owns live instance) |
 | `queryLoop` span | L1054–L1452 (**398 lines**; recovery/backoff extracted to `runtime/model-recovery.ts`) |
 | top-level `let` lines | **0** (down from 63: 50+ variables + 3 mutable consts moved to `RuntimeState`; turn control in `TurnState`) |
 | remaining top-level mutable state | none via `let`; `RuntimeState` (37 state fields) + separate `services` (46 typed fields) own config/connectors/turn/loop/permission/accounting |
-| `repl.ts` coverage | **60.89% lines / 69.29% branches / 61.83% funcs** (moved-out lines; trend only) |
+| `repl.ts` coverage | **60.95% lines / 69.42% branches / 62.4% funcs** (moved-out lines; trend only) |
 | `runtime/prompt.ts` | 469 lines; **99.14% / 82.72% / 100%** |
 | `runtime/post-turn.ts` | 118 lines; **99.15% / 86.11% / 100%** |
 | `runtime/model-call.ts` | 197 lines; **100% / 88.23% / 100%** |
@@ -109,6 +109,11 @@ src/runtime/state.ts     # explicit session/turn state object (replaces module g
 - `security/secrets.ts` + `guardRead`/grep walker deny secret-like file reads by default; `security.allowSecretReads` / `OUROBOROS_ALLOW_SECRET_READS=1` opt-in with redaction.
 - Tests: `model-recovery.test.ts` (4); secret policy covered in `security-seams.test.ts`; gates 27; dead:check now blocking.
 - Residual: RuntimeState singleton / full DI, reset helpers, 5 N/A skips, shell secret reads.
+
+### Phase 8 — state module purity + zero skipped tests (done, v1.8.0)
+- `runtime/state.ts` is now a pure factory/type module (330 lines); removed `runtimeState` and `resetRuntimeState` exports. The composition root in `repl.ts` owns the live `ReadyRuntimeState` instance; seam provides `state()`/`resetRuntimeState()`.
+- Removed the final 5 N/A `test.skip` cases (scout/pitfalls); `tests2` 453/453 with 0 skip.
+- Residual: repl still owns one process-level instance closed over by its helpers; full per-instance DI threading and removal of seam reset helpers are not done yet.
 
 ## Guardrails
 
