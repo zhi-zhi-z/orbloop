@@ -134,3 +134,28 @@ third-party penetration test.
 
 - `tests2`: 453 tests / 453 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0 (blocking); soak 120+20 pass.
 - Coverage: 78.48% lines / 75.04% branches / 75.04% functions; 27 module gates; mutation 11/11.
+
+## Batch 6 (v1.9.0) — closed
+
+| Severity | Seam | Fix / evidence |
+|---|---|---|
+| P0 | WeChat second ReAct loop: no signal/timeout, direct `toolExecutor.execute`, classifier null → bash ran | New `wechat/headless-loop.ts` + `headless-policy.ts`: read-only allowlist (no bash/write/edit/rm/mkdir/docker/db/curl/github), schema filtered + hard allowlist re-check before execute, provider `AbortSignal` + per-call timeout (120s), wall 300s, max 5 turns, 120k tokens; wechat-bot thin read-only entry. Tests: bash never reaches executor, schema excludes it, timeout aborts in 40ms. Residual: separate read-only loop (full shared runtime for writes not done). |
+| P0 | Windows/PowerShell/cmd destructive commands classified safe | Expanded BashSandbox dangerous patterns: Remove-Item/ri/rd recursive force; del/erase /f /s /q on roots; system/user targets; chmod 777/-R 777; credential moves/copies; base64→shell; curl/wget/irm→shell; irm→iex; Invoke-Expression; EncodedCommand; FromBase64String; icacls/takeown/attrib; Windows recursive delete caution. Tests: 5 reported + 20 variants dangerous, benign controls safe/caution. Residual: still denylist, no central fail-closed gate for null classifier. |
+| P1 | `abort-signal.test.ts` fixed-80ms race (`requests 0 !== 1`) | Await server `requestSeen` promise (3s guard) before abort; assert request count before abort. Stress: abort test 5× pass, full tests2 460/460 twice. |
+| P1 | Group policy write silently swallowed (seen as full-run flake: `allowAutonomousDangerous` false after set) | `groups.writeGroup` retries rename 6×(25ms) and throws on persistent failure instead of empty catch; full runs stable. |
+
+## Still open after v1.9.0
+
+- **WeChat shared runtime**: read-only allowlist contains the RCE surface, but WeChat still has its own loop; write-capable/shared runtime (ToolBatch/permission/cost) not wired. Do not re-enable writes until that is done.
+- **Classifier completeness**: patterns are still a denylist; no universal fail-closed gate when classifier is null across all entrypoints; OS-level sandboxing is the real boundary. Variable/encoding obfuscation beyond covered forms can evade.
+- **rewind durability**: still memory-only + append audit, no transcript truncation/barrier and no file snapshots.
+- **Cost cap**: only step/wall/token limits; no pricing/cost budget.
+- **withFileLock**: still fail-open on acquisition failure (TTL may steal live locks).
+- **Empty catches**: 234 AST-count empty catch clauses (repl 69, archive 20, storage 10); critical persistence paths still silent except group write fixed.
+- **Config keys/cwd**: `toolAliases`, `contextMerge`, `virtualization.bash.timeoutMs` unread; `BashSandbox` still constructed from `process.cwd()`.
+- RuntimeState full per-instance DI + seam reset helpers; shell secret reads/redaction breadth; TLS certificate pinning.
+
+## Verification (v1.9.0)
+
+- `tests2`: 460 tests / 460 pass / 0 skip / 0 fail (two consecutive full runs); `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0 (blocking); soak 120+20 pass.
+- Coverage: 78.56% lines / 74.87% branches / 75.16% functions; **29** module gates; mutation 11/11; abort-signal 5× stable.

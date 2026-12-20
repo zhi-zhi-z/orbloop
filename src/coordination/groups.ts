@@ -120,12 +120,24 @@ function readGroup(id: string): AgentGroup | null {
 
 /** Atomic write (tmp + rename) — same pattern as Blackboard.write. */
 function writeGroup(g: AgentGroup): void {
-  try {
-    mkdirSync(join(groupsDir(), g.id), { recursive: true });
-    const tmp = `${groupPath(g.id)}.tmp`;
-    writeFileSync(tmp, yaml.dump(g, { indent: 2, lineWidth: 120 }), "utf-8");
-    renameSync(tmp, groupPath(g.id));
-  } catch { /* best-effort; callers validate input first */ }
+  let lastErr: unknown;
+  // Windows can transiently reject a rename (antivirus/indexer/open handle).
+  // Retry briefly, then THROW instead of silently losing the policy update.
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      mkdirSync(join(groupsDir(), g.id), { recursive: true });
+      const tmp = `${groupPath(g.id)}.tmp`;
+      writeFileSync(tmp, yaml.dump(g, { indent: 2, lineWidth: 120 }), "utf-8");
+      renameSync(tmp, groupPath(g.id));
+      return;
+    } catch (e) {
+      lastErr = e;
+      if (attempt < 5) {
+        try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1)); } catch { /* no sync sleep */ }
+      }
+    }
+  }
+  throw new Error(`writeGroup failed for ${g.id}: ${(lastErr as any)?.message ?? String(lastErr)}`);
 }
 
 /** Normalize a display name into a group-id slug (kept inside GROUP_ID_RE). */

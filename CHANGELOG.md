@@ -2,6 +2,27 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.9.0] — 2026-12-21
+
+### P0 hotfix: WeChat read-only headless, Windows/PowerShell classifier, deterministic abort test
+
+- **WeChat no longer has a write-capable second ReAct loop**:
+  - New `src/wechat/headless-policy.ts`: strict read-only allowlist (`read/ls/search/grep/find/view/time/memory/load_skill/webfetch/websearch`). No bash/write/edit/rm/mkdir/docker/db/curl/github/save_memory.
+  - New `src/wechat/headless-loop.ts`: schema built only from allowed tools; **every tool call re-checked against the allowlist before `toolExecutor.execute`**; provider calls receive an `AbortSignal` + explicit per-call timeout (default 120s), wall-clock 300s, max 5 turns, 120k token cap (env overrides); token usage accounted.
+  - `wechat-bot.ts` thin entry: registers only allowed builtins (no duplicate `claude-code:` namespace), patches only read-only memory/load_skill, delegates to the headless loop. **Breaking for WeChat write users** — use CLI/desktop engine for writes.
+  - Tests (`wechat-headless.test.ts`): bash requested by model never reaches executor; schema excludes bash; allowed read works; hung provider aborts in ~40ms with the explicit timeout. Still a separate read-only loop: full shared runtime/gate for write-capable WeChat remains deferred.
+- **Windows/PowerShell/cmd classification** (`BashSandbox`):
+  - Added cross-platform dangerous patterns: `Remove-Item/ri/rd -Recurse -Force`, `del/erase /f /s /q` on drive/user roots, destructive cmds targeting `C:\Users`/`C:\Windows`/`%USERPROFILE%`/system paths, `chmod -R 777`/`chmod 777`, moves/copies of `.ssh`/`id_rsa`/`.aws/credentials`/`.npmrc`, `base64 -d | bash/sh`, download→shell (`curl/wget/irm/iwr ... | sh|bash`), PowerShell download→`iex`, `Invoke-Expression`/`iex(`, `-EncodedCommand/-enc/-ec/-e`, `FromBase64String`→exec, `icacls /grant`, `takeown/attrib`; Windows recursive delete without force is caution.
+  - Tests (`command-classifier-windows.test.ts`): all five reported examples dangerous + 20 variants + benign controls (`echo`, `git status`, `Get-ChildItem`, `del temp.txt`, `chmod 600`, `Remove-Item .\tmp.txt` safe; `npm publish`/`rm -rf build`/Windows recursive delete caution).
+  - Residual: classification remains a denylist; there is no central fail-closed gate when classifier is null for all entrypoints yet, and OS-level sandboxing is still the real boundary.
+- **abort-signal flake fixed**: the local SSE test now awaits a `requestSeen` promise from the server handler (3s guard) before aborting instead of sleeping 80ms; asserts `requests === 1` before abort. Stress: abort test 5× pass; full `tests2` 460/460 passed twice back-to-back.
+- **Silent group write failure addressed (found while stress-running)**: `groups.writeGroup` now retries rename up to 6×(25ms) and **throws** on failure instead of silently swallowing (the old best-effort catch made a full-run `setGroupPolicy` assertion flip).
+
+### Verification
+
+- `tests2`: 460 tests / 460 pass / 0 skip / 0 fail (two full runs); `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0 (blocking); soak 120+20 pass.
+- Coverage: **78.56% lines / 74.87% branches / 75.16% functions**; **29** module gates (added WeChat loop/policy); mutation 11/11 killed.
+
 ## [1.8.0] — 2026-12-21
 
 ### RuntimeState module purity + zero skipped tests

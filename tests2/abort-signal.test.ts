@@ -187,9 +187,12 @@ test("queryLoop breaks even when the aborted stream ends cleanly instead of thro
 
 test("real OpenAI SDK stream is cancelled by the signal (local SSE server)", async () => {
   let requests = 0;
+  let notifyRequest: (() => void) | null = null;
+  const requestSeen = new Promise<void>((resolve) => { notifyRequest = resolve; });
   const sockets = new Set<any>();
   const server = createServer((_req, res) => {
     requests++;
+    notifyRequest?.();
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
     res.write(": connected\n\n");
     // Intentionally never send an SSE data event / never end.
@@ -222,7 +225,18 @@ test("real OpenAI SDK stream is cancelled by the signal (local SSE server)", asy
       }
     })();
     run.catch(() => {});
-    await new Promise((r) => setTimeout(r, 80));
+    // Deterministic synchronization: wait until the SDK request actually
+    // reaches the local SSE server before aborting. A fixed sleep raced with
+    // CI scheduling and could abort before the request was sent (requests=0).
+    let requestTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      requestSeen,
+      new Promise<never>((_, reject) => {
+        requestTimer = setTimeout(() => reject(new Error("local SSE server did not receive the request in time")), 3000);
+      }),
+    ]);
+    if (requestTimer) clearTimeout(requestTimer);
+    assert.equal(requests, 1, "local SSE request must reach the server before abort");
     assert.equal(settled, false, "SDK stream should still be open before abort");
     ac.abort();
     const result = await Promise.race([

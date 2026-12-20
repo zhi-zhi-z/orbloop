@@ -29,6 +29,21 @@ const DANGEROUS_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   { pattern: />\s*~\/\.bashrc/, reason: "Writing to shell config" },
   { pattern: /git\s+push\s+--force/, reason: "Force push" },
   { pattern: /git\s+reset\s+--hard/, reason: "Hard reset" },
+  // ---- Windows / PowerShell / cmd destructive commands (apply on every host) ----
+  { pattern: /\b(?:remove-item|ri)\b[^\r\n]*(?:-recurse\b|-r\b)[^\r\n]*(?:-force\b|-fo\b)/i, reason: "PowerShell recursive force delete" },
+  { pattern: /\b(?:rd|rmdir)\b[^\r\n]*\/s\b/i, reason: "cmd recursive directory delete" },
+  { pattern: /\b(?:del|erase)\b[^\r\n]*\/[fsq][^\r\n]*(?:[a-z]:\\?(?=\s|$)|%systemroot%|%userprofile%|%windir%)/i, reason: "cmd force delete on drive/user root" },
+  { pattern: /\b(?:remove-item|ri|rd|rmdir|del|erase)\b[^\r\n]*(?:[a-z]:\\|%systemroot%|%userprofile%|%windir%|\\windows\\|\\users\\|\/etc\b|\/usr\b|\/boot\b|\/dev\b|\/proc\b|\/sys\b)/i, reason: "Destructive Windows command targeting system/user directory" },
+  { pattern: /\bchmod\b[^\r\n]*(?:\s|^)(?:0?777|a\+rwx|ugo\+rwx)\b/i, reason: "World-writable permissions" },
+  { pattern: /\b(?:mv|move|move-item|cp|copy|copy-item|scp|robocopy)\b[^\r\n]*(?:~[\\/]\.ssh|\.ssh[\\/]|id_rsa\b|id_ed25519\b|\.aws[\\/]credentials|\.npmrc\b|\.netrc\b)/i, reason: "Moves or copies credentials/SSH keys" },
+  { pattern: /\bicacls\b[^\r\n]*(?:\/grant\b|\/deny\b|\/setowner\b|\/inheritance\b|\/reset\b)/i, reason: "Changes Windows ACL permissions" },
+  { pattern: /\b(?:takeown|attrib)\b[^\r\n]*(?:\/f\b|\/r\b|\/s\b|\/grant\b|\+[rhsa])/i, reason: "Changes Windows file ownership/attributes" },
+  { pattern: /\bbase64\b[^\r\n]*(?:-d|--decode|-D)\b[^\r\n]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b/i, reason: "Base64-decoded payload piped to shell" },
+  { pattern: /\b(?:curl|wget|irm|iwr|invoke-webrequest|invoke-restmethod)\b[^\r\n]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b/i, reason: "Network download piped to shell" },
+  { pattern: /\b(?:irm|iwr|invoke-webrequest|invoke-restmethod|downloadstring)\b[^\r\n]*\|\s*(?:iex|invoke-expression)\b/i, reason: "Downloaded payload piped to Invoke-Expression" },
+  { pattern: /\binvoke-expression\b|\biex\s*\(/i, reason: "Dynamic PowerShell execution (Invoke-Expression)" },
+  { pattern: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\r\n]*\s-(?:encodedcommand|enc|ec|e)\b/i, reason: "Encoded PowerShell command" },
+  { pattern: /\bfrombase64string\b[^\r\n]*(?:iex|invoke-expression|downloadstring)\b/i, reason: "Decoded PowerShell payload execution" },
 ];
 
 const CAUTION_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
@@ -37,6 +52,7 @@ const CAUTION_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   { pattern: /rm\s+-(?:[a-zA-Z]*r[a-zA-Z]*f|f[a-zA-Z]*r)[a-zA-Z]*\b/i, reason: "Recursive delete" },
   { pattern: /git\s+clean\s+-[a-zA-Z]*f/i, reason: "Git clean deletes untracked files" },
   { pattern: /git\s+branch\s+(?:-D|--delete)/, reason: "Force-deletes a git branch" },
+  { pattern: /\b(?:remove-item|ri|rd|rmdir|del|erase)\b[^\r\n]*(?:-recurse\b|\/s\b)/i, reason: "Recursive delete" },
 ];
 
 export class BashSandbox {
