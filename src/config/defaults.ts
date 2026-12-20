@@ -108,6 +108,7 @@ export function getDefaults(): OuroborosConfig {
       allowedWritePaths: [],
       promptInjection: "tag",
       cautionPolicy: "confirm",
+      allowSecretReads: false,
     },
     recipes: {
       autoLearn: true,

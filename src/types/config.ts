@@ -114,6 +114,9 @@ interface SecurityConfig {
   /** Bash caution policy: confirm (default: explicit approval even in bypass),
    *  warn (advisory only) or block (hard deny). Env: OUROBOROS_CAUTION_POLICY. */
   cautionPolicy?: "warn" | "confirm" | "block";
+  /** Allow read/grep/search on secret-like files (.env, keys, credentials).
+   *  Default false; env override: OUROBOROS_ALLOW_SECRET_READS=1. */
+  allowSecretReads?: boolean;
 }
 
 interface RecipesConfig {

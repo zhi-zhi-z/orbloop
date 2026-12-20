@@ -43,7 +43,7 @@ async function withLimit<T>(bytes: number | undefined, fn: () => Promise<T> | T)
 
 test("read redacts secrets on the bounded output and preserves key names/normal text", async () => {
   await withWorkspace(async (ws) => {
-    const file = join(ws, "secrets.txt");
+    const file = join(ws, "output.txt");
     writeFileSync(file, [
       'apiKey: "super-secret-1"',
       "DEEPSEEK_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz0123456789",

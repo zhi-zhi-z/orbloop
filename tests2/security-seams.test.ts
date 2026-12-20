@@ -148,20 +148,42 @@ test("secret material is redacted/scrubbed from tool paths", async () => {
   const base = mkdtempSync(join(tmpdir(), "ouro-redact-"));
   const envFile = join(base, ".env");
   writeFileSync(envFile, "DEEPSEEK_API_KEY=sk-1234567890abcdefghijklmnopqrstuvwx\n", "utf-8");
+  const notesFile = join(base, "notes.txt");
+  writeFileSync(notesFile, "DEEPSEEK_API_KEY=sk-1234567890abcdefghijklmnopqrstuvwx\n", "utf-8");
+  const exampleFile = join(base, ".env.example");
+  writeFileSync(exampleFile, "DEEPSEEK_API_KEY=change-me\n", "utf-8");
+  writeFileSync(join(base, "private.pem"), "-----BEGIN PRIVATE KEY-----\nsecret\n", "utf-8");
   _resetSecurityPathsConfigForTest(); setSecurityPathsConfig({ workspaceRoot: base }); setSelectedWorkspace(base);
   const old = process.env.TEST_PROVIDER_API_KEY;
+  const oldAllow = process.env.OUROBOROS_ALLOW_SECRET_READS;
   process.env.TEST_PROVIDER_API_KEY = "super-secret-value-123";
+  delete process.env.OUROBOROS_ALLOW_SECRET_READS;
   try {
     const grep = tool("ouroboros:grep");
-    const r: any = await grep.execute({ pattern: "DEEPSEEK", path: envFile }, {});
+    const read = tool("ouroboros:read");
+    const r: any = await grep.execute({ pattern: "DEEPSEEK", path: notesFile }, {});
     assert.equal(r.success, true);
     assert.ok(!r.output.includes("sk-1234"), "grep output must be redacted");
+
+    const denied: any = await grep.execute({ pattern: "DEEPSEEK", path: envFile }, {});
+    assert.equal(denied.success, false, "secret .env read denied by default");
+    assert.match(denied.error || "", /secret-like file/);
+    assert.equal((await read.execute({ path: envFile }, {})).success, false);
+    assert.equal((await read.execute({ path: join(base, "private.pem") }, {})).success, false);
+    assert.equal((await read.execute({ path: exampleFile }, {})).success, true, ".env.example is safe");
+
+    process.env.OUROBOROS_ALLOW_SECRET_READS = "1";
+    _resetSecurityPathsConfigForTest(); setSecurityPathsConfig({ workspaceRoot: base, allowSecretReads: true }); setSelectedWorkspace(base);
+    const allowed: any = await grep.execute({ pattern: "DEEPSEEK", path: envFile }, {});
+    assert.equal(allowed.success, true, "explicit opt-in allows secret read");
+    assert.ok(!allowed.output.includes("sk-1234"), "opted-in secret read is still redacted");
 
     const bash = tool("ouroboros:bash");
     const envOut: any = await bash.execute({ command: "echo \"key=$TEST_PROVIDER_API_KEY\"", timeout: 15000 }, {});
     assert.ok(!String(envOut.output || "").includes("super-secret-value"), "child bash must not inherit *_API_KEY env");
   } finally {
     _resetSecurityPathsConfigForTest();
+    if (oldAllow === undefined) delete process.env.OUROBOROS_ALLOW_SECRET_READS; else process.env.OUROBOROS_ALLOW_SECRET_READS = oldAllow;
     if (old === undefined) delete process.env.TEST_PROVIDER_API_KEY; else process.env.TEST_PROVIDER_API_KEY = old;
     try { rmSync(base, { recursive: true, force: true }); } catch {}
   }

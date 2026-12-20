@@ -22,8 +22,8 @@ Tool: `npm run dead:check` → `knip --no-progress` using checked-in `knip.json`
 - Removed `export` from 45 unused value exports and 120 unused type/interface exports (some names appeared multiple times; one `SkillAdapter` export was restored because adapters import it).
 - No public value implementation was deleted beyond the 6 unused files; helpers that are still used internally remain private. Review if a future consumer needs them: re-export intentionally.
 - Removed `@types/figlet` (figlet ships its own declarations; dynamic import still typechecks).
-- `knip.json` checked in; `package.json` script `dead:check`; CI `test.yml` runs it as an **advisory** step (`continue-on-error: true`) so drift is visible without blocking builds.
+- `knip.json` checked in; `package.json` script `dead:check`; CI `test.yml` runs it as a **blocking** step (v1.7.0; baseline clean).
 
 ## Follow-up
 - The earlier user-reported "119 exports / 7 modules / ~780 lines" maps to this knip class: 120 unused type exports were the bulk; 6 files/701 lines were unused files with the configured entries (a 7th/780 depends on entry config).
-- Keep dead:check advisory until a full release cycle is clean; then decide whether to make it blocking.
+- v1.7.0 made dead:check blocking after a clean baseline and two clean runs, including the new v1.7.0 modules.

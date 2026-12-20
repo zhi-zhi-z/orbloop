@@ -8,12 +8,15 @@
 import { resolve, join, dirname, basename } from "node:path";
 import { homedir } from "node:os";
 import { realpathSync } from "node:fs";
+import { secretReadsAllowed } from "./secrets.js";
 
 export interface SecurityPathsConfig {
   workspaceRoot?: string;
   allowedWritePaths?: string[];
   /** Persisted "workspace the user selected" (desktop/CLI). */
   selectedWorkspace?: string;
+  /** Opt-in for reading secret-like files (.env, keys, credentials); default deny. */
+  allowSecretReads?: boolean;
 }
 
 let config: SecurityPathsConfig = {};
@@ -42,6 +45,11 @@ export function setSelectedWorkspace(dir: string | null | undefined): void {
 /** Currently selected workspace, or null when none is selected. */
 export function getSelectedWorkspace(): string | null {
   return selectedWorkspace;
+}
+
+/** True only when env/config explicitly opts into secret-file reads. */
+export function isSecretReadAllowed(): boolean {
+  return secretReadsAllowed(config.allowSecretReads);
 }
 
 /** True if `path` lives inside the selected workspace (false when none selected). */

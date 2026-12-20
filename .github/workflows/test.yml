@@ -28,10 +28,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      # Advisory only: dead-code/export drift is reported, not a build blocker.
-      - name: Dead-code report (advisory)
+      # Clean baseline: any new unused file/export/type/binary fails CI.
+      - name: Dead-code check
         run: npm run dead:check
-        continue-on-error: true
       # Safety net: even if a case forgets its own isolation, never touch the
       # runner's real %USERPROFILE%\.ouroboros. `runner` is only available in
       # step-level env, not job-level env.

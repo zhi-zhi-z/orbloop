@@ -33,7 +33,9 @@ import {
   getWorkspaceRoot,
   protectedWriteReason,
   protectedDeleteReason,
+  isSecretReadAllowed,
 } from "../security/paths.js";
+import { isSecretPath } from "../security/secrets.js";
 import { sanitizeExternal } from "../security/injection-guard.js";
 import { safeFetchText } from "../security/egress.js";
 
@@ -108,6 +110,7 @@ function nodeGrepLines(opts: {
     let st;
     try { st = statSync(p); } catch { return; }
     if (st.isFile()) {
+      if (isSecretPath(p) && !isSecretReadAllowed()) return;
       if (globRe && !globRe.test(p)) return;
       if (st.size > 1_500_000) return;
       if (GREP_SKIP_EXTS.has(extname(p).toLowerCase())) return;
@@ -211,6 +214,9 @@ async function guardWrite(path: string, ctx?: any): Promise<string | null> {
  *  Reads use the PROJECT ROOT as the read set; outside it a coordinator prompts,
  *  while a worker (no hook) is hard-denied and never receives content. */
 async function guardRead(path: string, ctx?: any): Promise<string | null> {
+  if (isSecretPath(path) && !isSecretReadAllowed()) {
+    return `Blocked: secret-like file (${path}) requires explicit opt-in — set security.allowSecretReads=true or OUROBOROS_ALLOW_SECRET_READS=1 for redacted reads`;
+  }
   if (isInsideWorkspace(path) || isAllowedOutsideWrite(path)) return null;
   if (ctx?.onReadOutsideWorkspace && await ctx.onReadOutsideWorkspace(path)) return null;
   return `需要用户授权：路径在工作区外，未获授权 — ${path}`;

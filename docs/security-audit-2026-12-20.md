@@ -98,3 +98,23 @@ third-party penetration test.
 - `tests2`: 454 tests / 449 pass / 5 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` (src + tests) clean; `npm run dead:check` = 0.
 - `test:soak`: 120 turns + 20 group cycles pass.
 - Coverage: 78.30% lines / 74.80% branches / 74.90% functions; **25** module gates pass (`security/caution-policy.ts` added); mutation 11/11 killed; pinned-DNS tests added (`tests2/security-p1.test.ts` 8 tests).
+
+## Batch 4 (v1.7.0) — closed
+
+| Severity | Seam | Fix / evidence |
+|---|---|---|
+| P1 | Error classification/recovery/backoff inline in `queryLoop` | Extracted `src/runtime/model-recovery.ts` (107 lines): classify → root cause → fatal auth/balance → context rollback/compress → transient exponential backoff (1s/2s/4s) → content strategy switch → max-3 failure memory + telemetry. `queryLoop` catch only delegates; 452→398 lines. Unit tests: 4 (`model-recovery.test.ts`); coverage 100/93.54/100. |
+| P1 | Secret-like files readable through file tools (`.env`, keys, credentials) | `src/security/secrets.ts`: classify `.env` (docs-suffixed examples allowed), `*.pem/key/p12/pfx/jks`, `id_rsa*`, `.npmrc/.pypirc/.netrc`, `credentials`, `secrets.*`, `.ssh/.aws/.kube`; `guardRead` + grep/search walker deny by default; `security.allowSecretReads` / `OUROBOROS_ALLOW_SECRET_READS=1` opt-in (reads still redacted); tests updated. |
+| P2 | dead:check only advisory | Now a **blocking** CI step (`npm run dead:check` = 0 with 27 modules / new files included). |
+
+## Still open after v1.7.0
+
+- RuntimeState remains a composition-root-owned process singleton filled by `bootstrap()` (ReadyRuntimeState boundary cast); full per-instance DI threading and reset-helper removal not done.
+- 5 explicit N/A skips (scout / task-tree / workflow pitfalls).
+- Secret reads via shell remain redaction-based (file tools are deny-by-default); non-standard secret formats may evade the pattern-based redactor.
+- DNS/TLS uses Node defaults with pinned validated IP; no explicit certificate pinning; redirects capped at 5.
+
+## Verification (v1.7.0)
+
+- `tests2`: 458 tests / 453 pass / 5 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0 (blocking CI).
+- Coverage: 78.48% lines / 75.04% branches / 75.02% functions; **27** module gates; mutation 11/11; soak 120+20 pass.

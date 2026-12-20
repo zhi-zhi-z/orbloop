@@ -83,6 +83,7 @@ import { runSessionGc } from "./session/session-gc.js";
 import { prepareTurnPrompt } from "./runtime/prompt.js";
 import { runPostTurn } from "./runtime/post-turn.js";
 import { runModelCall } from "./runtime/model-call.js";
+import { recoverFromModelError } from "./runtime/model-recovery.js";
 import { runToolBatch } from "./runtime/tool-batch.js";
 import { getTurnLimits, turnLimitReason } from "./runtime/turn-limits.js";
 import { runtimeState, createTurnState } from "./runtime/state.js";
@@ -1381,79 +1382,25 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         break;
       }
 
-	    } catch(e:any){setToolAbortGlobalHook(null); try { clearInterval(spin); } catch {}
-	      const cls = classifyError(e);
-	      const errMsg = cls.message || e?.message || String(e);
-	      ln(`  ${A.y}⟳ ${errMsg.slice(0,80)}${A.R}`);
-	      logEvent("SYSTEM_ERROR", { code: cls.kind, message: errMsg.slice(0, 200), recoverable: cls.retryable });
-
-	      // ---- Error root cause analysis (via classifyError) ----
-	      const isCtx = cls.kind === "context" || errMsg.toLowerCase().includes("context") || errMsg.includes("413");
-	      const isAuth = cls.kind === "auth";
-	      const isBalance = cls.kind === "balance";
-	      const isTransient = cls.kind === "transient";
-	      const rootCause = isCtx ? "Context overflow" : isAuth ? "Authentication failed" : isBalance ? "Insufficient balance" : isTransient ? "Transient provider error" : "Message format error";
-	      failedStrategies.push(rootCause.slice(0, 60));
-
-	      // Auth failure → fatal, tell the user how to fix it (and surface it in
-	      // the chat — a silent empty reply would just look like a hang).
-	      if (isAuth) {
-	        ln(`  ${A.r}✕ ${rootCause}: ${errMsg.slice(0,120)}${A.R}`);
-	        ln(`  ${A.y}  Check your API key in .env, then run /switch to reconfigure${A.R}`);
-	        errToChat(`认证失败（${rootCause}）：模型拒绝了请求（${errMsg.slice(0,120)}）。请到「设置 → API 密钥」检查密钥是否有效。`);
-	        break;
-	      }
-
-	      // Balance exhausted → fatal. No retry: the money won't reappear during a
-	      // 7-second backoff, and every retried attempt just burns another denied
-	      // request. Tell the user to top up instead of leaving a blank chat.
-	      if (isBalance) {
-	        ln(`  ${A.r}✕ ${rootCause}: ${errMsg.slice(0,120)}${A.R}`);
-	        errToChat(`账户余额不足：模型被拒绝调用（${errMsg.slice(0,120)}）。请到「预算仪表盘」充值后再试。`);
-	        break;
-	      }
-
-	      // ---- Recovery: analyze + switch strategy + rollback ----
-	      if (recoveryAttempts < 3) {
-	        recoveryAttempts++;
-	        // Context overflow → rollback + compress
-	        if (isCtx) {
-	          logEvent("LLM_INVALID_REQUEST", { kind: "context", statusCode: cls.statusCode, message: errMsg.slice(0, 200), retryable: false });
-	          ln(`  ${A.y}⟳ Root cause: ${rootCause} — rollback + compress...${A.R}`);
-	          if (turnCheckpoint.length > 0) {
-	            messages.length = 0;
-	            messages.push(...turnCheckpoint.slice(-20));
-	            // Compress tool outputs
-	            for (const m of messages) {
-	              if (m.role === "tool" && m.content?.length > 500) m.content = slicePairSafe(m.content, 0, 250) + "...";
-	            }
-	          }
-	          continue;
-	        }
-	        // Transient (5xx/429/network) → exponential backoff (1s → 2s → 4s, same
-	        // semantics as withRetry). Inline rather than wrapping the stream so the
-	        // single-consumption + Ctrl+C abort handling stays intact.
-	        if (isTransient) {
-	          const delay = 1000 * Math.pow(2, recoveryAttempts - 1);
-	          ln(`  ${A.y}⟳ Root cause: ${rootCause} — retrying in ${(delay/1000).toFixed(1)}s (${recoveryAttempts}/3)${A.R}`);
-	          await new Promise(r => setTimeout(r, delay));
-	          continue;
-	        }
-	        // Content/format errors → inject analysis prompt to force strategy switch
-	        logEvent("LLM_INVALID_REQUEST", { kind: cls.kind, statusCode: cls.statusCode, message: errMsg.slice(0, 200), retryable: cls.retryable });
-	        ln(`  ${A.y}⟳ Root cause: ${rootCause} — switching strategy...${A.R}`);
-	        safePushUserMsg(messages, `[RECOVERY] Error: ${rootCause}. Failed strategies so far: ${failedStrategies.join(" | ")}. Analyze the root cause and use a DIFFERENT approach.`);
-	        continue;
-	      }
-
-	      // Max recoveries → persist failure memory
-	      ln(`  ${A.r}✕ Failed after ${recoveryAttempts} recoveries: ${rootCause}${A.R}`);
-	      telemetry.recordError(rootCause);
-	      errToChat(`模型调用失败、重试后仍无效：${rootCause}（${errMsg.slice(0,160)}）。`);
-	      try {
-	        runtimeState.services.memoryStorage?.write({ fact: `Avoid: ${rootCause}`, category: "correction", scope: `project:${runtimeState.sessionId}`, source: { agentId: "coordinator", sessionId: runtimeState.sessionId }, confidence: "auto_high" } as any);
-	        runtimeState.services.memoryStorage?.flushToDisk();
-	      } catch {}
+	    } catch(e:any){
+	      setToolAbortGlobalHook(null); try { clearInterval(spin); } catch {}
+	      const recovery = await recoverFromModelError({
+	        error: e,
+	        recoveryAttempts,
+	        failedStrategies,
+	        turnCheckpoint,
+	        messages,
+	        colors: A,
+	        log: ln,
+	        logEvent,
+	        errToChat,
+	        telemetry,
+	        memoryStorage: runtimeState.services.memoryStorage,
+	        sessionId: runtimeState.sessionId,
+	        pushRecoveryMessage: (content) => safePushUserMsg(messages, content),
+	      });
+	      recoveryAttempts = recovery.recoveryAttempts;
+	      if (recovery.action === "continue") continue;
 	      break;
 	    }
 	  }

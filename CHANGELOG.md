@@ -2,6 +2,26 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.7.0] — 2026-12-21
+
+### Error-recovery extraction, secret-file deny policy, dead:check blocking
+
+- **Phase 7 error recovery extracted** (`src/runtime/model-recovery.ts`, 107 lines):
+  - Moved the full catch-path from `queryLoop`: `classifyError` → root-cause labelling → fatal auth/balance handling → context rollback+compress → transient exponential backoff (1s/2s/4s) → content strategy-switch message → max-recovery failure memory + telemetry.
+  - `queryLoop` catch now only cleans up abort/spinner and delegates; `queryLoop` **452 → 398 lines**, `repl.ts` **2926 → 2900 lines**.
+  - New `tests2/model-recovery.test.ts` (4 tests): auth/balance fatal, 1s→2s→4s backoff + max-3 + failure memory, context rollback/compression, strategy-switch message; module coverage 100% / 93.54% / 100%.
+- **Secret-file deny policy** (`src/security/secrets.ts`):
+  - File tools (`read`, `grep`, `search` via `guardRead`/grep walker) deny secret-like files by default: `.env`, `.env.*` (except `.env.example/.sample/.template/.dist`), `*.pem/key/p12/pfx/jks`, `id_rsa*`, `.npmrc/.pypirc/.netrc`, `credentials`, `secrets.*`, `.ssh/.aws/.kube` paths.
+  - Opt-in via `security.allowSecretReads: true` or `OUROBOROS_ALLOW_SECRET_READS=1`; opted-in reads are still redacted (regression tests updated; non-secret `output.txt` still proves redaction).
+  - `bash` remains shell access governed by caution/redaction; this is a file-tool policy, not a shell jail. Residual: unusual secret formats / shell reads.
+- **dead:check now blocking**: CI dead-code/export step no longer `continue-on-error`; knip baseline remains 0 (new recovery/secrets files included).
+- Still open: RuntimeState singleton/full DI threading + reset helpers; 5 N/A skips; shell secret reads/redaction breadth.
+
+### Verification
+
+- `tests2`: 458 tests / 453 pass / 5 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; soak 120+20 pass.
+- Coverage: **78.48% lines / 75.04% branches / 75.02% functions**; **27** module gates pass (added `runtime/model-recovery.ts`, `security/secrets.ts`); mutation 11/11 killed.
+
 ## [1.6.0] — 2026-12-21
 
 ### Dead-code cleanup, caution hard policy, pinned-DNS egress

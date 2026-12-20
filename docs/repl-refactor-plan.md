@@ -6,18 +6,19 @@ Status: **Phases 1–6 + 5c complete** (v1.3.0, then v1.4.0 security audit, v1.5
 
 | Metric | Value |
 |---|---|
-| `src/repl.ts` lines | **2926** (security/limits wiring added ~30; Phases 2–6 moved ~860 lines out + all mutable state) |
-| `queryLoop` span | L1026–L1478 (**452 lines**; +26 for hard-limit checks/events) |
+| `src/repl.ts` lines | **2900** (Phases 2–7 moved ~960 lines out + all mutable state; security/limits wiring added) |
+| `queryLoop` span | L1054–L1452 (**398 lines**; recovery/backoff extracted to `runtime/model-recovery.ts`) |
 | top-level `let` lines | **0** (down from 63: 50+ variables + 3 mutable consts moved to `RuntimeState`; turn control in `TurnState`) |
 | remaining top-level mutable state | none via `let`; `RuntimeState` (37 state fields) + separate `services` (46 typed fields) own config/connectors/turn/loop/permission/accounting |
-| `repl.ts` coverage | **60.9% lines / 68.04% branches / 62.12% funcs** (moved-out lines; trend only) |
+| `repl.ts` coverage | **60.89% lines / 69.29% branches / 61.83% funcs** (moved-out lines; trend only) |
 | `runtime/prompt.ts` | 469 lines; **99.14% / 82.72% / 100%** |
 | `runtime/post-turn.ts` | 118 lines; **99.15% / 86.11% / 100%** |
 | `runtime/model-call.ts` | 197 lines; **100% / 88.23% / 100%** |
 | `runtime/tool-batch.ts` | 300 lines; **93.7% / 71.27% / 100%** |
 | `runtime/state.ts` | 342 lines; **100% / 100% / 100%**; 0 `undefined as any`, 1 `any` service field |
 | `cli/slash/*` | 7 files / 547 lines; index 100% lines, rest 58–81% lines |
-| total `tests2` coverage | **78.13% lines / 74.82% branches / 74.59% funcs** |
+| `runtime/model-recovery.ts` | 107 lines; **100% / 93.54% / 100%** |
+| total `tests2` coverage | **78.48% lines / 75.04% branches / 75.02% funcs** |
 
 Coverage baseline command: `npm run test:coverage` (c8; output in `coverage/`, nightly artifact; per-module gates in `scripts/check-coverage.mjs`). See `tests2/README.md` for full per-area numbers.
 
@@ -102,6 +103,12 @@ src/runtime/state.ts     # explicit session/turn state object (replaces module g
 - 334 repl + 49 slash + 13 test references moved to `runtimeState.services.*`; all slash handlers receive `state: ReadyRuntimeState` through `SlashContext`.
 - New tests: state/services separation, fresh services isolation, no `undefined as any` source guard; `runtime/state.ts` stays 100%/100%/100%.
 - Residual: `runtimeState` is still a module singleton filled by bootstrap (full constructor/context DI threading not done); incremental reset helpers remain; error recovery remains in queryLoop; dead-code baseline not cleaned yet.
+
+### Phase 7 — error recovery extraction + secret-file policy (done, v1.7.0)
+- `runtime/model-recovery.ts` (107 lines) owns classification/root-cause/fatal auth+balance/context rollback/transient backoff/content switch/max-recovery failure memory; `queryLoop` catch only cleans up and delegates.
+- `security/secrets.ts` + `guardRead`/grep walker deny secret-like file reads by default; `security.allowSecretReads` / `OUROBOROS_ALLOW_SECRET_READS=1` opt-in with redaction.
+- Tests: `model-recovery.test.ts` (4); secret policy covered in `security-seams.test.ts`; gates 27; dead:check now blocking.
+- Residual: RuntimeState singleton / full DI, reset helpers, 5 N/A skips, shell secret reads.
 
 ## Guardrails
 
