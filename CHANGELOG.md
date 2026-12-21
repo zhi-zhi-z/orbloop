@@ -2,6 +2,27 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.17.0] — 2026-12-21
+
+### First-priority verification & closure: real WeChat E2E, permission audit, rewind recovery
+
+- **Real WeChat shared-runtime E2E** (`wechat-shared-e2e.test.ts`, 2 tests): spawns a child running the actual `bootstrap()` + `createWechatSharedRuntime()` against a local OpenAI-compatible SSE stub (temp data home, temp workspace, isolated env). Proves:
+  - model-requested `ouroboros_bash` is absent from the schema and never executes (marker file absent); follow-up answer works;
+  - an allowed `ouroboros_read` flows through shared ToolBatch and its body reaches the follow-up model call;
+  - shared runtime persists a real transcript (`sessions/<id>/transcript.jsonl`, USER_INPUT present).
+  - E2E uncovered/fixed real bugs: remaining ESM `require("node:fs")` in `project/indexer.ts` cache-dir creation; git branch/log probes leaking `fatal: not a git repository` stderr for non-git workspaces (stdio stderr ignored); misleading "use engine.ts" notice (new `OUROBOROS_EMBEDDED=1` set by shared runtime, repl guard respects it). Child stdout flush handled (no Windows libuv exit assertion).
+- **Permission-combination audit**:
+  - **Real gap fixed**: group `allowAutonomousDangerous` existed in config/UI/tests but was never enforced. `runToolBatch` now hard-denies autonomous dangerous tools unless `groupAllowsAutoDangerous(lead)` is true; `permissionMode=bypass` no longer auto-approves dangerous autonomous calls. Tests: lead+opt-in executes without prompt; non-lead/missing policy denied even with bypass-style allow; no prompt.
+  - `allowAutonomousCreate` documented as reserved/no-op (no autonomous agent-creation tool exists; write/bash never in AUTONOMOUS_TOOL_FQNS).
+  - Worker tool-surface audit test: dangerous write/edit/bash/rm and coordination tools excluded from worker schema; non-dangerous mkdir may remain (workspace-confined).
+- **Rewind recovery**: `TranscriptWriter.truncateTo` writes a full pre-rewind backup (`transcript.jsonl.rewind-<timestamp>-<id>.bak`, newest 5 kept); backup failure throws before truncation. `rewindTo` returns `transcriptBackupPath`; `/rewind` prints it; `engineRewind` returns it. Tests: backup contains discarded turns; retention is bounded at 5.
+- **Stabilization**: this closes the first-priority verification/closure list. No pending P0/P1 is known; remaining items are deferred/optional (classifier parser breadth/OS sandbox project, RuntimeState multi-instance DI, optional custom CA/pinning, 59 repl optional catches, WeChat write opt-in). Recommendation: pause new security releases until new evidence.
+
+### Verification
+
+- `tests2`: 481 tests / 481 pass / 0 skip / 0 fail (includes real-bootstrap E2E); `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass.
+- Coverage: **79.57% lines / 75.51% branches / 76.47% functions**; **38** module gates (added `session/transcript.ts`); mutation 11/11 killed.
+
 ## [1.16.0] — 2026-12-21
 
 ### Secret-redaction breadth (shared redactor)

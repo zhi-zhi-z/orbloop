@@ -5,7 +5,9 @@ import { reportError } from "../util/error-report.js";
 // Physical foundation for resume, fork, and compaction.
 // =============================================================================
 
-import { appendFileSync, openSync, closeSync, fsyncSync, readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { appendFileSync, openSync, closeSync, fsyncSync, readFileSync, writeFileSync, renameSync, unlinkSync, readdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { basename, dirname, join } from "node:path";
 import type { OuroborosEvent } from "../types/events.js";
 
 export class TranscriptWriter {
@@ -74,9 +76,23 @@ export class TranscriptWriter {
   /** Truncate to the first `lineCount` event lines (durable rewind boundary).
    *  Atomic-enough for our single-writer model: keep the prefix in memory, write
    *  it via a temp+rename, reopen the append fd, and reset the live count. */
-  truncateTo(lineCount: number): void {
-    if (!Number.isFinite(lineCount) || lineCount < 0) return;
+  truncateTo(lineCount: number, opts: { keepBackups?: number } = {}): { backupPath?: string } {
+    if (!Number.isFinite(lineCount) || lineCount < 0) return {};
     const content = readFileSync(this.path, "utf-8");
+    // Recovery: keep a bounded full-transcript backup before destructive truncate.
+    // If the backup cannot be written, throw BEFORE modifying the transcript.
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const backupPath = `${this.path}.rewind-${stamp}-${randomUUID().slice(0, 6)}.bak`;
+    writeFileSync(backupPath, content, "utf-8");
+    try {
+      const keep = Math.max(1, opts.keepBackups ?? 5);
+      const base = basename(this.path);
+      const dir = dirname(this.path);
+      const backups = readdirSync(dir).filter((n) => n.startsWith(`${base}.rewind-`) && n.endsWith(".bak")).sort();
+      for (const old of backups.slice(0, Math.max(0, backups.length - keep))) {
+        try { unlinkSync(join(dir, old)); } catch (e) { reportError("session.transcript", e); }
+      }
+    } catch (e) { reportError("session.transcript", e); }
     const kept = content.split(/\r?\n/).filter((l) => l.length > 0).slice(0, Math.floor(lineCount));
     const tmp = `${this.path}.rewind.tmp`;
     writeFileSync(tmp, kept.length ? kept.join("\n") + "\n" : "", "utf-8");
@@ -90,5 +106,6 @@ export class TranscriptWriter {
     }
     this.fd = openSync(this.path, "a");
     this.lineCount = kept.length;
+    return { backupPath };
   }
 }

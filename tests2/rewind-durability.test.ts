@@ -3,7 +3,7 @@
 // are explicitly NOT restored (warning).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -46,6 +46,9 @@ test("durable rewind truncates transcript to checkpoint boundary; resume no long
     assert.equal(res.success, true);
     assert.equal(res.durable, true, "checkpoint has a boundary → durable");
     assert.equal(res.filesRestored, 0, "files are never restored by rewind");
+    assert.ok(res.transcriptBackupPath && existsSync(res.transcriptBackupPath), "pre-rewind transcript backup must exist");
+    const backupText = readFileSync(res.transcriptBackupPath!, "utf-8");
+    assert.ok(backupText.includes("second") && backupText.includes("third"), "backup keeps discarded post-checkpoint turns for recovery");
     assert.deepEqual(stateRef.messages.map((m) => m.content), ["first", "hi"]);
     assert.equal(stateRef.sharedState.k, 1);
 
@@ -94,6 +97,21 @@ test("legacy checkpoint without boundary is memory-only and warns; files-not-res
     assert.equal(r2.filesRestored, 0);
     assert.deepEqual(r2.modifiedFiles, ["a.txt", "b.txt"]);
     assert.match(r2.warning || "", /NOT rolled back|NOT restored/);
+  } finally {
+    try { writer.close(); } catch {}
+    try { rmSync(base, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test("transcript rewind backups are bounded (keep newest 5)", () => {
+  const base = mkdtempSync(join(tmpdir(), "ouro-rewind-bak-"));
+  const writer = new TranscriptWriter(join(base, "transcript.jsonl"));
+  try {
+    for (let i = 0; i < 3; i++) writer.append(ev("USER_INPUT", { text: `e${i}`, raw: `e${i}` }, "sess-bak"));
+    for (let i = 0; i < 7; i++) writer.truncateTo(1);
+    const backups = readdirSync(base).filter((n) => n.startsWith("transcript.jsonl.rewind-") && n.endsWith(".bak"));
+    assert.equal(backups.length, 5, `expected 5 retained backups, got ${backups.length}`);
+    assert.equal(writer.count, 1);
   } finally {
     try { writer.close(); } catch {}
     try { rmSync(base, { recursive: true, force: true }); } catch {}

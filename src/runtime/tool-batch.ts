@@ -35,6 +35,8 @@ interface ToolBatchPlanItem {
   allowed: boolean;
   blocked: boolean;
   autonomyBlocked: boolean;
+  /** Autonomous + dangerous, but group policy does not allow it (hard deny). */
+  autonomyDangerBlocked: boolean;
   /** Set when the bash classifier returned `caution`: surfaced to the prompt/audit. */
   cautionReason?: string;
 }
@@ -120,13 +122,20 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
       const cls = input.classifyBash?.(tc.args.command);
       if (cls?.class === "caution") cautionReason = cls.reason || "caution command";
     }
-    return { tc, fqn, finish: fqn === "ouroboros:finish_task", dangerous: base || (cross && !blocked) || !!cautionReason, allowed: true, blocked, autonomyBlocked, cautionReason };
+    const dangerous = base || (cross && !blocked) || !!cautionReason;
+    // Autonomous dangerous tools are a separate, explicit policy: only the
+    // group LEAD may run them, and only when allowAutonomousDangerous=true.
+    // permissionMode=bypass must NOT auto-approve them during autonomous turns.
+    const autoDangerAllowed = input.isAutonomous && typeof input.groups?.groupAllowsAutoDangerous === "function"
+      && input.groups.groupAllowsAutoDangerous(input.myGroupContext) === true;
+    const autonomyDangerBlocked = input.isAutonomous && dangerous && !autoDangerAllowed;
+    return { tc, fqn, finish: fqn === "ouroboros:finish_task", dangerous: input.isAutonomous ? false : dangerous, allowed: true, blocked, autonomyBlocked, autonomyDangerBlocked, cautionReason };
   });
 
   // askPermission is a single-stdin listener — the pre-pass MUST stay serial.
   input.setToolAbortGlobal(null); // Clean up stale abort
   for (const item of plan) {
-    if (item.autonomyBlocked) continue; // denied below — never prompt on autonomous turns
+    if (item.autonomyBlocked || item.autonomyDangerBlocked) continue; // denied below — never prompt on autonomous turns
     if (item.cautionReason) input.onCaution?.(item.cautionReason, item.tc.args);
     if (item.dangerous) {
       item.allowed = await input.askPermission(item.fqn.replace(/:/g, "_"), item.tc.args, item.cautionReason);
@@ -151,6 +160,8 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
         r = { success: false, output: "", error: "Interrupted by user" };
       } else if (item.autonomyBlocked) {
         r = { success: false, output: "", error: "Denied: 自主运行模式下禁止该操作，需要时通知用户手动执行" };
+      } else if (item.autonomyDangerBlocked) {
+        r = { success: false, output: "", error: "Denied: autonomous dangerous tool requires group lead and allowAutonomousDangerous=true" };
       } else if (item.blocked) {
         r = { success: false, output: "", error: "Denied: your group's policy forbids messaging agents outside the group" };
       } else if (!item.allowed) {

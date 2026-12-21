@@ -138,6 +138,7 @@ export async function handleSessions(parsed: any, ctx: SlashContext): Promise<bo
       state.conversationHistory.length = 0;
       state.conversationHistory.push(...stateRef.messages);
       ln(`  ${A.g}✓ Rewound to ${res.checkpointId} — restored ${res.messagesRestored} messages${A.R}`);
+      if (res.transcriptBackupPath) ln(`  ${A.D}↩ transcript backup: ${res.transcriptBackupPath}${A.R}`);
       if (res.warning) ln(`  ${A.y}⚠ ${res.warning}${A.R}`);
     } else {
       ln(`  ${A.r}✕ Rewind failed: ${res.error || "unknown"}${A.R}`);

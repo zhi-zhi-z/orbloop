@@ -292,3 +292,25 @@ third-party penetration test.
 
 - `tests2`: 476 tests / 476 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass.
 - Coverage: 78.77% lines / 75.36% branches / 75.79% functions; **37** module gates; mutation 11/11.
+
+## Batch 14 (v1.17.0) — first-priority verification/closure
+
+| Severity | Seam | Fix / evidence |
+|---|---|---|
+| Verification gap | Real WeChat shared-runtime path never exercised (v1.15 tested fake handle only) | New `wechat-shared-e2e.test.ts`: real child `bootstrap()` + local OpenAI-compatible SSE stub (temp home/workspace, isolated env). Bash excluded from schema and marker not written; allowed read executes through ToolBatch and body reaches follow-up; real transcript persisted. Found/fixed: remaining ESM `require("node:fs")` in project indexer; git branch/log stderr noise on non-git workspace; engine-mode import notice now suppressed for embedded host via OUROBOROS_EMBEDDED=1. |
+| P1 | `allowAutonomousDangerous` existed only as a stored toggle; permissionMode=bypass auto-allowed dangerous tools on autonomous turns | `runToolBatch`: autonomous + dangerous is hard-denied unless `groupAllowsAutoDangerous(myGroupContext)` (lead + group opt-in); bypass does not auto-approve; tests cover missing policy, member, lead+opt-in. `allowAutonomousCreate` documented reserved/no-op (no autonomous create tool). Worker schema test proves dangerous write/edit/bash/rm excluded. |
+| P1 recovery | Rewind truncated transcript irreversibly (no backup) | `TranscriptWriter.truncateTo` backs up full pre-rewind transcript (`transcript.jsonl.rewind-*.bak`, newest 5 retained; backup failure throws before truncate); `transcriptBackupPath` returned by rewind/engine and printed by `/rewind`; tests for content + retention bound. |
+
+## Still open after v1.17.0 (deferred; no pending P0/P1 known)
+
+- **Classifier**: denylist parsing + central/headless gates; OS sandbox is a separate design/project, not scheduled.
+- **RuntimeState** full per-instance DI + seam helpers: only if multi-instance-per-process becomes a requirement.
+- **TLS**: default CA verification; optional custom CA / pinning not implemented (static pinning not recommended as default).
+- Empty catches: 66 retained (59 repl UI/optional, 5 file-lock expected cleanup, 1 shell-harness probe, 1 error-report guard).
+- WeChat write capability intentionally off (read-only allowlist); enabling needs an unattended approval policy.
+- Stabilization recommendation: pause new security releases until new evidence/regression or a concrete feature need.
+
+## Verification (v1.17.0)
+
+- `tests2`: 481 tests / 481 pass / 0 skip / 0 fail (includes real-bootstrap WeChat E2E); `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass.
+- Coverage: 79.57% lines / 75.51% branches / 76.47% functions; **38** module gates; mutation 11/11.

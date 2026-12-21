@@ -67,9 +67,11 @@ export interface AgentGroup {
    */
   allowViewOthers?: boolean;
   allowMessageOthers?: boolean;
-  /** May the group LEAD run dangerous (write/bash) tools autonomously? */
+  /** May the group LEAD run dangerous tools that remain in the autonomous set
+   *  (today: cross-group messaging etc.) without a prompt? Enforced in
+   *  runToolBatch; write/bash are never in AUTONOMOUS_TOOL_FQNS. */
   allowAutonomousDangerous?: boolean;
-  /** May the group LEAD autonomously create new agents / subgroups? */
+  /** Reserved: no autonomous agent-creation tool exists yet; currently a no-op. */
   allowAutonomousCreate?: boolean;
   /**
    * Per-group autonomous-running policy (off by default = current behavior).

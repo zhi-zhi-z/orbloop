@@ -190,6 +190,41 @@ test("autonomy and cross-group policy hard-deny without prompting or executing",
   assert.match(cross.state.messages[0].content, /forbids messaging agents outside the group/);
 });
 
+test("autonomous dangerous tools require lead + allowAutonomousDangerous; bypass-style allow cannot override", async () => {
+  const mk = (opts: { allowPolicy: boolean; role: string }) => baseInput({
+    isAutonomous: true,
+    toolCalls: [{ id: "d1", name: "ouroboros:send_message", args: { target: "x" } }],
+    autonomousToolFqns: new Set(["ouroboros:send_message"]),
+    registry: { resolve: () => ({ fqn: "ouroboros:send_message", dangerous: true }) },
+    myGroupContext: { groupId: "g1", role: opts.role },
+    // Simulate permissionMode=bypass: askPermission would always return true.
+    askPermission: async (toolName: string) => { (globalThis as any).__autoPermAsked = toolName; return true; },
+    groups: {
+      isCrossGroupToolCall: () => false,
+      getGroup: () => ({ id: "g1" }),
+      groupPolicy: () => ({ allowViewOthers: true, allowMessageOthers: true }),
+      groupAllowsAutoDangerous: (m: any) => opts.allowPolicy && m?.role === "lead",
+    },
+  });
+  try {
+    const denied = mk({ allowPolicy: false, role: "lead" });
+    await runToolBatch(denied.input);
+    assert.equal((globalThis as any).__autoPermAsked, undefined, "policy-denied autonomous dangerous tool must not prompt/auto-allow");
+    assert.deepEqual(denied.state.tools, [], "must not execute");
+    assert.match(denied.state.messages[0].content, /requires group lead and allowAutonomousDangerous=true/);
+
+    const member = mk({ allowPolicy: true, role: "member" });
+    await runToolBatch(member.input);
+    assert.deepEqual(member.state.tools, [], "non-lead member never gets autonomous dangerous tools");
+    assert.match(member.state.messages[0].content, /requires group lead and allowAutonomousDangerous=true/);
+
+    const allowed = mk({ allowPolicy: true, role: "lead" });
+    await runToolBatch(allowed.input);
+    assert.deepEqual(allowed.state.permissionAsked, [], "explicit group opt-in auto-allows (autonomous turn does not prompt)");
+    assert.deepEqual(allowed.state.tools.map((t: any) => t[0]), ["ouroboros:send_message"]);
+  } finally { delete (globalThis as any).__autoPermAsked; }
+});
+
 test("finish_task control tool: clears live todo/goal, updates registry, never reaches executor", async () => {
   const todos = [
     { id: 1, content: "pending step", status: "pending" },

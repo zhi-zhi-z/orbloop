@@ -53,6 +53,7 @@ export const THRESHOLDS = {
   // collection than locally; thresholds cover the lock paths without flaking.
   "src/coordination/file-lock.ts": { lines: 60, branches: 55, functions: 70 },
   "src/session/rewind.ts": { lines: 95, branches: 80, functions: 95 },
+  "src/session/transcript.ts": { lines: 85, branches: 55, functions: 90 },
   "src/tools/executor.ts": { lines: 95, branches: 90, functions: 95 },
   "src/memory/storage.ts": { lines: 75, branches: 65, functions: 80 },
   "src/util/error-report.ts": { lines: 95, branches: 75, functions: 95 },

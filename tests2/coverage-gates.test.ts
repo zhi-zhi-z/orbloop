@@ -72,6 +72,7 @@ test("hardened module set stays covered by gates", () => {
     "src/runtime/cost.ts",
     "src/coordination/file-lock.ts",
     "src/session/rewind.ts",
+    "src/session/transcript.ts",
     "src/tools/executor.ts",
     "src/memory/storage.ts",
     "src/util/error-report.ts",

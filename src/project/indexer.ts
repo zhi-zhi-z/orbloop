@@ -6,7 +6,7 @@ import { reportError } from "../util/error-report.js";
 // Completes in <5 seconds for typical projects.
 // =============================================================================
 
-import { readdirSync, statSync, readFileSync, existsSync, writeFileSync, unlinkSync } from "node:fs";
+import { readdirSync, statSync, readFileSync, existsSync, writeFileSync, unlinkSync, mkdirSync } from "node:fs";
 import { join, relative, extname, dirname, normalize } from "node:path";
 import { randomUUID } from "node:crypto";
 import { execSync } from "node:child_process";
@@ -59,7 +59,6 @@ export class ProjectIndexer {
     try {
       const cacheDir = join(this.workDir, ".ouroboros", "index");
       if (!existsSync(cacheDir)) {
-        const { mkdirSync } = require("node:fs");
         mkdirSync(cacheDir, { recursive: true });
       }
       writeFileSync(this.cachePath, JSON.stringify({ ...index, version: ProjectIndexer.CACHE_VERSION }, null, 2), "utf-8");
@@ -359,11 +358,11 @@ export class ProjectIndexer {
   private getGitInfo(): { branch?: string; recentCommits: string[] } {
     try {
       const branch = execSync("git branch --show-current", {
-        cwd: this.workDir, encoding: "utf-8", timeout: 3000,
+        cwd: this.workDir, encoding: "utf-8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"],
       }).trim();
 
       const log = execSync('git log --oneline -5 --format="%s"', {
-        cwd: this.workDir, encoding: "utf-8", timeout: 3000,
+        cwd: this.workDir, encoding: "utf-8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"],
       }).trim();
 
       return {

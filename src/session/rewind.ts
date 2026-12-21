@@ -17,6 +17,8 @@ export interface RewindResult {
   filesRestored?: number;
   modifiedFiles?: string[];
   warning?: string;
+  /** Full pre-rewind transcript backup (bounded retention, 5 by default). */
+  transcriptBackupPath?: string;
 }
 
 /**
@@ -67,9 +69,11 @@ export function rewindTo(
   // rewind event. Without this, a restart replays the "rewound" old turns.
   const boundary = ckpt.transcriptLineCount;
   let durable = false;
+  let transcriptBackupPath: string | undefined;
   let warning: string | undefined;
   if (typeof boundary === "number" && Number.isFinite(boundary) && boundary >= 0) {
-    transcript.truncateTo(boundary);
+    const trunc = transcript.truncateTo(boundary);
+    transcriptBackupPath = trunc.backupPath;
     durable = true;
   } else {
     warning = "legacy checkpoint has no transcript boundary: transcript was not truncated; old turns may replay after restart";
@@ -118,6 +122,7 @@ export function rewindTo(
     durable,
     filesRestored: 0,
     modifiedFiles,
+    ...(transcriptBackupPath ? { transcriptBackupPath } : {}),
     ...(warning ? { warning } : {}),
   };
 }

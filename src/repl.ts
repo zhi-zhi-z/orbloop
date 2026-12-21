@@ -1751,7 +1751,7 @@ export function engineListCheckpoints(): { ok: boolean; checkpoints?: Array<{ id
 
 /** Desktop `checkpoint_rewind` — mirror of /rewind: durable transcript boundary
  *  when the checkpoint recorded one; files are not rolled back (warning returned). */
-export function engineRewind(checkpointId: string): { ok: boolean; checkpointId: string; messagesRestored: number; messages?: any[]; durable?: boolean; warning?: string; error?: string } {
+export function engineRewind(checkpointId: string): { ok: boolean; checkpointId: string; messagesRestored: number; messages?: any[]; durable?: boolean; warning?: string; transcriptBackupPath?: string; error?: string } {
   try {
     const stateRef = { contentLines: [] as string[], sharedState: {} as Record<string, unknown>, messages: [] as any[] };
     const res = rewindTo(checkpointId, runtimeState.services.checkpointManager, runtimeState.services.bus, runtimeState.services.transcript, runtimeState.sessionId, stateRef);
@@ -1759,7 +1759,7 @@ export function engineRewind(checkpointId: string): { ok: boolean; checkpointId:
     runtimeState.conversationHistory.length = 0;
     runtimeState.conversationHistory.push(...stateRef.messages);
     try { saveSessionState(); } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr); }
-    return { ok: true, checkpointId, messagesRestored: res.messagesRestored, messages: stateRef.messages, durable: res.durable, ...(res.warning ? { warning: res.warning } : {}) };
+    return { ok: true, checkpointId, messagesRestored: res.messagesRestored, messages: stateRef.messages, durable: res.durable, ...(res.transcriptBackupPath ? { transcriptBackupPath: res.transcriptBackupPath } : {}), ...(res.warning ? { warning: res.warning } : {}) };
   } catch (e: any) {
     return { ok: false, checkpointId, messagesRestored: 0, error: e?.message ?? String(e) };
   }
@@ -2834,7 +2834,7 @@ function runRepl(): void {
 // itself — running repl.ts under ENGINE=1 is a mistake, so say so instead of
 // silently hanging.
 if (process.env.OUROBOROS_ENGINE === "1") {
-  if (process.env.OUROBOROS_TEST !== "1") {
+  if (process.env.OUROBOROS_TEST !== "1" && process.env.OUROBOROS_EMBEDDED !== "1") {
     process.stderr.write("OUROBOROS_ENGINE=1: use 'npx tsx src/engine.ts' as the engine entry point\n");
   }
 } else if (process.env.OUROBOROS_TEST !== "1" && process.env.OUROBOROS_NO_BOOT !== "1") {
