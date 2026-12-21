@@ -506,7 +506,9 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
             if (bash) return spawn(bash, ["--noprofile", "--norc", "-c", cmd], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
             return spawn(cmdExe(), ["/d", "/s", "/c", `chcp 65001 >nul 2>nul & ${cmd}`], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
           }
-          return spawn(cmd, [], { cwd, shell: true, env, stdio: ["ignore", "pipe", "pipe"] });
+          // detached on POSIX = own process group, so forceKill can kill the
+          // whole tree (the shell's grandchildren).
+          return spawn(cmd, [], { cwd, shell: true, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
         })();
 
         // Force-kill helper
@@ -516,7 +518,15 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
           if (process.platform === "win32" && child.pid) {
             try { execSync(`taskkill /F /T /PID ${child.pid} 2>nul`, { timeout: 5000, env: shellEnv() }); } catch  (__ouroborosErr) { reportError("tools.builtin-tools", __ouroborosErr); }
           } else {
-            try { child.kill("SIGKILL"); } catch  (__ouroborosErr) { reportError("tools.builtin-tools", __ouroborosErr); }
+            // POSIX: killing only the shell leaves grandchildren (sleep/ffmpeg)
+            // holding the pipes open. Child is detached → kill the process group.
+            let killedGroup = false;
+            if (child.pid) {
+              try { process.kill(-child.pid, "SIGKILL"); killedGroup = true; } catch { /* fall through */ }
+            }
+            if (!killedGroup) {
+              try { child.kill("SIGKILL"); } catch  (__ouroborosErr) { reportError("tools.builtin-tools", __ouroborosErr); }
+            }
           }
         };
 

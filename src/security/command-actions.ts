@@ -308,6 +308,11 @@ function riskTarget(raw: string, cwd: string | null, ctx: Required<Pick<ActionCo
   const expanded = expandTarget(raw, ctx.home);
   if (expanded.unresolved || expanded.path === undefined) return { zone: "unresolved", raw };
   let target = expanded.path;
+  // Windows drive/UNC paths are absolute even when the analyzer runs on POSIX;
+  // they can never be inside a POSIX workspace → treat as outside (fail closed).
+  if (process.platform !== "win32" && (/^[A-Za-z]:[\\/]/.test(target) || /^\\\\/.test(target))) {
+    return { zone: "outside", raw };
+  }
   // Globs: classify the directory prefix before the first wildcard segment.
   if (/[*?[\]]/.test(target)) {
     const parts = target.split(/[\\/]/);

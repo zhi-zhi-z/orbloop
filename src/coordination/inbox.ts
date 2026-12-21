@@ -80,6 +80,8 @@ export class Inbox {
   private inboxDir: string;
   private rootDir: string;
   private sender: InboxSender;
+  /** Monotonic per-sender timestamp: multiple sends in the same ms keep order. */
+  private lastSentAt = 0;
 
   /** rootDir overrides ~/.ouroboros/instances — used by tests to isolate to a temp dir. */
   constructor(me: { sessionId: string; name: string; device: string }, rootDir?: string) {
@@ -102,12 +104,14 @@ export class Inbox {
   ): { ok: boolean; error?: string; id?: string } {
     const t = (target || "").trim();
     if (!TARGET_RE.test(t)) return { ok: false, error: `Invalid target session id: "${target}"` };
+    const sentAt = Math.max(Date.now(), this.lastSentAt + 1);
+    this.lastSentAt = sentAt;
     const msg: InboxMessage = {
       id: randomUUID(),
       from: { ...this.sender },
       to: t,
       text: String(text).slice(0, 4000),
-      sentAt: Date.now(),
+      sentAt,
       readAt: null,
     };
     if (opts.type) msg.type = opts.type;
