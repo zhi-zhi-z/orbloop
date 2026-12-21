@@ -69,6 +69,7 @@ test("hardened module set stays covered by gates", () => {
     "src/wechat/headless-policy.ts",
     "src/runtime/cost.ts",
     "src/coordination/file-lock.ts",
+    "src/session/rewind.ts",
   ]) {
     assert.ok(required in THRESHOLDS, `${required} must have a coverage gate`);
   }

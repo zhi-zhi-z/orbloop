@@ -180,3 +180,21 @@ third-party penetration test.
 
 - `tests2`: 469 tests / 469 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0 (blocking); soak 120+20 pass.
 - Coverage: 78.73% lines / 75.21% branches / 75.43% functions; **31** module gates; mutation 11/11.
+
+## Batch 8 (v1.11.0) — closed
+
+| Severity | Seam | Fix / evidence |
+|---|---|---|
+| P1 | Rewind was memory-only; transcript kept post-checkpoint turns and returned after restart; no file rollback | `CheckpointData.transcriptLineCount`; `/checkpoint` + desktop pass transcript count; `TranscriptWriter.truncateTo(n)` temp+rename/reopen/reset count; `rewindTo` truncates before rewind audit event → `resumeSession` replays only pre-checkpoint turns + marker; legacy checkpoints return `durable:false` + warning; `filesRestored:0`, `modifiedFiles`, explicit files-NOT-restored warning surfaced in `/rewind` and `engineRewind`. Tests: durable truncation + resume no resurrection; legacy no truncate/warn; files warning. |
+
+## Still open after v1.11.0
+
+- **Empty catches**: ~234 AST-count empty catch clauses (repl 69, archive 20, storage 10); critical persistence/indexer failure reporting not yet systematically fixed.
+- **WeChat full shared runtime**: read-only allowlist fixed; still separate loop, no shared ToolBatch/cost/permission for writes.
+- **Classifier central fail-closed** + complete Windows/PowerShell parsing; OS sandboxing is the real boundary.
+- RuntimeState full per-instance DI + seam reset helpers; shell secret reads/redaction breadth; TLS certificate pinning.
+
+## Verification (v1.11.0)
+
+- `tests2`: 471 tests / 471 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0 (blocking); soak 120+20 pass.
+- Coverage: 78.77% lines / 75.20% branches / 75.45% functions; **32** module gates; mutation 11/11.

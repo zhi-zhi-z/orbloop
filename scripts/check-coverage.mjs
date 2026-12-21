@@ -50,6 +50,7 @@ export const THRESHOLDS = {
   // Child-process lock tests are instrumented less completely under CI's c8
   // collection than locally; thresholds cover the lock paths without flaking.
   "src/coordination/file-lock.ts": { lines: 60, branches: 55, functions: 70 },
+  "src/session/rewind.ts": { lines: 95, branches: 80, functions: 95 },
 };
 
 function normalizePath(p) {

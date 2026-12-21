@@ -17,6 +17,8 @@ export interface CheckpointData {
   budgets: Record<string, BudgetStatus>;
   /** File paths modified since last checkpoint */
   modifiedFiles: string[];
+  /** Transcript line count at checkpoint time (durable rewind boundary). */
+  transcriptLineCount?: number;
 }
 
 export class CheckpointManager {
@@ -36,6 +38,8 @@ export class CheckpointManager {
     budgets: Record<string, BudgetStatus>;
     label?: string;
     modifiedFiles?: string[];
+    /** Current transcript line count; lets rewind truncate post-checkpoint events. */
+    transcriptLineCount?: number;
   }): CheckpointData {
     // Date.now() alone collides when two checkpoints are created in the same
     // millisecond (the second would overwrite the first directory). UUID is
@@ -52,6 +56,7 @@ export class CheckpointManager {
       sharedState: params.sharedState,
       budgets: params.budgets,
       modifiedFiles: params.modifiedFiles ?? [],
+      transcriptLineCount: params.transcriptLineCount,
     };
 
     writeFileSync(join(ckptDir, "messages.json"), JSON.stringify(params.messages, null, 2), "utf-8");
@@ -81,6 +86,7 @@ export class CheckpointManager {
         sharedState,
         budgets,
         modifiedFiles: meta.modifiedFiles ?? [],
+        transcriptLineCount: typeof meta.transcriptLineCount === "number" ? meta.transcriptLineCount : undefined,
       };
     } catch {
       return null;

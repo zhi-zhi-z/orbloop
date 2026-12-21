@@ -3,7 +3,7 @@
 // Physical foundation for resume, fork, and compaction.
 // =============================================================================
 
-import { appendFileSync, openSync, fsyncSync } from "node:fs";
+import { appendFileSync, openSync, closeSync, fsyncSync, readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import type { OuroborosEvent } from "../types/events.js";
 
 export class TranscriptWriter {
@@ -67,5 +67,26 @@ export class TranscriptWriter {
     } catch {
       // ignore
     }
+  }
+
+  /** Truncate to the first `lineCount` event lines (durable rewind boundary).
+   *  Atomic-enough for our single-writer model: keep the prefix in memory, write
+   *  it via a temp+rename, reopen the append fd, and reset the live count. */
+  truncateTo(lineCount: number): void {
+    if (!Number.isFinite(lineCount) || lineCount < 0) return;
+    const content = readFileSync(this.path, "utf-8");
+    const kept = content.split(/\r?\n/).filter((l) => l.length > 0).slice(0, Math.floor(lineCount));
+    const tmp = `${this.path}.rewind.tmp`;
+    writeFileSync(tmp, kept.length ? kept.join("\n") + "\n" : "", "utf-8");
+    try { closeSync(this.fd); } catch { /* already closed */ }
+    // rename is atomic on POSIX; on Windows replace existing via write fallback.
+    try {
+      renameSync(tmp, this.path);
+    } catch {
+      writeFileSync(this.path, kept.length ? kept.join("\n") + "\n" : "", "utf-8");
+      try { unlinkSync(tmp); } catch { /* best effort */ }
+    }
+    this.fd = openSync(this.path, "a");
+    this.lineCount = kept.length;
   }
 }

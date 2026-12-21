@@ -1729,6 +1729,7 @@ export function engineCreateCheckpoint(label?: string): { ok: boolean; checkpoin
       sharedState: {},
       budgets: {},
       label: label && label.trim() ? label.trim() : `desktop-${Date.now()}`,
+      transcriptLineCount: runtimeState.services.transcript?.count,
     });
     return { ok: true, checkpoint: { id: c.checkpointId, createdAt: c.createdAt, label: c.label } };
   } catch (e: any) {
@@ -1745,9 +1746,9 @@ export function engineListCheckpoints(): { ok: boolean; checkpoints?: Array<{ id
   }
 }
 
-/** Desktop `checkpoint_rewind` — mirror of the /rewind slash command (in-memory
- *  restore only; the append-only transcript is untouched, see plan's known limits). */
-export function engineRewind(checkpointId: string): { ok: boolean; checkpointId: string; messagesRestored: number; messages?: any[]; error?: string } {
+/** Desktop `checkpoint_rewind` — mirror of /rewind: durable transcript boundary
+ *  when the checkpoint recorded one; files are not rolled back (warning returned). */
+export function engineRewind(checkpointId: string): { ok: boolean; checkpointId: string; messagesRestored: number; messages?: any[]; durable?: boolean; warning?: string; error?: string } {
   try {
     const stateRef = { contentLines: [] as string[], sharedState: {} as Record<string, unknown>, messages: [] as any[] };
     const res = rewindTo(checkpointId, runtimeState.services.checkpointManager, runtimeState.services.bus, runtimeState.services.transcript, runtimeState.sessionId, stateRef);
@@ -1755,7 +1756,7 @@ export function engineRewind(checkpointId: string): { ok: boolean; checkpointId:
     runtimeState.conversationHistory.length = 0;
     runtimeState.conversationHistory.push(...stateRef.messages);
     try { saveSessionState(); } catch {}
-    return { ok: true, checkpointId, messagesRestored: res.messagesRestored, messages: stateRef.messages };
+    return { ok: true, checkpointId, messagesRestored: res.messagesRestored, messages: stateRef.messages, durable: res.durable, ...(res.warning ? { warning: res.warning } : {}) };
   } catch (e: any) {
     return { ok: false, checkpointId, messagesRestored: 0, error: e?.message ?? String(e) };
   }

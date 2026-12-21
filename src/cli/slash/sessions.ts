@@ -49,7 +49,7 @@ export async function handleHelp(parsed: any, ctx: SlashContext): Promise<boolea
 export async function handleSessions(parsed: any, ctx: SlashContext): Promise<boolean> {
   const { log: ln, A, state } = ctx;
   if (parsed.command === "/checkpoint") {
-    const c = state.services.checkpointManager.create({ messages: state.conversationHistory.slice(), sharedState: {}, budgets: {}, label: `REPL-${Date.now()}` });
+    const c = state.services.checkpointManager.create({ messages: state.conversationHistory.slice(), sharedState: {}, budgets: {}, label: `REPL-${Date.now()}`, transcriptLineCount: state.services.transcript?.count });
     ln(`  ${A.g}✓ Checkpoint: ${c.checkpointId}${A.R} ${A.D}(${state.conversationHistory.length} messages)${A.R}`);
     return true;
   }
@@ -138,6 +138,7 @@ export async function handleSessions(parsed: any, ctx: SlashContext): Promise<bo
       state.conversationHistory.length = 0;
       state.conversationHistory.push(...stateRef.messages);
       ln(`  ${A.g}✓ Rewound to ${res.checkpointId} — restored ${res.messagesRestored} messages${A.R}`);
+      if (res.warning) ln(`  ${A.y}⚠ ${res.warning}${A.R}`);
     } else {
       ln(`  ${A.r}✕ Rewind failed: ${res.error || "unknown"}${A.R}`);
     }

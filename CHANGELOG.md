@@ -2,6 +2,22 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.11.0] — 2026-12-21
+
+### Durable rewind (transcript boundary + resume honesty) + file-scope warning
+
+- **Checkpoint boundary**: `CheckpointManager.create({ transcriptLineCount })` records the transcript line count at checkpoint time (stored in meta); `/checkpoint` and desktop `checkpoint_create` pass `transcript.count`.
+- **Rewind truncates the transcript**: new `TranscriptWriter.truncateTo(lineCount)` keeps the checkpoint prefix (temp+rename with fallback, reopens append fd, resets count); `rewindTo` truncates to the boundary **before** appending the rewind audit event. A restart/`resumeSession` now only replays pre-checkpoint turns (+ the rewind marker) — old post-checkpoint turns no longer return.
+- **Legacy checkpoints** without a boundary still restore in-memory only; return `durable:false` + explicit warning that old turns may replay after restart. No silent claim of durability.
+- **Files are never rolled back** (checkpoints store paths, not snapshots): result carries `filesRestored: 0`, `modifiedFiles`, and a warning (`files are NOT rolled back…`) surfaced by `/rewind` and desktop `checkpoint_rewind`.
+- Tests (`tests2/rewind-durability.test.ts`): checkpoint → post events → rewind → transcript has boundary+rewind only; `resumeSession` does not resurrect "second/third"; legacy warning/no truncation; files-not-restored warning. Existing rewind/session/slash tests still pass.
+- Still open: 200+ empty catches, WeChat shared runtime, classifier central fail-closed, RuntimeState DI, shell secret/TLS.
+
+### Verification
+
+- `tests2`: 471 tests / 471 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0 (blocking); soak 120+20 pass.
+- Coverage: **78.77% lines / 75.20% branches / 75.45% functions**; **32** module gates (added `session/rewind.ts`); mutation 11/11 killed.
+
 ## [1.10.1] — 2026-12-21
 
 - **CI fix**: lower the `coordination/file-lock.ts` coverage gate (lines 75→60, branches 60→55) because c8 in the nightly child-process environment instruments less of the lock module than local runs (local 84.44% vs CI 63.7% lines); behavior tests unchanged (6 tests). No product code change.
