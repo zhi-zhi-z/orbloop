@@ -8,6 +8,7 @@ import type { ToolFQN, ToolResult } from "../types/tools.js";
 import type { BudgetTracker } from "../budget/tracker.js";
 import { ToolRegistry } from "./registry.js";
 import { isBashClassifierConfigured } from "./builtin-tools.js";
+import { isHeadlessToolAllowed } from "../security/headless-policy.js";
 import { randomUUID } from "node:crypto";
 
 export class ToolExecutor {
@@ -41,6 +42,10 @@ export class ToolExecutor {
     const tool = this.registry.resolve(fqn);
     if (!tool) {
       return { success: false, output: "", error: `Unknown tool: ${fqn}` };
+    }
+    // Headless allowlist (WeChat): enforced centrally, not only in the schema.
+    if (!isHeadlessToolAllowed(fqn)) {
+      return { success: false, output: "", error: `BLOCKED: tool "${fqn}" is not allowed in headless read-only mode` };
     }
     // Central fail-closed gate: never run bash without a wired classifier. Repl
     // bootstrap wires BashSandbox + config rules before any query can execute.

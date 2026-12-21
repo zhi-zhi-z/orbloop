@@ -254,3 +254,22 @@ third-party penetration test.
 
 - `tests2`: 474 tests / 474 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass.
 - Coverage: 78.88% lines / 75.31% branches / 75.58% functions; **35** module gates; mutation 11/11.
+
+## Batch 12 (v1.15.0) — WeChat shared runtime (custom loop deleted)
+
+| Severity | Seam | Fix / evidence |
+|---|---|---|
+| P0 residual | WeChat still ran its own ReAct/tool loop (read-only allowlist, but no shared ToolBatch/permission/caution/cost/transcript/classifier) | `wechat/shared-runtime.ts` boots the shared `repl.bootstrap()` in `OUROBOROS_ENGINE=1` (no banner/update/autostart) and calls `handle.query` — shared queryLoop/ToolBatch/permission/classifier/turn+cost limits/transcript/telemetry. `wechat-bot.ts` is a thin server entry. Deleted `wechat/headless-loop.ts` + old loop tests. |
+| P0 residual | Allowlist only in deleted loop; shared runtime would expose all tools | `security/headless-policy.ts` installed before bootstrap; enforced in `repl.mkTools` (schema) and `ToolExecutor.execute` (central gate); bootstrap failure clears allowlist. Tests: allowlist read-only, shared handle query/session/abort, bootstrap-missing/exception cleanup, central block of registered bash. |
+
+## Still open after v1.15.0
+
+- **WeChat write capability** remains intentionally disabled (read-only allowlist). Full shared runtime is wired, but enabling writes would need an explicit unattended permission/approval policy; real `bootstrap()` path requires API key and is not exercised in CI (tests inject fake handle).
+- **Classifier**: central executor gate + headless gate; parsing is still denylist; OS sandbox boundary not implemented.
+- **Empty catches**: 66 remain (59 repl UI/optional, 5 file-lock expected cleanup, 1 shell-harness probe, 1 error-report self-guard).
+- RuntimeState full per-instance DI + seam reset helpers; shell secret reads/redaction breadth; TLS certificate pinning.
+
+## Verification (v1.15.0)
+
+- `tests2`: 474 tests / 474 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass.
+- Coverage: 78.84% lines / 75.43% branches / 75.65% functions; **36** module gates; mutation 11/11.

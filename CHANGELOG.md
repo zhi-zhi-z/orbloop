@@ -2,6 +2,21 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.15.0] — 2026-12-21
+
+### WeChat now runs on the shared runtime (custom ReAct loop deleted)
+
+- **`wechat/shared-runtime.ts`**: WeChat boots the same `bootstrap()` used by CLI/desktop engine (sets `OUROBOROS_ENGINE=1` before dynamic import so banner/update/autostart are skipped) and calls the serialized `handle.query` — shared `queryLoop`, `ToolBatch`, permission/caution pipeline, bash classifier, turn/cost budgets, transcript, resume/rewind, telemetry.
+- **`wechat-bot.ts`** is now a thin entry: `createWechatSharedRuntime()` + `createWechatServer({ enqueueQuery })`; the old custom `wechat/headless-loop.ts` (independent provider/tool loop) is **deleted**.
+- **Read-only policy now central**: new `security/headless-policy.ts` (`setHeadlessToolAllowlist` / `isHeadlessToolAllowed` / `filterHeadlessTools`); enforced both in `repl.mkTools` (model-facing schema) and `ToolExecutor.execute` (execution gate). `wechat/headless-policy.ts` defines the allowlist; write/bash/rm/docker/curl remain excluded. Bootstrap failure clears the allowlist.
+- Tests: `wechat-shared-runtime.test.ts` — allowlist read-only; shared handle delegation/session/abort/blank input; bootstrap without query/exception clears allowlist; ToolExecutor blocks disallowed bash even when registered. Old headless-loop tests removed. Total stays 474.
+- Caveat: unit tests inject a fake bootstrap handle; the real `bootstrap()` path (network/API key) is not exercised in CI. WeChat write capability remains intentionally disabled; classifier parsing/OS boundary still residual.
+
+### Verification
+
+- `tests2`: 474 tests / 474 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass.
+- Coverage: **78.84% lines / 75.43% branches / 75.65% functions**; **36** module gates (removed headless-loop; added shared-runtime + security/headless-policy); mutation 11/11 killed.
+
 ## [1.14.0] — 2026-12-21
 
 ### Empty-catch policy wave 3: all non-repl modules instrumented

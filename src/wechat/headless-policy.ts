@@ -20,10 +20,6 @@ export function wechatToolAllowed(fqn: string): boolean {
   return WECHAT_ALLOWED_TOOLS.has(fqn);
 }
 
-export function filterWechatTools<T extends { fqn: string }>(tools: T[]): T[] {
-  return tools.filter((t) => wechatToolAllowed(t.fqn));
-}
-
 /** Read-only indicator exposed for docs/tests; bash and all write tools are excluded. */
 export function wechatWritesAllowed(): boolean {
   return false;

@@ -53,6 +53,7 @@ import { normalizePermissionMode, permissionModeAutoAllow } from "./security/per
 import { VERSION } from "./version.js";
 import { setSecurityPathsConfig, setSelectedWorkspace, getSelectedWorkspace, getWorkspaceRoot, isInsideWorkspace, isAllowedOutsideWrite, isSystemWriteBlocked } from "./security/paths.js";
 import { setInjectionMode } from "./security/injection-guard.js";
+import { isHeadlessToolAllowed } from "./security/headless-policy.js";
 import { getCautionPolicy } from "./security/caution-policy.js";
 import { forkSession } from "./session/fork.js";
 import { rewindTo } from "./session/rewind.js";
@@ -1071,7 +1072,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   // Autonomous turns expose ONLY the restricted read-only + messaging set — the
   // LLM cannot even see (let alone call) write/edit/bash/delegate tools.
   const mkTools=()=>{
-    let tools=allTools.filter(t=>t.defaultVisibility!=="Coordinator"||t.source==="builtin");
+    let tools=allTools.filter(t=>isHeadlessToolAllowed(t.fqn)&&(t.defaultVisibility!=="Coordinator"||t.source==="builtin"));
     if(isAutonomous) tools=tools.filter(t=>AUTONOMOUS_TOOL_FQNS.has(t.fqn));
     return convertTools(tools);
   };
