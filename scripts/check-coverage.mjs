@@ -51,6 +51,8 @@ export const THRESHOLDS = {
   // collection than locally; thresholds cover the lock paths without flaking.
   "src/coordination/file-lock.ts": { lines: 60, branches: 55, functions: 70 },
   "src/session/rewind.ts": { lines: 95, branches: 80, functions: 95 },
+  "src/tools/executor.ts": { lines: 95, branches: 90, functions: 95 },
+  "src/memory/storage.ts": { lines: 75, branches: 65, functions: 80 },
 };
 
 function normalizePath(p) {

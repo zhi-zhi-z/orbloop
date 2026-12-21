@@ -4,7 +4,7 @@
 // Completes in <5 seconds for typical projects.
 // =============================================================================
 
-import { readdirSync, statSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { readdirSync, statSync, readFileSync, existsSync, writeFileSync, unlinkSync } from "node:fs";
 import { join, relative, extname, dirname, normalize } from "node:path";
 import { randomUUID } from "node:crypto";
 import { execSync } from "node:child_process";
@@ -70,7 +70,6 @@ export class ProjectIndexer {
   incrementalUpdate(changedFiles: string[]): void {
     // For now, just invalidate and re-scan
     try {
-      const { unlinkSync } = require("node:fs");
       if (existsSync(this.cachePath)) unlinkSync(this.cachePath);
     } catch { /* ok */ }
   }

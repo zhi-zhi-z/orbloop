@@ -2,6 +2,24 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.12.0] — 2026-12-21
+
+### Empty-catch hardening + central bash classifier fail-closed
+
+- **Memory persistence no longer silently drops writes**:
+  - `MemoryStorage.writeIds` (tombstones) now throws on write failure instead of swallowing (deleted memories can no longer resurrect silently).
+  - `writeEntities` atomic rename fallback: if both tmp+rename and direct write fail, throws `MemoryStorage: failed to persist <path>: …` (before: `catch {}` returned success).
+  - Test (`memory-persistence-failure.test.ts`): tier target unwritable → write surfaces an error.
+- **Project indexer**: removed a stray CommonJS `require("node:fs")` inside ESM (cache invalidation silently failed) → static `unlinkSync` import.
+- **Central classifier fail-closed**: `ToolExecutor.execute` refuses `ouroboros:bash` when no classifier is wired (`isBashClassifierConfigured()`); repl bootstrap wires BashSandbox before queries; test (`bash-central-gate.test.ts`): classifier null → BLOCKED, after wiring → runs. (Direct `builtinTools[].execute` test calls still bypass; production uses executor.)
+- **Empty-catch ratchet**: new `scripts/check-empty-catches.mjs` (TypeScript AST count; current **238**, baseline locked) + `npm run audit:catches`, now a CI step. It lists top offenders (`repl.ts` 70, `archive.ts` 20, `tool-batch.ts` 9, `storage.ts` 8, `skill-installer.ts` 7, `indexer.ts` 7, …). Not a mass catch rewrite; new silent catches are blocked, critical memory write paths surfaced this round.
+- Still open: remaining empty catches (archive/checkpoint/indexer/session-gc failure policy), WeChat full shared runtime, complete Windows classifier/OS boundary, RuntimeState DI, shell secret/TLS.
+
+### Verification
+
+- `tests2`: 473 tests / 473 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0 (blocking); `npm run audit:catches` = 0 (ratchet); soak 120+20 pass.
+- Coverage: **78.80% lines / 75.22% branches / 75.66% functions**; **34** module gates (added `tools/executor.ts`, `memory/storage.ts`); mutation 11/11 killed.
+
 ## [1.11.0] — 2026-12-21
 
 ### Durable rewind (transcript boundary + resume honesty) + file-scope warning

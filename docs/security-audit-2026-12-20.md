@@ -198,3 +198,23 @@ third-party penetration test.
 
 - `tests2`: 471 tests / 471 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0 (blocking); soak 120+20 pass.
 - Coverage: 78.77% lines / 75.20% branches / 75.45% functions; **32** module gates; mutation 11/11.
+
+## Batch 9 (v1.12.0) — partial (empty-catch critical paths + central gate)
+
+| Severity | Seam | Fix / evidence |
+|---|---|---|
+| P1 | Memory write/tombstone failures swallowed (`catch {}`) → facts could vanish/resurrect while callers see success | `MemoryStorage.writeIds` throws; `writeEntities` throws `failed to persist <path>` if tmp+rename and direct fallback both fail; test unwritable tier → throws. Indexer's stray ESM `require("node:fs")` replaced by import (cache invalidation works). |
+| P1 | `ToolExecutor` could run bash with classifier null (new entrypoint forgetting bootstrap) | `isBashClassifierConfigured()`; executor returns `BLOCKED: bash classifier not initialized (fail-closed)` for `ouroboros:bash`; test null→blocked, wired→runs. Direct `builtinTools[].execute` test path still bypasses (production path is executor). |
+| Process | 238 empty catches with no guard against growth | `scripts/check-empty-catches.mjs` AST count + baseline 238; `npm run audit:catches`; CI step (test.yml). Top: repl 70, archive 20, tool-batch 9, storage 8, skill-installer 7, indexer 7, session-gc 6. |
+
+## Still open after v1.12.0
+
+- **Empty catches beyond critical writes**: 238 remain (archive 20, session-gc 6, indexer 7, repl 70, tool-batch 9, etc.); policy/reporting per module not yet done. Ratchet blocks growth only.
+- **WeChat full shared runtime**: read-only allowlist fixed; still separate loop, no shared ToolBatch/cost/permission for writes.
+- **Classifier**: central executor gate added, but parsing remains denylist; no OS sandbox boundary; direct builtin execution bypass.
+- RuntimeState full per-instance DI + seam reset helpers; shell secret reads/redaction breadth; TLS certificate pinning.
+
+## Verification (v1.12.0)
+
+- `tests2`: 473 tests / 473 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 238); soak 120+20 pass.
+- Coverage: 78.80% lines / 75.22% branches / 75.66% functions; **34** module gates; mutation 11/11.

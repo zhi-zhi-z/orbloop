@@ -188,6 +188,10 @@ let bashEnabled = true;
 export function setBashClassifier(fn: ((cmd: string) => { class: string; reason?: string }) | null): void {
   bashClassifier = fn;
 }
+/** Central fail-closed gate: ToolExecutor refuses bash when no classifier is wired. */
+export function isBashClassifierConfigured(): boolean {
+  return bashClassifier !== null;
+}
 /** Wire config virtualization.bash.{enabled,timeoutMs} into the builtin bash tool. */
 export function configureBashRuntime(opts: { enabled?: boolean; timeoutMs?: number }): void {
   if (typeof opts.enabled === "boolean") bashEnabled = opts.enabled;

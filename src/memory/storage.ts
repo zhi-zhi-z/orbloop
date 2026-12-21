@@ -128,10 +128,10 @@ export class MemoryStorage {
 
   private writeIds(path: string, ids: Set<string>): void {
     if (!path) return;
-    try {
-      const body = [...ids].map((id) => JSON.stringify({ id })).join("\n") + (ids.size ? "\n" : "");
-      writeFileSync(path, body, "utf-8");
-    } catch { /* tombstones are best-effort */ }
+    const body = [...ids].map((id) => JSON.stringify({ id })).join("\n") + (ids.size ? "\n" : "");
+    // Tombstones must persist: silently dropping them resurrects deleted
+    // memories after restart. Failures surface to the caller/flush.
+    writeFileSync(path, body, "utf-8");
   }
 
   private markLegacyTombstone(id: string): void {
@@ -735,9 +735,11 @@ export class MemoryStorage {
       const tmp = `${path}.tmp`;
       writeFileSync(tmp, content, "utf-8");
       renameSync(tmp, path);
-    } catch {
+    } catch (primaryErr) {
       // Fallback: direct write (e.g. tmp rename fails) — still correct enough.
-      try { writeFileSync(path, content, "utf-8"); } catch {}
+      try { writeFileSync(path, content, "utf-8"); } catch (fallbackErr: any) {
+        throw new Error(`MemoryStorage: failed to persist ${path}: ${fallbackErr?.message ?? primaryErr}`);
+      }
     }
     return filtered;
   }

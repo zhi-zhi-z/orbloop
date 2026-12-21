@@ -7,6 +7,7 @@ import type { EventBus } from "../bus/event-bus.js";
 import type { ToolFQN, ToolResult } from "../types/tools.js";
 import type { BudgetTracker } from "../budget/tracker.js";
 import { ToolRegistry } from "./registry.js";
+import { isBashClassifierConfigured } from "./builtin-tools.js";
 import { randomUUID } from "node:crypto";
 
 export class ToolExecutor {
@@ -40,6 +41,11 @@ export class ToolExecutor {
     const tool = this.registry.resolve(fqn);
     if (!tool) {
       return { success: false, output: "", error: `Unknown tool: ${fqn}` };
+    }
+    // Central fail-closed gate: never run bash without a wired classifier. Repl
+    // bootstrap wires BashSandbox + config rules before any query can execute.
+    if (fqn === "ouroboros:bash" && !isBashClassifierConfigured()) {
+      return { success: false, output: "", error: "BLOCKED: bash classifier not initialized (fail-closed)" };
     }
 
     // 2. Validate parameters (basic check for Phase 2)
