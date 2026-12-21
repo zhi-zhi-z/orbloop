@@ -522,7 +522,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
             // holding the pipes open. Child is detached → kill the process group.
             let killedGroup = false;
             if (child.pid) {
-              try { process.kill(-child.pid, "SIGKILL"); killedGroup = true; } catch { /* fall through */ }
+              try { process.kill(-child.pid, "SIGKILL"); killedGroup = true; } catch { killedGroup = false; }
             }
             if (!killedGroup) {
               try { child.kill("SIGKILL"); } catch  (__ouroborosErr) { reportError("tools.builtin-tools", __ouroborosErr); }
