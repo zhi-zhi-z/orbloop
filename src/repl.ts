@@ -57,6 +57,7 @@ import { isHeadlessToolAllowed } from "./security/headless-policy.js";
 import { getCautionPolicy } from "./security/caution-policy.js";
 import { forkSession } from "./session/fork.js";
 import { rewindTo } from "./session/rewind.js";
+import { writeForkTranscript, archiveSessionData } from "./session/persist.js";
 import { TaskRegistry } from "./orchestration/task-registry.js";
 import {
   rebuildTaskTreeFromTranscript,
@@ -1484,40 +1485,6 @@ export function engineTaskTree(): TaskTreeData {
   return { sessionId: runtimeState.sessionId, ...overlayLive(rebuilt, liveTodos, liveSubtasks) };
 }
 
-/** Write a minimal transcript.jsonl for a fork so `resume <newId>` rebuilds the
- *  conversation. forkSession() only writes fork_messages.json (which resume does
- *  NOT read), so without this the fork boots into an empty chat. Event shapes
- *  mirror the real logEvent() output so resume.ts:61-134 consumes them identically:
- *  USER_INPUT / TOOL_CALL(s) before each LLM_RESPONSE_COMPLETE / TOOL_RESULT. */
-function writeForkTranscript(newSessionId: string, messages: any[]): void {
-  const events: unknown[] = [];
-  const now = Date.now();
-  const push = (type: string, payload: unknown): void => {
-    events.push({ eventId: randomUUID(), type, timestamp: now + events.length, sessionId: newSessionId, causalChainId: randomUUID(), payload });
-  };
-  for (const m of messages) {
-    if (!m) continue;
-    if (m.role === "user") {
-      push("USER_INPUT", { text: m.content ?? "", raw: m.content ?? "" });
-    } else if (m.role === "tool") {
-      push("TOOL_RESULT", { toolCallId: m.toolCallId, output: m.content ?? "", name: m.toolName ?? m.fqn, fqn: m.fqn, success: !!m.success });
-    } else if (m.role === "assistant") {
-      const tcs = Array.isArray(m.toolCalls) ? m.toolCalls : [];
-      for (const tc of tcs) {
-        let args: unknown = {};
-        try { args = tc?.function?.arguments ? JSON.parse(tc.function.arguments) : {}; } catch { args = {}; }
-        push("TOOL_CALL", { id: tc?.id ?? `tc-${Math.random().toString(36).slice(2, 10)}`, name: String(tc?.function?.name ?? "tool").replace(/_/g, ":"), args });
-      }
-      push("LLM_RESPONSE_COMPLETE", { fullText: m.content ?? "", finishReason: tcs.length > 0 ? "tool_calls" : "stop", ...(m.usage ? { usage: m.usage } : {}) });
-    }
-  }
-  try {
-    const dir = dataPath("sessions", newSessionId);
-    if (!fexists(dir)) mkdirSyncFS(dir, { recursive: true });
-    writeFileSync(join(dir, "transcript.jsonl"), events.map((e) => JSON.stringify(e)).join("\n") + (events.length ? "\n" : ""), "utf-8");
-  } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr);  /* best-effort — a failed transcript just means the fork starts empty */ }
-}
-
 /** Desktop `checkpoint_create` — mirror of the /checkpoint slash command. */
 export function engineCreateCheckpoint(label?: string): { ok: boolean; checkpoint?: { id: string; createdAt: number; label: string }; error?: string } {
   try {
@@ -1588,21 +1555,6 @@ export function engineClearHistory(sid: string): { ok: boolean; live?: boolean; 
     try { saveSessionState(); } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr); }
   }
   return { ok: true, live: own };
-}
-
-/** Rename a session's transcript.jsonl + session-state.json to dated .bak files
- *  and leave an empty transcript.jsonl so future appends / resume stay clean. */
-function archiveSessionData(sid: string): void {
-  const dir = dataPath("sessions", sid);
-  if (!fexists(dir)) return;
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  for (const name of ["transcript.jsonl", "session-state.json"]) {
-    const p = join(dir, name);
-    if (fexists(p)) {
-      try { renameSync(p, join(dir, `${name}.bak-${stamp}`)); } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr);  /* best-effort */ }
-    }
-  }
-  try { writeFileSync(join(dir, "transcript.jsonl"), "", "utf-8"); } catch { /* best-effort */ }
 }
 
 /** Desktop `session_fork` — mirror of /fork + the minimal-transcript fix so the
