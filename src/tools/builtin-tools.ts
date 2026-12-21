@@ -1,4 +1,5 @@
 import { reportError } from "../util/error-report.js";
+import { redactSecrets as redact } from "../security/redact.js";
 
 // =============================================================================
 // Ouroboros Built-in Tools — Claude Code-compatible toolset (~20 tools)
@@ -160,27 +161,6 @@ export function maxTextFileBytes(): number {
   if (!raw) return DEFAULT_MAX_TEXT_FILE_BYTES;
   const n = parseInt(raw, 10);
   return Number.isFinite(n) && n >= 512 ? n : DEFAULT_MAX_TEXT_FILE_BYTES;
-}
-
-function redact(s: string): string {
-  // Quoted `key: "value"` fields (keep the key, replace the value).
-  let out = s.replace(
-    /((?:api[_-]?key|secret|token|password)\s*[:=]\s*["'])([^"']+)(["'])/gi,
-    '$1[REDACTED]$3',
-  );
-  // Unquoted `token: value` / `API_KEY=value` fields.
-  out = out.replace(
-    /((?:api[_-]?key|secret|token|password)\s*[:=]\s*)(?!["'\[])([A-Za-z0-9._~+/=-]{8,})/gi,
-    '$1[REDACTED]',
-  );
-  // .env-style KEY=value lines where the name looks secret-bearing.
-  out = out.replace(/^(\s*[A-Za-z0-9_]+)(\s*=\s*)(.+)$/gm, (line, key, eq) => (
-    /(?:^|_)(?:API_?KEY|SECRET|TOKEN|PASSWORD)(?:_|$)/i.test(String(key)) ? `${key}${eq}[REDACTED]` : line
-  ));
-  out = out.replace(/(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]{20,}/g, "[REDACTED]");
-  out = out.replace(/\bghp_[A-Za-z0-9]{20,}\b/g, "[REDACTED]");
-  out = out.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/gi, "Bearer [REDACTED]");
-  return out;
 }
 
 // ---- P1-D: bash classifier + workspace write gate (wired from repl.ts) ----

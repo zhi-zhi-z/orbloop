@@ -68,6 +68,7 @@ test("hardened module set stays covered by gates", () => {
     "src/wechat/headless-policy.ts",
     "src/wechat/shared-runtime.ts",
     "src/security/headless-policy.ts",
+    "src/security/redact.ts",
     "src/runtime/cost.ts",
     "src/coordination/file-lock.ts",
     "src/session/rewind.ts",

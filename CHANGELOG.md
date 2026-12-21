@@ -2,6 +2,21 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.16.0] — 2026-12-21
+
+### Secret-redaction breadth (shared redactor)
+
+- **New `security/redact.ts`** (`redactSecrets`) now owns tool-output redaction used by read/grep/bash (`builtin-tools.ts` delegates to it). Removed the dead duplicate redaction block in `virtualization/filesystem.ts`.
+- Added coverage for: full/truncated PEM private-key blocks; AWS access key IDs (`AKIA/ASIA/AIDA/AROA/AIPA/ANPA/ANVA`); GitHub `gh[pousr]_` + `github_pat_`; Slack `xox*`; Google `AIza…`; Stripe `sk/pk/rk_(live|test)`; npm tokens; JWT; `Authorization: Basic`; URL-embedded `user:pass@`; JSON/quoted secret key names (`aws_secret_access_key`, `client_secret`, …) in addition to existing `.env`/`sk-`/`ghp_`/Bearer patterns.
+- Normal config (`MAX_TOKENS=4096`, `token_count: 12`, `normal: keep`) is preserved; new test `secret-redaction-breadth.test.ts` exercises both the helper and the read tool.
+- Updated `scripts/security-mutation-check.mjs` redaction mutant to target the moved code (mutation 11/11 re-verified).
+- Still open: classifier OS boundary/parsing, RuntimeState DI, TLS certificate pinning, 59 repl optional catches, WeChat write opt-in policy.
+
+### Verification
+
+- `tests2`: 476 tests / 476 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass.
+- Coverage: **78.77% lines / 75.36% branches / 75.79% functions**; **37** module gates (added `security/redact.ts`); mutation 11/11 killed.
+
 ## [1.15.0] — 2026-12-21
 
 ### WeChat now runs on the shared runtime (custom ReAct loop deleted)

@@ -160,31 +160,3 @@ export class VirtualFileSystem implements FsVirtualization {
 
 /** Singleton passthrough for legacy compatibility */
 const realFs: VirtualFileSystem = new VirtualFileSystem(process.cwd());
-
-// ---- Phase 5: Secret Redaction -----------------------------------------------
-
-const SECRET_PATTERNS = [
-  /(["']?(?:api[_-]?key|secret|token|password|passwd)["']?\s*[:=]\s*["'])([^"']+)(["'])/gi,
-  /-----BEGIN\s+(?:RSA\s+)?PRIVATE\s+KEY-----[\s\S]*?-----END\s+(?:RSA\s+)?PRIVATE\s+KEY-----/g,
-  /sk-[a-zA-Z0-9]{32,}/g,
-  /(?:AKIA|ASIA)[A-Z0-9]{16}/g,
-  /ghp_[a-zA-Z0-9]{36}/g,
-  /github_pat_[a-zA-Z0-9_]{40,}/g,
-];
-
-/**
- * Redact known secret patterns from content.
- * Replaces matched secrets with [REDACTED].
- */
-function redactSecrets(content: string): string {
-  let result = content;
-  for (const pattern of SECRET_PATTERNS) {
-    result = result.replace(pattern, (match, prefix?: string, secret?: string, suffix?: string) => {
-      if (prefix && suffix) {
-        return `${prefix}[REDACTED]${suffix}`;
-      }
-      return "[REDACTED]";
-    });
-  }
-  return result;
-}

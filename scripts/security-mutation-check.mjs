@@ -42,9 +42,9 @@ const MUTATIONS = [
   },
   {
     name: "redact key-name regression",
-    file: "src/tools/builtin-tools.ts",
-    from: "'$1[REDACTED]$3',",
-    to: "'$1: \"[REDACTED]\"',",
+    file: "src/security/redact.ts",
+    from: '"$1[REDACTED]$3"',
+    to: '"$1: [REDACTED]$3"',
     test: "tests2/file-tool-limits.test.ts",
   },
   {

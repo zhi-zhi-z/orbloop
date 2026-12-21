@@ -273,3 +273,22 @@ third-party penetration test.
 
 - `tests2`: 474 tests / 474 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass.
 - Coverage: 78.84% lines / 75.43% branches / 75.65% functions; **36** module gates; mutation 11/11.
+
+## Batch 13 (v1.16.0) — shared secret redaction breadth
+
+| Severity | Seam | Fix / evidence |
+|---|---|---|
+| P2 | Redaction only covered `.env`/sk-/ghp_/Bearer; AWS/GitHub fine-grained/Slack/Google/Stripe/npm/JWT/Basic/URL creds/JSON key names/PEM gaps; duplicate dead redactor in filesystem | New `security/redact.ts` shared by read/grep/bash; PEM full/truncated, AWS IDs, gh[pousr]/github_pat_, xox*, AIza, Stripe, npm_, JWT, Basic, URL user:pass, quoted/JSON secret keys, aws_secret_access_key/client_secret; normal config preserved. Tests `secret-redaction-breadth.test.ts` (helper + read integration); dead filesystem block removed; mutation redaction target updated and 11/11. |
+
+## Still open after v1.16.0
+
+- **Classifier**: central executor/headless gates; parsing remains denylist; OS sandbox boundary not implemented.
+- **RuntimeState** full per-instance DI + seam reset helpers.
+- **TLS certificate pinning** (still default platform CA only; no explicit pinning option).
+- Empty catches: 66 remain (59 repl optional/UI, 5 file-lock expected cleanup, 1 shell-harness probe, 1 error-report self-guard).
+- WeChat write capability intentionally disabled; enabling needs an unattended approval policy.
+
+## Verification (v1.16.0)
+
+- `tests2`: 476 tests / 476 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass.
+- Coverage: 78.77% lines / 75.36% branches / 75.79% functions; **37** module gates; mutation 11/11.
