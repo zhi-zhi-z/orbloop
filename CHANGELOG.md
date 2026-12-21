@@ -2,6 +2,31 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.19.0] — 2026-12-22
+
+### Snapshot latency/non-blocking follow-up + JIT secret persistence/0o600 + Linux CI & PR coverage gates
+
+- **Snapshot follow-up (after user re-measure: ~300ms synchronous per write command)**:
+  - `commandSnapshotMode` now chooses per command:
+    - **none** — simple known-output commands (`echo hi > out`, `cat a > b`, `cp/mv/touch`, `ffmpeg -i in out`, `npm test`, …): `registerBashCommand` already records their outputs; no tree scan.
+    - **post-only** — opaque writers (`node/python`, `npm run build`, `git checkout`, `sed -i`, unknown `cmd > out`): one async post-scan filtered by `mtime >= commandStart - 1.5s`; new-vs-edit via `birthtime >= start`; no pre-scan.
+    - **before-after** — mtime-preserving/unparsed commands (`tar/unzip/zip/rsync/robocopy/copy-item`, `cp -p`, globbed `cp`, command substitution/imbalanced shell): exact async diff.
+  - `snapshotDirTreeAsync`: `readdir({withFileTypes})` + parallel lstat batches (64) — local 480 entries ~20–26ms, same order as sync but **off the main thread** via libuv so spinner/timers keep ticking; sync remains for tests/other callers.
+  - Local post-scan ~20ms; known-output commands 0 scan; opaque one async scan; preserve commands async before+after. User-machine 300ms sync should drop to roughly half and no longer freeze the UI; re-measure.
+  - Blind spots documented: opaque scripts that preserve mtime or write with old mtime can be missed by post-only; preserve verbs/unparsed shell use before-after; 1.5s tolerance may include files written just before start.
+- **JIT secret persistence + private file modes**:
+  - New `util/private-files.ts`: `writePrivateFile` / `appendPrivateFile` create with mode `0o600` and tighten existing POSIX modes; Windows mode bits are not an ACL boundary (documented residual).
+  - JIT secret now persisted at `permissions/jit-secret` (0o600) and reused across restart (env `OUROBOROS_JIT_SECRET` still wins); `permissions/tokens.jsonl` written 0o600. Session tokens validate after restart; one-shot tokens are never reloaded; revocations/consumptions append audit records so they stay revoked/consumed across restart.
+  - Engine writes `.ouroboros/config.yaml` and `.env` via `writePrivateFile` (0o600). Combined with JIT tokens: three existing secret-bearing writes hardened + new JIT secret.
+  - Tests: `jit-secret-persistence.test.ts` (restart validation, one-shot/revoke non-replay, modes on POSIX, private file helper).
+- **CI decision & changes**:
+  - **Coverage gates moved to PR/push**: Windows `test` job now runs `npm run test:coverage` (instead of plain tests2); nightly keeps mutation + 500-turn soak + coverage artifact. PR feedback now fails on module gates before merge.
+  - **Linux job added** (`ubuntu-latest`: typecheck, dead, ratchet, legacy, tests2, soak). First run found 3 real cross-platform issues, fixed: POSIX bash abort/timeout only killed the shell (now detached process group + `kill(-pid)`); Inbox rapid sends in same ms reordered newest messages (monotonic `sentAt` per sender); Windows drive paths in command-actions on POSIX now fail closed as outside. Subtasks-security path assertions made platform-aware; config-server TTL test accepts ECONNRESET under load. Linux job passed after fixes.
+
+### Verification
+
+- `tests2`: 489 tests / 489 pass / 0 skip / 0 fail; `tests/`: 15/15 locally; coverage: **80.07% lines / 75.73% branches / 77.24% functions**; **41** module gates; mutation 11/11; Windows PR coverage job + Linux job green in CI (see release run links).
+
 ## [1.18.0] — 2026-12-21
 
 ### Semantic command-action table + path-aware recursive delete + snapshot performance

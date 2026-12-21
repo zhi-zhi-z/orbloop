@@ -598,23 +598,40 @@ export async function snapshotDirTreeAsync(root: string): Promise<Map<string, Di
   const wsNorm = normalizeCanonicalPath(getWorkspaceRoot());
   const allowedNorm = getAllowedWriteRoots().map((p) => normalizeCanonicalPath(p));
   const stack: Array<{ dir: string; depth: number }> = [{ dir: absRoot, depth: 0 }];
+  const files: Array<{ abs: string; rel: string }> = [];
   while (stack.length > 0) {
     const { dir, depth } = stack.pop()!;
-    if (out.size >= TREE_MAX_FILES) break;
-    let names: string[];
-    try { names = await fsp.readdir(dir); } catch { continue; }
-    for (const name of names) {
-      if (out.size >= TREE_MAX_FILES) break;
-      const abs = join(dir, name);
-      let st;
-      try { st = await fsp.lstat(abs); } catch { continue; }
-      if (st.isSymbolicLink()) continue;
-      if (st.isDirectory()) {
-        if (depth < TREE_MAX_DEPTH && !TREE_SKIP_DIRS.has(name.toLowerCase())) stack.push({ dir: abs, depth: depth + 1 });
+    if (files.length >= TREE_MAX_FILES) break;
+    let entries;
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { continue; }
+    for (const ent of entries) {
+      if (files.length >= TREE_MAX_FILES) break;
+      const abs = join(dir, ent.name);
+      if (ent.isSymbolicLink()) continue;
+      if (ent.isDirectory()) {
+        if (depth < TREE_MAX_DEPTH && !TREE_SKIP_DIRS.has(ent.name.toLowerCase())) stack.push({ dir: abs, depth: depth + 1 });
         continue;
       }
-      if (!st.isFile()) continue;
-      const rel = relative(absRoot, abs);
+      if (ent.isFile()) {
+        files.push({ abs, rel: relative(absRoot, abs) });
+      } else if (!ent.isDirectory() && !ent.isSymbolicLink()) {
+        // Some filesystems report DT_UNKNOWN; resolve via lstat.
+        try {
+          const st = await fsp.lstat(abs);
+          if (st.isFile()) files.push({ abs, rel: relative(absRoot, abs) });
+        } catch (e) { void e; /* vanished between readdir and lstat */ }
+      }
+    }
+  }
+  // Stat files in parallel batches (sequential awaits were slow on Windows).
+  const CHUNK = 64;
+  for (let i = 0; i < files.length; i += CHUNK) {
+    const chunk = files.slice(i, i + CHUNK);
+    const stats = await Promise.all(chunk.map(async (f) => { try { return await fsp.lstat(f.abs); } catch { return null; } }));
+    for (let j = 0; j < chunk.length; j++) {
+      const st = stats[j];
+      if (!st || !st.isFile()) continue;
+      const { abs, rel } = chunk[j];
       const canonFile = rel ? join(realRoot, rel) : realRoot;
       const targetNorm = canonFile.replace(/[\\/]+/g, "/").toLowerCase();
       if (isSystemWriteBlockedNormalized(targetNorm)) continue;

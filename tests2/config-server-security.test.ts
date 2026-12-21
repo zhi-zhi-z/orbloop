@@ -194,6 +194,6 @@ test("config server auto-closes after the idle TTL; activity resets the timer", 
       await new Promise((r) => setTimeout(r, 50));
     }
     assert.equal(server.listening, false, "server should auto-close after idle TTL");
-    await assert.rejects(httpReq(port, { path: "/api/config", token }), /ECONNREFUSED|connect/i);
+    await assert.rejects(httpReq(port, { path: "/api/config", token }), /ECONNREFUSED|ECONNRESET|connect/i);
   }, { ttlMs: 500 });
 });

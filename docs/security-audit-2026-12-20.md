@@ -332,3 +332,16 @@ third-party penetration test.
 
 - `tests2`: 485 tests / 485 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass.
 - Coverage: 79.85% lines / 75.74% branches / 76.88% functions; **39** module gates; mutation 11/11.
+
+## Batch 16 (v1.19.0) — snapshot remainder, JIT secret persistence, CI Linux/PR coverage
+
+| Item | Resolution |
+|---|---|
+| Snapshot still ~300ms sync per write command (user re-measure) | `commandSnapshotMode`: known-output simple commands (redirects/cp/mv/touch/ffmpeg) skip scan (registerBashCommand records outputs); opaque writers (node/python/npm run build/git checkout/sed -i/unknown redirect) do one async post-scan by `mtime >= start - 1.5s` (new-vs-edit by birthtime); mtime-preserving/unparsed commands (tar/unzip/zip/rsync/robocopy/copy-item, cp -p, globbed cp, subshell) do async before+after. `snapshotDirTreeAsync` uses withFileTypes + parallel lstat batches (~20–26ms local, non-blocking). Blind spots documented. |
+| JIT secret regenerated per process; tokens died on restart; tokens.jsonl/engine config/.env modes open | New `util/private-files.ts` (writePrivateFile/appendPrivateFile, 0o600 + POSIX tighten). JIT secret persisted `permissions/jit-secret` 0o600 and reused; tokens.jsonl 0o600; one-shot never reloaded; revoke/consume audit records persist; env override still wins. Engine config.yaml/.env use writePrivateFile. Windows mode bits != ACL boundary (documented). Tests added. |
+| CI judgement: Linux job? coverage gates on PR? | Both adopted. Windows PR job now runs `npm run test:coverage` (gates before merge; mutation/500 soak remain nightly). New ubuntu-latest job runs typecheck/dead/ratchet/legacy/tests2/soak. First Linux run exposed 3 cross-platform bugs fixed: POSIX bash abort/timeout killed only shell (now detached process-group `kill(-pid)`); Inbox rapid same-ms sends reordered (monotonic sentAt); Windows drive paths in command-actions on POSIX now fail closed outside. Platform-aware subtasks-security assertions; config-server TTL test accepts ECONNRESET under load. Linux job green. |
+
+## Verification (v1.19.0)
+
+- `tests2`: 489 tests / 489 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass; mutation 11/11.
+- Coverage: 80.07% lines / 75.73% branches / 77.24% functions; **41** module gates; CI Windows coverage job + Linux job green.
