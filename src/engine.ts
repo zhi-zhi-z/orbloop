@@ -41,6 +41,8 @@ import {
   setBackgroundBusy,
   startAutonomyController,
   finalizeQuery,
+} from "./repl.js";
+import {
   engineTaskTree,
   engineCreateCheckpoint,
   engineListCheckpoints,
@@ -61,9 +63,10 @@ import {
   engineSessionFiles,
   engineContextOccupancy,
   engineTranslate,
-} from "./repl.js";
+  type EngineHandle,
+} from "./engine/api.js";
 import { rebuildTaskTreeFromTranscript } from "./orchestration/task-tree.js";
-import type { EngineHandle, EngineEvent, PermissionDecision, AskUserQuestion, AskUserAnswer, AskOutcome } from "./repl.js";
+import type { EngineEvent, PermissionDecision, AskUserQuestion, AskUserAnswer, AskOutcome } from "./repl.js";
 
 // ---- protocol types ---------------------------------------------------------
 
