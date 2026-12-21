@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Session GC — bounded disk growth for sessions and checkpoints.
 //
@@ -104,10 +106,10 @@ function walk(dir: string): WalkStats {
         bytes += st.size;
         mtimeMs = Math.max(mtimeMs, st.mtimeMs);
       }
-    } catch { /* vanished/unreadable — ignore */ }
+    } catch  (__ouroborosErr) { reportError("session-gc", __ouroborosErr);  /* vanished/unreadable — ignore */ }
   }
   if (!mtimeMs) {
-    try { mtimeMs = statSync(dir).mtimeMs; } catch { /* ignore */ }
+    try { mtimeMs = statSync(dir).mtimeMs; } catch  (__ouroborosErr) { reportError("session-gc", __ouroborosErr);  /* ignore */ }
   }
   return { bytes, mtimeMs };
 }
@@ -136,7 +138,7 @@ function usageFor(sessionsDir: string, sessionId: string): SessionUsage {
       const st = walk(p);
       checkpoints.push({ id: e.name, dir: p, bytes: st.bytes, mtimeMs: st.mtimeMs });
     }
-  } catch { /* no checkpoints */ }
+  } catch  (__ouroborosErr) { reportError("session-gc", __ouroborosErr);  /* no checkpoints */ }
   checkpoints.sort((a, b) => b.mtimeMs - a.mtimeMs || b.id.localeCompare(a.id));
   return { sessionId, dir, bytes: total.bytes, lastActivityMs: total.mtimeMs, checkpoints };
 }
@@ -193,7 +195,7 @@ export function runSessionGc(opts: SessionGcOptions): SessionGcReport {
 
   // ---- 1. Trash retention ---------------------------------------------------
   let trashEntries: import("node:fs").Dirent[] = [];
-  try { trashEntries = readdirSync(trashDir, { withFileTypes: true }); } catch { /* no trash */ }
+  try { trashEntries = readdirSync(trashDir, { withFileTypes: true }); } catch  (__ouroborosErr) { reportError("session-gc", __ouroborosErr);  /* no trash */ }
   for (const e of trashEntries) {
     if (!e.isDirectory()) continue;
     report.scannedTrash++;
@@ -239,7 +241,7 @@ export function runSessionGc(opts: SessionGcOptions): SessionGcReport {
         const sid = name.slice(0, -5);
         if (!records.has(sid)) protectedIds.add(sid);
       }
-    } catch { /* missing/unreadable instances dir: rely on known records */ }
+    } catch  (__ouroborosErr) { reportError("session-gc", __ouroborosErr);  /* missing/unreadable instances dir: rely on known records */ }
   }
   const newestIds = new Set(
     [...sessions]
@@ -297,7 +299,7 @@ export function runSessionGc(opts: SessionGcOptions): SessionGcReport {
         try {
           const d = new Date(now);
           utimesSync(join(trashDir, trashName), d, d);
-        } catch { /* best-effort: retention falls back to preserved mtime */ }
+        } catch  (__ouroborosErr) { reportError("session-gc", __ouroborosErr);  /* best-effort: retention falls back to preserved mtime */ }
         applied = true;
         report.trashedSessionIds.push(s.sessionId);
       } catch (err) {

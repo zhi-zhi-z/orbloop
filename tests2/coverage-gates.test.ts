@@ -72,6 +72,7 @@ test("hardened module set stays covered by gates", () => {
     "src/session/rewind.ts",
     "src/tools/executor.ts",
     "src/memory/storage.ts",
+    "src/util/error-report.ts",
   ]) {
     assert.ok(required in THRESHOLDS, `${required} must have a coverage gate`);
   }

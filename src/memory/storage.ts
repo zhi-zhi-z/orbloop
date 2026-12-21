@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Memory Storage — JSONL-backed 3-tier memory persistence
 // Working Memory: ~/.ouroboros/memory/projects/{hash}/working.jsonl
@@ -120,9 +122,9 @@ export class MemoryStorage {
           const parsed = JSON.parse(line);
           const id = typeof parsed === "string" ? parsed : parsed?.id;
           if (typeof id === "string" && id) ids.add(id);
-        } catch { /* skip corrupt line */ }
+        } catch  (__ouroborosErr) { reportError("memory.storage", __ouroborosErr);  /* skip corrupt line */ }
       }
-    } catch { /* unreadable tombstone file */ }
+    } catch  (__ouroborosErr) { reportError("memory.storage", __ouroborosErr);  /* unreadable tombstone file */ }
     return ids;
   }
 
@@ -154,7 +156,7 @@ export class MemoryStorage {
         this.loadAll();
         this.diskMtimes = m;
       }
-    } catch { /* a read must never throw over a stale cache */ }
+    } catch  (__ouroborosErr) { reportError("memory.storage", __ouroborosErr);  /* a read must never throw over a stale cache */ }
   }
 
   /** Write a memory fact to the appropriate tier */
@@ -242,7 +244,7 @@ export class MemoryStorage {
     try {
       mkdirSync(this.projectDir, { recursive: true });
       writeFileSync(digestPath, records.map((r) => JSON.stringify(r)).join("\n") + (records.length ? "\n" : ""), "utf-8");
-    } catch { /* best-effort archive */ }
+    } catch  (__ouroborosErr) { reportError("memory.storage", __ouroborosErr);  /* best-effort archive */ }
 
     // 2) one memory entity per session (old one tombstoned, never accumulated)
     const isMine = (m: MemoryEntity): boolean =>
@@ -343,7 +345,7 @@ export class MemoryStorage {
     try {
       copyFileSync(this.legacyWorkingPath, backup);
       report.backupPath = backup;
-    } catch { /* migration can proceed without a backup; report omits the path */ }
+    } catch  (__ouroborosErr) { reportError("memory.storage", __ouroborosErr);  /* migration can proceed without a backup; report omits the path */ }
 
     const projectMemDir = dirname(this.legacyWorkingPath);
     withFileLock(this.legacyWorkingPath, () => {
@@ -408,7 +410,7 @@ export class MemoryStorage {
       try {
         const files = readdirSync(projectMemDir).filter((f) => f.startsWith("working.jsonl.bak-")).sort();
         backup = files.length ? join(projectMemDir, files[files.length - 1]) : undefined;
-      } catch { /* no backup dir */ }
+      } catch  (__ouroborosErr) { reportError("memory.storage", __ouroborosErr);  /* no backup dir */ }
     }
     if (!backup || !existsSync(backup)) return { ...empty, error: "No migration backup found to roll back to." };
 
@@ -634,7 +636,7 @@ export class MemoryStorage {
         }
       }
       results.sort((a, b) => b.score - a.score);
-    } catch {}
+    } catch  (__ouroborosErr) { reportError("memory.storage", __ouroborosErr); }
     return results.slice(0, limit);
   }
 
@@ -642,7 +644,7 @@ export class MemoryStorage {
   counts(): { working: number; longterm: number; archive?: number } {
     this.reloadIfChanged();
     let archiveCount = 0;
-    try { archiveCount = readFileSync(this.archivePath, "utf-8").split("\n").filter(Boolean).length; } catch {}
+    try { archiveCount = readFileSync(this.archivePath, "utf-8").split("\n").filter(Boolean).length; } catch  (__ouroborosErr) { reportError("memory.storage", __ouroborosErr); }
     return {
       working: [...this.workingCache, ...this.legacyCache].filter((m) => this.visible(m)).length,
       longterm: this.longtermCache.filter((m) => this.visible(m)).length,

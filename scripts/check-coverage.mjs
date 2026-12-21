@@ -53,6 +53,7 @@ export const THRESHOLDS = {
   "src/session/rewind.ts": { lines: 95, branches: 80, functions: 95 },
   "src/tools/executor.ts": { lines: 95, branches: 90, functions: 95 },
   "src/memory/storage.ts": { lines: 75, branches: 65, functions: 80 },
+  "src/util/error-report.ts": { lines: 95, branches: 75, functions: 95 },
 };
 
 function normalizePath(p) {

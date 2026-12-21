@@ -2,6 +2,26 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.13.0] — 2026-12-21
+
+### Empty-catch policy wave 2: non-fatal failures become observable
+
+- **New `util/error-report.ts`**: `reportError(scope, err, context?)` records the last 200 unexpected non-fatal errors and writes a concise `[ouroboros:error]` stderr line; expected `ENOENT` (optional missing files) is ignored; `OUROBOROS_QUIET_ERRORS=1` suppresses stderr but keeps in-memory reports; `recentErrorReports()` / `clearErrorReports()` for diagnostics.
+- **41 empty catches instrumented** via AST-guided rewrite:
+  - `archive/archive.ts` (20 best-effort archive mirror reads/writes),
+  - `session/session-gc.ts` (6 GC stat/delete failures),
+  - `project/indexer.ts` (7 scan/cache failures),
+  - `memory/storage.ts` (8 non-write read/archive catches; write paths already throw since v1.12).
+- Empty-catch AST count: **238 → 198**; `npm run audit:catches` baseline lowered to **198** (CI ratchet still blocking). Top remaining: `repl.ts` 70, `tool-batch.ts` 9, `skill-installer.ts` 7, `builtin-tools.ts` 6, `file-lock.ts` 5, `engine.ts` 5, `transcript.ts` 5.
+- Behavior is intentionally non-fatal for generated archive/GC/index (documented best-effort), but failures are no longer silent; persistence-critical paths still throw.
+- Tests (`error-report.test.ts`): ENOENT ignored, EACCES recorded, quiet env, clear. Existing archive/GC/memory/indexer-related suites pass (474 total).
+- Still open: 198 empty catches (repl/tool-batch/skill-installer/etc.), WeChat full shared runtime, complete classifier/OS boundary, RuntimeState DI, shell secret/TLS.
+
+### Verification
+
+- `tests2`: 474 tests / 474 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 198); soak 120+20 pass.
+- Coverage: **78.83% lines / 75.31% branches / 75.58% functions**; **35** module gates (added `util/error-report.ts`); mutation 11/11 killed.
+
 ## [1.12.0] — 2026-12-21
 
 ### Empty-catch hardening + central bash classifier fail-closed

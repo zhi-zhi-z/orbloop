@@ -218,3 +218,21 @@ third-party penetration test.
 
 - `tests2`: 473 tests / 473 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 238); soak 120+20 pass.
 - Coverage: 78.80% lines / 75.22% branches / 75.66% functions; **34** module gates; mutation 11/11.
+
+## Batch 10 (v1.13.0) — empty-catch policy wave 2
+
+| Severity | Seam | Fix / evidence |
+|---|---|---|
+| P1 | Non-fatal archive/GC/indexer/memory-read failures silently dropped (41 empty catches) | `util/error-report.ts`: reportError records last 200 + `[ouroboros:error]` stderr; ENOENT ignored; quiet env; tests. AST-guided instrumentation: archive 20, session-gc 6, project-indexer 7, memory/storage 8. Empty-catch count 238→198; ratchet baseline lowered to 198 (blocking in CI). Behavior remains non-fatal for generated mirrors/GC/index, but observable. |
+
+## Still open after v1.13.0
+
+- **Empty catches**: 198 remain — repl 70, tool-batch 9, skill-installer 7, builtin-tools 6, file-lock 5, engine 5, transcript 5, etc. Not all are expected-best-effort; classification/reduction continues.
+- **WeChat full shared runtime**: read-only allowlist fixed; still separate loop, no shared ToolBatch/cost/permission for writes.
+- **Classifier**: central executor gate added; parsing remains denylist; OS sandbox boundary not implemented.
+- RuntimeState full per-instance DI + seam reset helpers; shell secret reads/redaction breadth; TLS certificate pinning.
+
+## Verification (v1.13.0)
+
+- `tests2`: 474 tests / 474 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 198); soak 120+20 pass.
+- Coverage: 78.83% lines / 75.31% branches / 75.58% functions; **35** module gates; mutation 11/11.

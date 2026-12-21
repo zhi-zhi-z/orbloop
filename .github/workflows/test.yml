@@ -31,7 +31,7 @@ jobs:
       # Clean baseline: any new unused file/export/type/binary fails CI.
       - name: Dead-code check
         run: npm run dead:check
-      # Ratchet: truly empty catch blocks may not increase (238 at v1.12).
+      # Ratchet: truly empty catch blocks may not increase (198 at v1.13).
       - name: Empty-catch ratchet
         run: npm run audit:catches
       # Safety net: even if a case forgets its own isolation, never touch the

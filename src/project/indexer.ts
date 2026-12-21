@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Project Indexer — Lightweight codebase scanner (Phase 4)
 // Scans project directory, builds file tree + symbol table + dependency graph.
@@ -49,7 +51,7 @@ export class ProjectIndexer {
         const cached = JSON.parse(readFileSync(this.cachePath, "utf-8")) as ProjectIndex & { version?: number };
         const age = Date.now() - cached.scannedAt;
         if (cached.version === ProjectIndexer.CACHE_VERSION && age < 300_000) return cached; // < 5 minutes old
-      } catch { /* re-scan */ }
+      } catch  (__ouroborosErr) { reportError("project-indexer", __ouroborosErr);  /* re-scan */ }
     }
 
     const index = this.buildIndex();
@@ -61,7 +63,7 @@ export class ProjectIndexer {
         mkdirSync(cacheDir, { recursive: true });
       }
       writeFileSync(this.cachePath, JSON.stringify({ ...index, version: ProjectIndexer.CACHE_VERSION }, null, 2), "utf-8");
-    } catch { /* cache write failure is non-fatal */ }
+    } catch  (__ouroborosErr) { reportError("project-indexer", __ouroborosErr);  /* cache write failure is non-fatal */ }
 
     return index;
   }
@@ -71,7 +73,7 @@ export class ProjectIndexer {
     // For now, just invalidate and re-scan
     try {
       if (existsSync(this.cachePath)) unlinkSync(this.cachePath);
-    } catch { /* ok */ }
+    } catch  (__ouroborosErr) { reportError("project-indexer", __ouroborosErr);  /* ok */ }
   }
 
   /** Get human-readable summary for context injection */
@@ -229,7 +231,7 @@ export class ProjectIndexer {
             try {
               const content = readFileSync(fullPath, "utf-8");
               lines = content.split("\n").length;
-            } catch {
+            } catch  (__ouroborosErr) { reportError("project-indexer", __ouroborosErr); 
               // Binary or unreadable — skip content analysis
             }
 
@@ -240,10 +242,10 @@ export class ProjectIndexer {
               lastModified: stats.mtimeMs,
               symbols: this.extractSymbols(fullPath, lang),
             });
-          } catch { /* permission error, skip */ }
+          } catch  (__ouroborosErr) { reportError("project-indexer", __ouroborosErr);  /* permission error, skip */ }
         }
       }
-    } catch { /* directory read error, skip */ }
+    } catch  (__ouroborosErr) { reportError("project-indexer", __ouroborosErr);  /* directory read error, skip */ }
     return results;
   }
 
@@ -348,7 +350,7 @@ export class ProjectIndexer {
       try {
         const pkg = JSON.parse(readFileSync(pkgPath, "utf-8"));
         Object.assign(deps, pkg.dependencies ?? {}, pkg.devDependencies ?? {});
-      } catch { /* parse error */ }
+      } catch  (__ouroborosErr) { reportError("project-indexer", __ouroborosErr);  /* parse error */ }
     }
 
     return deps;
