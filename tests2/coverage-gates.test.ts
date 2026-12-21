@@ -70,6 +70,8 @@ test("hardened module set stays covered by gates", () => {
     "src/security/headless-policy.ts",
     "src/security/redact.ts",
     "src/security/command-actions.ts",
+    "src/security/jit-permissions.ts",
+    "src/util/private-files.ts",
     "src/runtime/cost.ts",
     "src/coordination/file-lock.ts",
     "src/session/rewind.ts",

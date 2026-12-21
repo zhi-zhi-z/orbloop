@@ -27,6 +27,7 @@ import {
 import { isSecretPath } from "./secrets.js";
 
 export type WriteIntent = "none" | "write" | "opaque";
+export type SnapshotMode = "none" | "post-only" | "before-after";
 
 export interface ActionContext {
   cwd?: string;
@@ -38,6 +39,11 @@ export interface ActionAnalysis {
   dangerous?: string;
   caution?: string;
   writeIntent: WriteIntent;
+  /** How tool-batch should attribute files written by this command.
+   *  none = known outputs are already registered by registerBashCommand;
+   *  post-only = single mtime post-scan (opaque writers);
+   *  before-after = exact diff for mtime-preserving / unparsed commands. */
+  snapshotMode: SnapshotMode;
 }
 
 interface Segment {
@@ -163,6 +169,19 @@ const WRITE_VERBS = new Set([
   "convert", "magick", "mogrify", "composite", "ffmpeg", "cwebp", "dwebp", "gifski", "pngquant", "optipng", "jpegoptim", "pngcrush",
   "sox", "lame", "gs", "dot", "pdftoppm", "pdftocairo", "openssl",
   "wget", "curl", "aria2c", "pandoc", "latex", "pdflatex", "xelatex", "groff",
+]);
+
+/** Verbs whose produced output operands bashCandidates() extracts reliably. */
+const KNOWN_OUTPUT_VERBS = new Set([
+  "cp", "copy", "copy-item", "mv", "move", "move-item", "touch", "tee", "ln", "dd", "install",
+  "ffmpeg", "convert", "magick", "mogrify", "composite", "cwebp", "dwebp", "sox", "lame",
+  "pdftoppm", "pdftocairo", "pngquant", "optipng", "jpegoptim", "gifski",
+]);
+
+/** Commands that may preserve old mtimes (mtime-only post-scan cannot see them). */
+const MTIME_PRESERVING_VERBS = new Set([
+  "mv", "move", "move-item", "copy-item", "tar", "zip", "unzip", "7z", "7za", "rar", "unrar",
+  "rsync", "robocopy", "xcopy", "install",
 ]);
 
 const INTERPRETERS = new Set(["python", "python3", "python2", "py", "node", "nodejs", "deno", "bun", "ruby", "perl", "php", "tsx", "ts-node", "Rscript", "julia"]);
@@ -439,6 +458,10 @@ interface AnalyzeState {
   ctx: Required<Pick<ActionContext, "workspaceRoot" | "home">>;
   home: string;
   hasSubshell: boolean;
+  balanced: boolean;
+  hasChain: boolean;
+  unknownOutput: boolean;
+  mtimePreserving: boolean;
 }
 
 function bumpIntent(state: AnalyzeState, intent: WriteIntent): void {
@@ -526,11 +549,27 @@ function analyzeTokens(tokensIn: string[], cwd: string | null, state: AnalyzeSta
     }
 
     // File write intent for this command.
-    if (state.intent !== "write") {
+    {
       const wi = writeIntentForSimpleVerb(head, args);
-      if (wi) bumpIntent(state, wi);
-      else if (["grep", "rg", "find", "curl", "wget"].includes(head)) bumpIntent(state, "none");
-      else if (head === "find") bumpIntent(state, "none");
+      if (wi) {
+        bumpIntent(state, wi);
+        if (wi !== "none") {
+          if (KNOWN_OUTPUT_VERBS.has(head)) {
+            // Literal operands only: any expansion/glob makes output attribution unknown.
+            if (args.some((a) => /[$*?[\]`~%]/.test(a))) state.unknownOutput = true;
+          } else {
+            state.unknownOutput = true;
+          }
+          if (MTIME_PRESERVING_VERBS.has(head)) state.mtimePreserving = true;
+          if (head === "cp" || head === "copy") {
+            if (args.some((a) => /^-[^-]*[pa]/.test(a) || a === "--preserve" || a.startsWith("--preserve=") || a === "--archive")) state.mtimePreserving = true;
+          }
+        }
+      }
+      else if (!READ_ONLY_VERBS.has(head)) {
+        // Unknown verb: with a redirect/known write intent its side writes are opaque.
+        state.unknownOutput = true;
+      }
     }
 
     // Recursive deletes and path risk.
@@ -548,12 +587,17 @@ function analyzeTokens(tokensIn: string[], cwd: string | null, state: AnalyzeSta
 function analyzeString(command: string, cwd: string | null, state: AnalyzeState): void {
   if (!command || state.depth > 6) return;
   const split = splitTopLevel(command);
-  if (!split.balanced || split.hasSubshell) state.hasSubshell = true;
+  if (!split.balanced) state.balanced = false;
+  if (split.hasSubshell) state.hasSubshell = true;
+  if (split.segments.length > 1) state.hasChain = true;
   let cur = cwd;
   for (const seg of split.segments) {
     const t = tokenizeSegment(seg);
     if (t.hasSubshell) state.hasSubshell = true;
-    if (t.redirects.length > 0 && state.intent !== "write") bumpIntent(state, "write");
+    if (t.redirects.length > 0) {
+      if (state.intent !== "write") bumpIntent(state, "write");
+      if (t.redirects.some((r) => /[$*?[\]`~%]/.test(r))) state.unknownOutput = true;
+    }
     cur = analyzeTokens(t.tokens, cur, state);
   }
 }
@@ -567,13 +611,23 @@ export function analyzeCommandActions(command: string, ctx: ActionContext = {}):
   const startCwd = ctx.cwd
     ? (isAbsolute(ctx.cwd) ? ctx.cwd : resolve(process.cwd(), ctx.cwd))
     : workspaceRoot;
-  const state: AnalyzeState = { intent: "none", depth: 0, ctx: { workspaceRoot, home }, home, hasSubshell: false };
+  const state: AnalyzeState = {
+    intent: "none", depth: 0, ctx: { workspaceRoot, home }, home,
+    hasSubshell: false, balanced: true, hasChain: false, unknownOutput: false, mtimePreserving: false,
+  };
   analyzeString(command, startCwd, state);
   if (state.hasSubshell && state.intent === "none") state.intent = "opaque";
+  let snapshotMode: SnapshotMode;
+  if (state.intent === "none") snapshotMode = "none";
+  else if (state.hasSubshell || !state.balanced) snapshotMode = "before-after";
+  else if (!state.hasChain && !state.unknownOutput) snapshotMode = "none";
+  else if (state.mtimePreserving) snapshotMode = "before-after";
+  else snapshotMode = "post-only";
   return {
     ...(state.dangerous ? { dangerous: state.dangerous } : {}),
     ...(state.caution ? { caution: state.caution } : {}),
     writeIntent: state.intent,
+    snapshotMode,
   };
 }
 
@@ -581,4 +635,10 @@ export function analyzeCommandActions(command: string, ctx: ActionContext = {}):
 export function commandWriteIntent(command: string): WriteIntent {
   if (!command || !command.trim()) return "none";
   return analyzeCommandActions(command).writeIntent;
+}
+
+/** Snapshot strategy for a bash command (see ActionAnalysis.snapshotMode). */
+export function commandSnapshotMode(command: string): SnapshotMode {
+  if (!command || !command.trim()) return "none";
+  return analyzeCommandActions(command).snapshotMode;
 }

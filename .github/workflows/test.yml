@@ -14,8 +14,8 @@ concurrency:
 
 jobs:
   test:
-    # Windows-only for now: subtasks-security.test.ts asserts Windows system paths, and
-    # src/security/paths.ts resolves "C:/..." relative to cwd on POSIX.
+    # Windows primary job: full coverage gates now run on every PR/push (moved
+    # from nightly-only); mutation + 500-turn soak remain nightly.
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -40,7 +40,8 @@ jobs:
       - run: npm run test:legacy
         env:
           OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci
-      - run: npm run test:tests2
+      - name: Tests + coverage gates (PR)
+        run: npm run test:coverage
         env:
           OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci
       # Short deterministic soak on every push: catches history/memory/telemetry
@@ -59,3 +60,35 @@ jobs:
             soak-report.json
             soak-groups-report.json
           if-no-files-found: ignore
+
+  linux:
+    # Cross-platform signal: POSIX path/permission/shell behavior differs from
+    # Windows (e.g. 0o600 mode checks, symlink vs junction, bash shell harness).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CI: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Dead-code check
+        run: npm run dead:check
+      - name: Empty-catch ratchet
+        run: npm run audit:catches
+      - run: npm run test:legacy
+        env:
+          OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci-linux
+      - run: npm run test:tests2
+        env:
+          OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci-linux
+      - run: npm run test:soak
+        env:
+          OUROBOROS_SOAK_TURNS: "60"
+          OUROBOROS_SOAK_GROUP_CYCLES: "20"
+          OUROBOROS_SOAK_REPORT: soak-report-linux.json
+          OUROBOROS_SOAK_GROUP_REPORT: soak-groups-report-linux.json

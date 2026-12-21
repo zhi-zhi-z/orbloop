@@ -2,12 +2,16 @@ import { reportError } from "../util/error-report.js";
 
 // =============================================================================
 // JIT Permissions — Time-limited signed permission tokens (Phase 6)
+// Tokens are signed with a per-data-home secret persisted at permissions/jit-secret
+// (0o600) so session/persistent tokens survive restart. One-shot tokens are
+// never reloaded; revocations/consumptions are appended as audit records.
 // =============================================================================
 
 import { randomUUID, createHmac } from "node:crypto";
-import { appendFileSync, readFileSync, existsSync, mkdirSync } from "node:fs";
+import { readFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { dataPath } from "../data-home.js";
+import { writePrivateFile, appendPrivateFile } from "../util/private-files.js";
 
 export type PermissionScope = "one-shot" | "session" | "persistent";
 
@@ -22,17 +26,50 @@ export interface JitToken {
   signature: string;
 }
 
+interface TokenAuditRecord { revokedId?: string; consumedId?: string }
+
 export class JitPermissionManager {
   private tokens = new Map<string, JitToken>();
   private secret: string;
   private tokensPath: string;
+  private secretPath: string;
 
   constructor() {
-    this.secret = process.env["OUROBOROS_JIT_SECRET"] ?? `jit-${randomUUID()}`;
     const permDir = dataPath("permissions");
-    if (!existsSync(permDir)) mkdirSync(permDir, { recursive: true });
+    if (!existsSync(permDir)) mkdirSync(permDir, { recursive: true, mode: 0o700 });
     this.tokensPath = join(permDir, "tokens.jsonl");
+    this.secretPath = join(permDir, "jit-secret");
+    this.secret = this.loadOrCreateSecret();
     this.loadTokens();
+  }
+
+  /** Env override wins; otherwise reuse the persisted 0o600 secret so tokens
+   *  survive a process restart; first boot creates it without clobbering races. */
+  private loadOrCreateSecret(): string {
+    const env = process.env["OUROBOROS_JIT_SECRET"];
+    if (env && env.trim()) return env.trim();
+    let existing: string | undefined;
+    if (existsSync(this.secretPath)) {
+      try {
+        const s = readFileSync(this.secretPath, "utf-8").trim();
+        if (s.length >= 16) existing = s;
+      } catch (e) { reportError("security.jit-permissions", e); }
+    }
+    if (existing) return existing;
+    const fresh = `jit-${randomUUID()}`;
+    try {
+      writePrivateFile(this.secretPath, fresh, { flag: existsSync(this.secretPath) ? "w" : "wx" });
+      return fresh;
+    } catch (e: any) {
+      if (e?.code === "EEXIST") {
+        try {
+          const other = readFileSync(this.secretPath, "utf-8").trim();
+          if (other.length >= 16) return other;
+        } catch (e2) { reportError("security.jit-permissions", e2); }
+      }
+      reportError("security.jit-permissions", e);
+      return fresh; // in-memory fallback; restart won't validate persisted tokens
+    }
   }
 
   /** Request a JIT permission token */
@@ -85,17 +122,20 @@ export class JitPermissionManager {
       return { valid: false, reason: `Token scoped to ${token.tool}, not ${tool}` };
     }
 
-    // One-shot: auto-expire after first use
+    // One-shot: auto-expire after first use (persist consumption for restart safety).
     if (token.scope === "one-shot") {
       this.tokens.delete(tokenId);
+      this.persistAudit({ consumedId: tokenId });
     }
 
     return { valid: true };
   }
 
-  /** Revoke a token */
+  /** Revoke a token (persisted as an audit record so restart can't revive it). */
   revoke(tokenId: string): boolean {
-    return this.tokens.delete(tokenId);
+    const had = this.tokens.delete(tokenId);
+    if (had) this.persistAudit({ revokedId: tokenId });
+    return had;
   }
 
   /** List active tokens */
@@ -111,22 +151,39 @@ export class JitPermissionManager {
 
   private persistToken(token: JitToken): void {
     try {
-      appendFileSync(this.tokensPath, JSON.stringify(token) + "\n", "utf-8");
-    } catch  (__ouroborosErr) { reportError("security.jit-permissions", __ouroborosErr);  /* non-critical */ }
+      appendPrivateFile(this.tokensPath, JSON.stringify(token) + "\n");
+    } catch (e) { reportError("security.jit-permissions", e); /* non-critical */ }
+  }
+
+  private persistAudit(record: TokenAuditRecord): void {
+    try {
+      appendPrivateFile(this.tokensPath, JSON.stringify(record) + "\n");
+    } catch (e) { reportError("security.jit-permissions", e); /* non-critical */ }
   }
 
   private loadTokens(): void {
     if (!existsSync(this.tokensPath)) return;
     try {
       const raw = readFileSync(this.tokensPath, "utf-8");
-      for (const line of raw.split("\n").filter((l) => l.trim())) {
+      const lines = raw.split("\n").filter((l) => l.trim());
+      const revoked = new Set<string>();
+      const consumed = new Set<string>();
+      const loaded: JitToken[] = [];
+      for (const line of lines) {
         try {
-          const token = JSON.parse(line) as JitToken;
-          if (token.expiresAt > Date.now()) {
-            this.tokens.set(token.tokenId, token);
-          }
-        } catch  (__ouroborosErr) { reportError("security.jit-permissions", __ouroborosErr);  /* skip invalid */ }
+          const obj = JSON.parse(line) as any;
+          if (obj?.revokedId) { revoked.add(String(obj.revokedId)); continue; }
+          if (obj?.consumedId) { consumed.add(String(obj.consumedId)); continue; }
+          loaded.push(obj as JitToken);
+        } catch (e) { reportError("security.jit-permissions", e); /* skip invalid line */ }
       }
-    } catch  (__ouroborosErr) { reportError("security.jit-permissions", __ouroborosErr);  /* */ }
+      for (const token of loaded) {
+        if (!token || typeof token.tokenId !== "string" || typeof token.expiresAt !== "number") continue;
+        if (token.expiresAt <= Date.now()) continue;
+        if (token.scope === "one-shot") continue; // never replay a one-shot across restart
+        if (revoked.has(token.tokenId) || consumed.has(token.tokenId)) continue;
+        this.tokens.set(token.tokenId, token);
+      }
+    } catch (e) { reportError("security.jit-permissions", e); }
   }
 }

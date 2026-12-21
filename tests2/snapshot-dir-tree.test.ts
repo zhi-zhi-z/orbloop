@@ -6,10 +6,10 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { snapshotDirTree, diffDirTree } from "../src/session/file-index.js";
+import { snapshotDirTree, snapshotDirTreeAsync, diffDirTree, diffPostScan } from "../src/session/file-index.js";
 import { _resetSecurityPathsConfigForTest, setSecurityPathsConfig } from "../src/security/paths.js";
 
-test("snapshotDirTree: workspace filter, skip dirs, allowed root, symlink/junction exclusion, diff", () => {
+test("snapshotDirTree: workspace filter, skip dirs, allowed root, symlink/junction exclusion, diff", async () => {
   const base = mkdtempSync(join(tmpdir(), "ouro-snap-"));
   const ws = join(base, "ws"); const allowed = join(base, "allowed"); const outside = join(base, "outside");
   for (const d of [ws, join(ws, "src"), join(ws, "node_modules"), allowed, outside]) mkdirSync(d, { recursive: true });
@@ -30,6 +30,8 @@ test("snapshotDirTree: workspace filter, skip dirs, allowed root, symlink/juncti
     assert.deepEqual(snap, [resolve(ws, "a.txt"), resolve(ws, "src", "b.txt")], "only workspace files (no skipped/node_modules/links/outside)");
     assert.deepEqual([...snapshotDirTree(allowed).values()].map((v) => v.abs), [resolve(allowed, "c.txt")], "explicit allowed write root included");
     assert.deepEqual([...snapshotDirTree(outside).values()], [], "unallowed outside root yields empty snapshot");
+    const asyncWs = await snapshotDirTreeAsync(ws);
+    assert.deepEqual([...asyncWs.values()].map((v) => v.abs).sort(), snap, "async snapshot must match sync snapshot");
 
     const before = snapshotDirTree(ws);
     writeFileSync(join(ws, "a.txt"), "one-more-bytes", "utf-8");
@@ -43,6 +45,32 @@ test("snapshotDirTree: workspace filter, skip dirs, allowed root, symlink/juncti
     assert.ok(!("b.txt" in byBase), "unchanged file not reported");
     assert.ok(!("skip.txt" in byBase));
     assert.ok(!("out.txt" in byBase));
+  } finally {
+    _resetSecurityPathsConfigForTest();
+    try { rmSync(base, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test("diffPostScan: single post-scan reports new/changed files since start, ignores untouched old files", async () => {
+  const base = mkdtempSync(join(tmpdir(), "ouro-post-"));
+  const ws = join(base, "ws");
+  mkdirSync(ws, { recursive: true });
+  _resetSecurityPathsConfigForTest();
+  setSecurityPathsConfig({ workspaceRoot: ws });
+  try {
+    const old = new Date(Date.now() - 60_000);
+    writeFileSync(join(ws, "keep.txt"), "keep", "utf-8"); utimesSync(join(ws, "keep.txt"), old, old);
+    writeFileSync(join(ws, "worked.txt"), "before", "utf-8"); utimesSync(join(ws, "worked.txt"), old, old);
+    await new Promise((r) => setTimeout(r, 20)); // ensure created-before-command < startedAt
+    const startedAt = Date.now();
+    writeFileSync(join(ws, "worked.txt"), "after-change", "utf-8");
+    writeFileSync(join(ws, "created.txt"), "new", "utf-8");
+    const diff = await diffPostScan(ws, startedAt);
+    const byBase = Object.fromEntries(diff.map((d) => [d.abs.split(/[\\/]/).pop(), d.op]));
+    assert.ok("worked.txt" in byBase);
+    assert.ok("created.txt" in byBase);
+    assert.ok(!("keep.txt" in byBase), "untouched file older than command start must be ignored");
+    assert.equal(byBase["worked.txt"], "edit");
   } finally {
     _resetSecurityPathsConfigForTest();
     try { rmSync(base, { recursive: true, force: true }); } catch {}

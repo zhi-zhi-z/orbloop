@@ -1,4 +1,5 @@
 import { reportError } from "./util/error-report.js";
+import { writePrivateFile } from "./util/private-files.js";
 
 // =============================================================================
 // src/engine.ts — headless engine entry for the desktop client (Electron).
@@ -380,7 +381,7 @@ async function saveConfig(cmd: Extract<EngineCommand, { cmd: "config_set" }>): P
     if (Array.isArray(cmd.remove)) {
       for (const p of cmd.remove) if (typeof p === "string") deleteDottedPath(merged, p);
     }
-    writeFileSync(cfgPath, yaml.dump(merged, { indent: 2, lineWidth: 120, quotingType: "\"" }), "utf-8");
+    writePrivateFile(cfgPath, yaml.dump(merged, { indent: 2, lineWidth: 120, quotingType: "\"" }));
     if (cmd.envVars && typeof cmd.envVars === "object") {
       const envPath = resolve(process.cwd(), ".env");
       let content = existsSync(envPath) ? readFileSync(envPath, "utf-8") : "";
@@ -388,7 +389,7 @@ async function saveConfig(cmd: Extract<EngineCommand, { cmd: "config_set" }>): P
         const re = new RegExp(`^${k}=.*$`, "m");
         content = re.test(content) ? content.replace(re, `${k}=${v}`) : `${content}${content.endsWith("\n") || !content ? "" : "\n"}${k}=${v}\n`;
       }
-      writeFileSync(envPath, content, "utf-8");
+      writePrivateFile(envPath, content);
       for (const k of Object.keys(cmd.envVars)) process.env[k] = cmd.envVars[k];
     }
     // Push back the freshly merged *effective* config (defaults + file + env), so

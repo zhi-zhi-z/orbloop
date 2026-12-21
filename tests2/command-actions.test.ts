@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { analyzeCommandActions, commandWriteIntent } from "../src/security/command-actions.js";
+import { analyzeCommandActions, commandWriteIntent, commandSnapshotMode } from "../src/security/command-actions.js";
 import { BashSandbox } from "../src/virtualization/bash-sandbox.js";
 import { commandMayWrite } from "../src/session/file-index.js";
 import { _resetSecurityPathsConfigForTest, setSecurityPathsConfig } from "../src/security/paths.js";
@@ -65,6 +65,26 @@ test("write-intent gate: read-only scripts/tests skip snapshots; builds/interpre
     assert.notEqual(commandWriteIntent(cmd), "none", cmd);
     assert.equal(commandMayWrite(cmd), true, cmd);
   }
+});
+
+test("snapshot mode: known outputs skip scan, opaque writers post-only, mtime-preserving before/after", () => {
+  assert.equal(commandSnapshotMode("echo hi > out.txt"), "none", "redirect target is registered by registerBashCommand");
+  assert.equal(commandSnapshotMode("cp a b"), "none");
+  assert.equal(commandSnapshotMode("mv a b"), "none");
+  assert.equal(commandSnapshotMode("touch x"), "none");
+  assert.equal(commandSnapshotMode("ffmpeg -i in.png out.webp"), "none");
+  assert.equal(commandSnapshotMode("npm test"), "none");
+  assert.equal(commandSnapshotMode("rm -rf build"), "none");
+  assert.equal(commandSnapshotMode("node gen.js"), "post-only");
+  assert.equal(commandSnapshotMode("python gen.py"), "post-only");
+  assert.equal(commandSnapshotMode("npm run build"), "post-only");
+  assert.equal(commandSnapshotMode("git checkout main"), "post-only");
+  assert.equal(commandSnapshotMode("sed -i s/a/b/ f"), "post-only");
+  assert.equal(commandSnapshotMode("cp *.txt dir"), "post-only");
+  assert.equal(commandSnapshotMode("tar -x -f a.tar"), "before-after");
+  assert.equal(commandSnapshotMode("unzip a.zip"), "before-after");
+  assert.equal(commandSnapshotMode("cp -p *.txt dir"), "before-after");
+  assert.equal(commandSnapshotMode("echo $(date) > out"), "before-after");
 });
 
 test.after(() => {

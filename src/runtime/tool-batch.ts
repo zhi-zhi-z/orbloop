@@ -21,10 +21,11 @@ import {
   registerSessionFile,
   registerBashCommand,
   classifyKind,
-  commandMayWrite,
-  snapshotDirTree,
+  snapshotDirTreeAsync,
+  diffPostScan,
   diffDirTree,
 } from "../session/file-index.js";
+import { commandSnapshotMode } from "../security/command-actions.js";
 import type { TurnState } from "./state.js";
 
 interface ToolBatchPlanItem {
@@ -202,7 +203,9 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
         // FILE_WRITTEN transcript line so the restart rebuild sees the same.
         const _bashCmd = /:bash$/.test(item.fqn) && item.tc.args && typeof item.tc.args.command === "string" ? item.tc.args.command : null;
         const _bashCwd = (item.tc.args && typeof item.tc.args.cwd === "string" && item.tc.args.cwd.trim() ? item.tc.args.cwd : bashCwd);
-        const _bashBefore = _bashCmd && commandMayWrite(_bashCmd) ? snapshotDirTree(_bashCwd) : null;
+        const _bashMode = _bashCmd ? commandSnapshotMode(_bashCmd) : "none";
+        const _bashBefore = _bashMode === "before-after" ? await snapshotDirTreeAsync(_bashCwd) : null;
+        const _bashStartedAt = Date.now();
         try {
           r = input.toolExecutor
             ? await input.toolExecutor.execute(item.fqn, item.tc.args, {
@@ -217,9 +220,12 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
         } catch (e: any) { r = { success: false, output: "", error: e.message }; }
         finally { for (const cb of taskAborts) abortSet.delete(cb); }
         input.telemetry.recordTool({ name: item.fqn, success: !!r?.success, durationMs: Date.now() - toolStart });
-        if (_bashBefore && r?.success) {
+        if (_bashCmd && _bashMode !== "none" && r?.success) {
           try {
-            for (const ch of diffDirTree(_bashBefore, snapshotDirTree(_bashCwd))) {
+            const changes = _bashMode === "post-only"
+              ? await diffPostScan(_bashCwd, _bashStartedAt)
+              : (_bashBefore ? diffDirTree(_bashBefore, await snapshotDirTreeAsync(_bashCwd)) : []);
+            for (const ch of changes) {
               registerSessionFile(input.sessionId, ch.op, ch.abs, item.tc.id);
               input.logEvent("FILE_WRITTEN", { toolCallId: item.tc.id, op: ch.op, path: ch.abs });
               input.emitEngine({ type: "file_written", sessionId: input.sessionId, path: ch.abs, name: ch.abs.split(/[\\/]/).pop() || ch.abs, size: ch.size, mtimeMs: ch.mtimeMs, op: ch.op, kind: classifyKind(ch.abs), toolCallId: item.tc.id });

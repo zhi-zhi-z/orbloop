@@ -169,16 +169,18 @@ test("paths: workspace containment", () => {
   setSecurityPathsConfig({ workspaceRoot: process.cwd() });
   assert.strictEqual(isInsideWorkspace(process.cwd()), true);
   assert.strictEqual(isInsideWorkspace(join(process.cwd(), "src", "repl.ts")), true);
-  assert.strictEqual(isInsideWorkspace("C:/Windows/System32/drivers.txt"), false);
+  if (process.platform === "win32") assert.strictEqual(isInsideWorkspace("C:/Windows/System32/drivers.txt"), false);
+  else assert.strictEqual(isInsideWorkspace("/etc/hosts"), false);
 });
 
 test("paths: system paths are always blocked", () => {
   _resetSecurityPathsConfigForTest();
   setSecurityPathsConfig({ workspaceRoot: process.cwd() });
-  assert.ok(isSystemWriteBlocked("C:/Windows/System32/foo.exe"));
+  if (process.platform === "win32") assert.ok(isSystemWriteBlocked("C:/Windows/System32/foo.exe"));
   assert.ok(isSystemWriteBlocked("/etc/hosts"));
   assert.strictEqual(isSystemWriteBlocked(join(process.cwd(), "out.txt")), null);
-  assert.strictEqual(assertWritable("C:/Windows/System32/drivers.txt").ok, false);
+  if (process.platform === "win32") assert.strictEqual(assertWritable("C:/Windows/System32/drivers.txt").ok, false);
+  else assert.strictEqual(assertWritable("/etc/hosts").ok, false);
 });
 
 test("paths: allowedWritePaths permits a configured outside dir", () => {
@@ -246,17 +248,19 @@ test("write gate: 未选定工作区时，项目根**不再**默认可写（新�
 
 test("write gate: system path hard-denied, even if user would approve", async () => {
   freshWorkspace();
+  const sysPath = process.platform === "win32" ? "C:/Windows/System32/evil.exe" : "/etc/hosts";
   const r = await writeTool.execute(
-    { path: "C:/Windows/System32/evil.exe", content: "x" },
+    { path: sysPath, content: "x" },
     { onWriteOutsideWorkspace: async () => true }, // user says yes — must still be blocked
   );
   assert.strictEqual(r.success, false);
-  assert.match(r.error, /^Blocked: cannot write to system directory/);
+  assert.match(r.error, /^Blocked: cannot write to system (directory|config)/);
 });
 
 test("write gate: outside workspace denied without a permission hook (worker)", async () => {
   freshWorkspace();
-  const r = await writeTool.execute({ path: "C:/Users/someone/Desktop/x.txt", content: "x" }, {});
+  const outside = process.platform === "win32" ? "C:/Users/someone/Desktop/x.txt" : join(tmpdir(), `ouro-outside-worker-${process.pid}.txt`);
+  const r = await writeTool.execute({ path: outside, content: "x" }, {});
   assert.strictEqual(r.success, false);
   assert.match(r.error, /Denied: outside workspace/);
 });
@@ -290,16 +294,18 @@ test("write gate: edit/mkdir/rm also enforce the gate", async () => {
   const inside = join(ws, "a.txt");
   await writeTool.execute({ path: inside, content: "x" }, {});
   // mkdir outside → denied (no hook)
-  const mk = await mkdirTool.execute({ path: "C:/Users/someone/Desktop/newdir" }, {});
+  const mkOutside = process.platform === "win32" ? "C:/Users/someone/Desktop/newdir" : join(tmpdir(), `ouro-outside-mkdir-${process.pid}`);
+  const mk = await mkdirTool.execute({ path: mkOutside }, {});
   assert.strictEqual(mk.success, false);
   assert.match(mk.error, /Denied: outside workspace/);
   // rm inside → allowed
   const rm = await rmTool.execute({ path: inside }, {});
   assert.strictEqual(rm.success, true);
   // edit outside system path → hard blocked
-  const ed = await editTool.execute({ path: "C:/Windows/System32/drivers.txt", newString: "x", mode: "whole" }, {});
+  const sysEdit = process.platform === "win32" ? "C:/Windows/System32/drivers.txt" : "/etc/hosts";
+  const ed = await editTool.execute({ path: sysEdit, newString: "x", mode: "whole" }, {});
   assert.strictEqual(ed.success, false);
-  assert.match(ed.error, /^Blocked: cannot write to system directory/);
+  assert.match(ed.error, /^Blocked: cannot write to system (directory|config)/);
   rmSync(ws, { recursive: true, force: true });
 });
 

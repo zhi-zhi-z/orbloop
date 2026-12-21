@@ -29,6 +29,7 @@ import {
   closeSync,
   readdirSync,
   lstatSync,
+  promises as fsp,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve, basename, join, relative } from "node:path";
@@ -532,7 +533,7 @@ export function commandMayWrite(command: string): boolean {
   return commandWriteIntent(command) !== "none";
 }
 
-export interface DirTreeEntry { abs: string; size: number; mtimeMs: number }
+export interface DirTreeEntry { abs: string; size: number; mtimeMs: number; birthtimeMs?: number }
 export interface DirTreeChange { abs: string; op: "write" | "edit"; size: number; mtimeMs: number }
 
 /** Bounded, scope-filtered snapshot of the files under `root` (canonical-path →
@@ -578,7 +579,49 @@ export function snapshotDirTree(root: string): Map<string, DirTreeEntry> {
       const insideWs = targetNorm === wsNorm || targetNorm.startsWith(wsNorm + "/");
       const allowed = allowedNorm.some((a) => targetNorm === a || targetNorm.startsWith(a + "/"));
       if (!insideWs && !allowed) continue;
-      out.set(canon(abs), { abs, size: st.size, mtimeMs: st.mtimeMs });
+      out.set(canon(abs), { abs, size: st.size, mtimeMs: st.mtimeMs, birthtimeMs: st.birthtimeMs });
+    }
+  }
+  return out;
+}
+
+/** Async variant of snapshotDirTree for the live tool path: the walk runs on
+ *  libuv's thread pool so timers/spinner keep animating during the scan. */
+export async function snapshotDirTreeAsync(root: string): Promise<Map<string, DirTreeEntry>> {
+  const out = new Map<string, DirTreeEntry>();
+  const absRoot = resolve(root);
+  let realRoot: string;
+  try {
+    if (!(await fsp.stat(absRoot)).isDirectory()) return out;
+    realRoot = canonicalPath(absRoot);
+  } catch { return out; }
+  const wsNorm = normalizeCanonicalPath(getWorkspaceRoot());
+  const allowedNorm = getAllowedWriteRoots().map((p) => normalizeCanonicalPath(p));
+  const stack: Array<{ dir: string; depth: number }> = [{ dir: absRoot, depth: 0 }];
+  while (stack.length > 0) {
+    const { dir, depth } = stack.pop()!;
+    if (out.size >= TREE_MAX_FILES) break;
+    let names: string[];
+    try { names = await fsp.readdir(dir); } catch { continue; }
+    for (const name of names) {
+      if (out.size >= TREE_MAX_FILES) break;
+      const abs = join(dir, name);
+      let st;
+      try { st = await fsp.lstat(abs); } catch { continue; }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        if (depth < TREE_MAX_DEPTH && !TREE_SKIP_DIRS.has(name.toLowerCase())) stack.push({ dir: abs, depth: depth + 1 });
+        continue;
+      }
+      if (!st.isFile()) continue;
+      const rel = relative(absRoot, abs);
+      const canonFile = rel ? join(realRoot, rel) : realRoot;
+      const targetNorm = canonFile.replace(/[\\/]+/g, "/").toLowerCase();
+      if (isSystemWriteBlockedNormalized(targetNorm)) continue;
+      const insideWs = targetNorm === wsNorm || targetNorm.startsWith(wsNorm + "/");
+      const allowed = allowedNorm.some((a) => targetNorm === a || targetNorm.startsWith(a + "/"));
+      if (!insideWs && !allowed) continue;
+      out.set(canon(abs), { abs, size: st.size, mtimeMs: st.mtimeMs, birthtimeMs: st.birthtimeMs });
     }
   }
   return out;
@@ -596,6 +639,24 @@ export function diffDirTree(before: Map<string, DirTreeEntry>, after: Map<string
     } else if (cur.size !== prior.size || Math.abs(cur.mtimeMs - prior.mtimeMs) > 1.5) {
       out.push({ abs: cur.abs, op: "edit", size: cur.size, mtimeMs: cur.mtimeMs });
     }
+  }
+  return out;
+}
+
+/** Single post-scan attribution for opaque writers: files whose mtime is at/after
+ *  command start (minus a small filesystem-granularity tolerance). Cannot see
+ *  mtime-preserving moves/extractions — callers use before/after for those. */
+export async function diffPostScan(root: string, startedAtMs: number, opts: { toleranceMs?: number } = {}): Promise<DirTreeChange[]> {
+  const after = await snapshotDirTreeAsync(root);
+  const cutoff = startedAtMs - (opts.toleranceMs ?? 1500);
+  const out: DirTreeChange[] = [];
+  for (const cur of after.values()) {
+    if (out.length >= BASH_FILES_CAP) break;
+    if (cur.mtimeMs < cutoff) continue;
+    // mtime uses the granularity tolerance, but creation time must be at/after
+    // the command start so a file created just before the command is an edit.
+    const op: "write" | "edit" = cur.birthtimeMs && cur.birthtimeMs >= startedAtMs ? "write" : "edit";
+    out.push({ abs: cur.abs, op, size: cur.size, mtimeMs: cur.mtimeMs });
   }
   return out;
 }
