@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // MCP Client — Model Context Protocol stdio transport (Phase 5)
 // =============================================================================
@@ -115,7 +117,7 @@ export class McpClient {
     if (this.process && this.state === "connected") {
       try {
         await this.sendRequest("shutdown", {}, 5000);
-      } catch { /* force kill below */ }
+      } catch  (__ouroborosErr) { reportError("mcp.client", __ouroborosErr);  /* force kill below */ }
     }
 
     if (this.process) {
@@ -188,7 +190,7 @@ export class McpClient {
         if (msg.method === "pong" || msg.id === undefined) {
           this.lastPong = Date.now();
         }
-      } catch {
+      } catch  (__ouroborosErr) { reportError("mcp.client", __ouroborosErr); 
         // Skip non-JSON output
       }
     }

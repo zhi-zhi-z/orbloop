@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // PromptHistory — Global prompt history with search (Phase 6+ TUI)
 // =============================================================================
@@ -67,7 +69,7 @@ export class PromptHistory {
     // Append to file
     try {
       appendFileSync(this.path, JSON.stringify(entry) + "\n", "utf-8");
-    } catch { /* non-critical */ }
+    } catch  (__ouroborosErr) { reportError("tui.history", __ouroborosErr);  /* non-critical */ }
   }
 
   /** Search history by keyword */
@@ -139,7 +141,7 @@ export class PromptHistory {
         renameSync(tmp, this.path);
         this.entries = merged;
       });
-    } catch { /* */ }
+    } catch  (__ouroborosErr) { reportError("tui.history", __ouroborosErr);  /* */ }
   }
 
   private loadEntries(): HistoryEntry[] {

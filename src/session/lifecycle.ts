@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Ouroboros Session Lifecycle — Session ID generation, directory creation
 // =============================================================================
@@ -92,7 +94,7 @@ export function initSession(
     try {
       const existing = JSON.parse(readFileSync(paths.metaPath, "utf-8")) as SessionMeta;
       if (existing && typeof existing.createdAt === "string") createdAt = existing.createdAt;
-    } catch { /* no prior meta — fresh pin */ }
+    } catch  (__ouroborosErr) { reportError("session.lifecycle", __ouroborosErr);  /* no prior meta — fresh pin */ }
   }
 
   const meta: SessionMeta = {
@@ -120,7 +122,7 @@ export function initSession(
         // The durable role copy — re-pinning (restart) must not wipe it.
         if (existing.role !== undefined) meta.role = existing.role;
       }
-    } catch { /* no prior meta — fresh pin */ }
+    } catch  (__ouroborosErr) { reportError("session.lifecycle", __ouroborosErr);  /* no prior meta — fresh pin */ }
   }
 
   // Write metadata

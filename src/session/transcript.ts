@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Ouroboros Transcript Writer — Append-only JSONL with fsync guarantee
 // Physical foundation for resume, fork, and compaction.
@@ -29,7 +31,7 @@ export class TranscriptWriter {
     // fsync the underlying fd for crash safety
     try {
       fsyncSync(this.fd);
-    } catch {
+    } catch  (__ouroborosErr) { reportError("session.transcript", __ouroborosErr); 
       // fsync may fail on some filesystems (e.g., NFS); log and continue
     }
 
@@ -47,7 +49,7 @@ export class TranscriptWriter {
 
     try {
       fsyncSync(this.fd);
-    } catch {
+    } catch  (__ouroborosErr) { reportError("session.transcript", __ouroborosErr); 
       // ignore fsync failures
     }
 
@@ -64,7 +66,7 @@ export class TranscriptWriter {
     try {
       // Final fsync
       fsyncSync(this.fd);
-    } catch {
+    } catch  (__ouroborosErr) { reportError("session.transcript", __ouroborosErr); 
       // ignore
     }
   }
@@ -78,13 +80,13 @@ export class TranscriptWriter {
     const kept = content.split(/\r?\n/).filter((l) => l.length > 0).slice(0, Math.floor(lineCount));
     const tmp = `${this.path}.rewind.tmp`;
     writeFileSync(tmp, kept.length ? kept.join("\n") + "\n" : "", "utf-8");
-    try { closeSync(this.fd); } catch { /* already closed */ }
+    try { closeSync(this.fd); } catch  (__ouroborosErr) { reportError("session.transcript", __ouroborosErr);  /* already closed */ }
     // rename is atomic on POSIX; on Windows replace existing via write fallback.
     try {
       renameSync(tmp, this.path);
     } catch {
       writeFileSync(this.path, kept.length ? kept.join("\n") + "\n" : "", "utf-8");
-      try { unlinkSync(tmp); } catch { /* best effort */ }
+      try { unlinkSync(tmp); } catch  (__ouroborosErr) { reportError("session.transcript", __ouroborosErr);  /* best effort */ }
     }
     this.fd = openSync(this.path, "a");
     this.lineCount = kept.length;

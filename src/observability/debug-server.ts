@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Debug Server — Minimal HTTP dashboard for agent observability (Phase 5)
 // =============================================================================
@@ -59,12 +61,12 @@ export class DebugServer {
     // invalidate bookmarks/tooling.
     const tokenPath = dataPath("debug.token");
     let existing = "";
-    try { if (existsSync(tokenPath)) existing = readFileSync(tokenPath, "utf-8").trim(); } catch { /* regenerate */ }
+    try { if (existsSync(tokenPath)) existing = readFileSync(tokenPath, "utf-8").trim(); } catch  (__ouroborosErr) { reportError("observability.debug-server", __ouroborosErr);  /* regenerate */ }
     if (existing) {
       this.authToken = existing;
     } else {
       this.authToken = `debug-${randomBytes(16).toString("hex")}`;
-      try { writeFileSync(tokenPath, this.authToken, { encoding: "utf-8", mode: 0o600 }); } catch { /* token is still printed */ }
+      try { writeFileSync(tokenPath, this.authToken, { encoding: "utf-8", mode: 0o600 }); } catch  (__ouroborosErr) { reportError("observability.debug-server", __ouroborosErr);  /* token is still printed */ }
     }
   }
 

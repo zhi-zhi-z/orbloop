@@ -1,3 +1,5 @@
+import { reportError } from "./util/error-report.js";
+
 // =============================================================================
 // Ouroboros REPL — ReAct Engine (Reason → Act → Review)
 // Claude Code-style queryLoop with 5 gates + step tracing
@@ -148,11 +150,11 @@ const DYNAMIC_PROMPT_BUDGET_CHARS = (() => {
 
 /** Append an event to the session transcript (no-op if not initialized). Never throws. */
 function logEvent(type: string, payload: any): void {
-  try { telemetry.recordEvent(type, payload); } catch { /* telemetry must never break the loop */ }
+  try { telemetry.recordEvent(type, payload); } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr);  /* telemetry must never break the loop */ }
   if (!runtimeState.services.transcript) return;
   try {
     runtimeState.services.transcript.append({ eventId: randomUUID(), type: type as any, timestamp: performance.now(), sessionId: runtimeState.sessionId, causalChainId: randomUUID(), payload } as any);
-  } catch { /* transcript must never break the loop */ }
+  } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr);  /* transcript must never break the loop */ }
 }
 
 // ===========================================================================
@@ -531,7 +533,7 @@ function stampOwnerMeta(): void {
     const meta = JSON.parse(readFileSync(mPath, "utf-8")) as Record<string, unknown>;
     meta.owner = { agentId, name: runtimeState.instanceName };
     writeFileSync(mPath, JSON.stringify(meta, null, 2), "utf-8");
-  } catch { /* best-effort — never break boot or rename */ }
+  } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr);  /* best-effort — never break boot or rename */ }
 }
 
 /** Per-session custom role (desktop persona override) loaded from meta.json at
@@ -558,7 +560,7 @@ function stampRoleMeta(): void {
     const meta = JSON.parse(readFileSync(mPath, "utf-8")) as Record<string, unknown>;
     meta.role = role;
     writeFileSync(mPath, JSON.stringify(meta, null, 2), "utf-8");
-  } catch { /* best-effort — never break boot */ }
+  } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr);  /* best-effort — never break boot */ }
 }
 
 /** Per-session token usage persisted in meta.json so the desktop budget dashboard
@@ -575,7 +577,7 @@ function loadPersistentUsage(): void {
       runtimeState.persistentUsage.last = meta.usage.last ?? null;
       if (meta.usage.cost) runtimeState.persistentUsage.cost = { dayKey: meta.usage.cost.dayKey ?? "", dayUsd: Number(meta.usage.cost.dayUsd) || 0, sessionUsd: Number(meta.usage.cost.sessionUsd) || 0 };
     }
-  } catch { /* meta.json may not exist yet — keep zeros */ }
+  } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr);  /* meta.json may not exist yet — keep zeros */ }
 }
 
 function persistUsageMeta(): void {
@@ -584,7 +586,7 @@ function persistUsageMeta(): void {
     const meta = JSON.parse(readFileSync(mPath, "utf-8")) as Record<string, unknown>;
     meta.usage = runtimeState.persistentUsage;
     writeFileSync(mPath, JSON.stringify(meta, null, 2), "utf-8");
-  } catch { /* best-effort — never break a turn */ }
+  } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr);  /* best-effort — never break a turn */ }
 }
 
 /** Runtime instance-name rename (engine `set_instance_name`). Updates the live
@@ -1475,7 +1477,7 @@ function saveSessionState(quiet = false){
   const recentConversation = runtimeState.userInputs.slice(-10).map((inp,i)=>({role:"user",content:inp}));
   const tasks = runtimeState.services.taskRegistry?.getAllTasks?.() ?? [];
   const state = {savedAt:new Date().toISOString(),sessionId: runtimeState.sessionId,model: runtimeState.model,conversationHistory:runtimeState.conversationHistory.slice(-40),userInputs:runtimeState.userInputs.slice(-20),memoryCounts:runtimeState.services.memoryStorage?.counts(),activeAgentCount:runtimeState.activeAgents,ctxUsage: runtimeState.ctxUsage,tokenRate: runtimeState.tokenRate,goal:runtimeState.activeGoal,todos:runtimeState.todoList,tasks};
-  try{writeFileSync(statePath,JSON.stringify(state,null,2),"utf-8");}catch{/* */};
+  try{writeFileSync(statePath,JSON.stringify(state,null,2),"utf-8");}catch (__ouroborosErr) { reportError("repl", __ouroborosErr); /* */};
   if (!quiet) ln(`${A.D}Saved · ourob continue ${runtimeState.sessionId}${A.R}\n`);
 }
 
@@ -1718,7 +1720,7 @@ function writeForkTranscript(newSessionId: string, messages: any[]): void {
     const dir = dataPath("sessions", newSessionId);
     if (!fexists(dir)) mkdirSyncFS(dir, { recursive: true });
     writeFileSync(join(dir, "transcript.jsonl"), events.map((e) => JSON.stringify(e)).join("\n") + (events.length ? "\n" : ""), "utf-8");
-  } catch { /* best-effort — a failed transcript just means the fork starts empty */ }
+  } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr);  /* best-effort — a failed transcript just means the fork starts empty */ }
 }
 
 /** Desktop `checkpoint_create` — mirror of the /checkpoint slash command. */
@@ -1755,7 +1757,7 @@ export function engineRewind(checkpointId: string): { ok: boolean; checkpointId:
     if (!res.success) return { ok: false, checkpointId, messagesRestored: 0, error: res.error || "rewind failed" };
     runtimeState.conversationHistory.length = 0;
     runtimeState.conversationHistory.push(...stateRef.messages);
-    try { saveSessionState(); } catch {}
+    try { saveSessionState(); } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr); }
     return { ok: true, checkpointId, messagesRestored: res.messagesRestored, messages: stateRef.messages, durable: res.durable, ...(res.warning ? { warning: res.warning } : {}) };
   } catch (e: any) {
     return { ok: false, checkpointId, messagesRestored: 0, error: e?.message ?? String(e) };
@@ -1788,7 +1790,7 @@ export function engineClearHistory(sid: string): { ok: boolean; live?: boolean; 
     // Rebuild the file index from the fresh (empty) transcript next time it is
     // asked for — otherwise its byte watermark still points into the archived file.
     resetSessionFileIndex(runtimeState.sessionId);
-    try { saveSessionState(); } catch {}
+    try { saveSessionState(); } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr); }
   }
   return { ok: true, live: own };
 }
@@ -1802,7 +1804,7 @@ function archiveSessionData(sid: string): void {
   for (const name of ["transcript.jsonl", "session-state.json"]) {
     const p = join(dir, name);
     if (fexists(p)) {
-      try { renameSync(p, join(dir, `${name}.bak-${stamp}`)); } catch { /* best-effort */ }
+      try { renameSync(p, join(dir, `${name}.bak-${stamp}`)); } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr);  /* best-effort */ }
     }
   }
   try { writeFileSync(join(dir, "transcript.jsonl"), "", "utf-8"); } catch { /* best-effort */ }

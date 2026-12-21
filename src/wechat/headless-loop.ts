@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // Headless WeChat loop: read-only tool allowlist, explicit per-call timeout +
 // AbortSignal, wall-clock/turn/token budgets, and a hard per-call allowlist
 // check before toolExecutor.execute. This does NOT grant writes/bash to WeChat.
@@ -44,7 +46,7 @@ export function createWechatLoop(deps: WechatLoopDeps): (input: string) => Promi
     history.push({ role: "user", content: input });
     try {
       deps.memoryExtractor?.extract?.({ taskDescription: input, userInput: input, workerResult: "", agentId: "wechat", sessionId: deps.sessionId });
-    } catch { /* memory extraction is best-effort */ }
+    } catch  (__ouroborosErr) { reportError("wechat.headless-loop", __ouroborosErr);  /* memory extraction is best-effort */ }
 
     const messages = history.slice(-30);
     const tools = filterWechatTools(deps.toolRegistry.listAll())

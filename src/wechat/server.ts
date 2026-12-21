@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // WeChat Work (企业微信) Callback Server — shared by REPL and headless bot
 // =============================================================================
@@ -77,7 +79,7 @@ function parseMessage(decrypted: string): WechatMessage {
 // ---- File detection ----
 function dirSnapshot(): Set<string> {
   const s = new Set<string>();
-  try { for (const f of readdirSync(".")) s.add(f); } catch {}
+  try { for (const f of readdirSync(".")) s.add(f); } catch  (__ouroborosErr) { reportError("wechat.server", __ouroborosErr); }
   return s;
 }
 
@@ -86,10 +88,10 @@ function findNewFiles(before: Set<string>): string[] {
   try {
     for (const f of readdirSync(".")) {
       if (!before.has(f) && !f.endsWith(".jsonl") && !f.endsWith(".log") && !f.includes("node_modules") && !f.includes(".git")) {
-        try { if (statSync(f).isFile()) news.push(f); } catch {}
+        try { if (statSync(f).isFile()) news.push(f); } catch  (__ouroborosErr) { reportError("wechat.server", __ouroborosErr); }
       }
     }
-  } catch {}
+  } catch  (__ouroborosErr) { reportError("wechat.server", __ouroborosErr); }
   return news;
 }
 
@@ -154,7 +156,7 @@ async function pushFiles(toUser: string, files: string[]): Promise<void> {
       console.log(`[WeChat] Sent ${mediaType}: ${fp}`);
     } catch (e: any) {
       console.error(`[WeChat] Upload failed for ${fp}:`, e.message);
-      try { await sendText(toUser, `文件 ${fp} 发送失败: ${e.message}`); } catch {}
+      try { await sendText(toUser, `文件 ${fp} 发送失败: ${e.message}`); } catch  (__ouroborosErr) { reportError("wechat.server", __ouroborosErr); }
     }
   }
 }

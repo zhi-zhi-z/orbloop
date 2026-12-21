@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // Model-call error recovery extracted from queryLoop (Phase 7).
 // Classifies provider errors, decides fatal vs recoverable, performs context
 // rollback / exponential backoff / strategy-switch messages and persists the
@@ -102,6 +104,6 @@ export async function recoverFromModelError(input: ModelRecoveryInput): Promise<
   try {
     input.memoryStorage?.write({ fact: `Avoid: ${rootCause}`, category: "correction", scope: `project:${input.sessionId}`, source: { agentId: "coordinator", sessionId: input.sessionId }, confidence: "auto_high" } as any);
     input.memoryStorage?.flushToDisk?.();
-  } catch { /* memory persistence must not mask the original failure */ }
+  } catch  (__ouroborosErr) { reportError("runtime.model-recovery", __ouroborosErr);  /* memory persistence must not mask the original failure */ }
   return { action: "break", recoveryAttempts };
 }

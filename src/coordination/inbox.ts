@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Inbox — cross-instance message passing via the filesystem
 // Messages land in ~/.ouroboros/instances/<target>/inbox/<uuid>.json.
@@ -84,7 +86,7 @@ export class Inbox {
     this.rootDir = rootDir ?? INSTANCES_DIR();
     this.inboxDir = join(this.rootDir, me.sessionId, "inbox");
     this.sender = { sessionId: me.sessionId, name: me.name, device: me.device };
-    try { mkdirSync(this.inboxDir, { recursive: true }); } catch { /* best-effort */ }
+    try { mkdirSync(this.inboxDir, { recursive: true }); } catch  (__ouroborosErr) { reportError("coordination.inbox", __ouroborosErr);  /* best-effort */ }
   }
 
   /** Runtime display-name rename — new outgoing messages carry the new sender name. */
@@ -156,7 +158,7 @@ export class Inbox {
           writeFileSync(join(this.inboxDir, f), JSON.stringify(msg, null, 2), "utf-8");
         }
         out.push(msg);
-      } catch { /* corrupt message — skip */ }
+      } catch  (__ouroborosErr) { reportError("coordination.inbox", __ouroborosErr);  /* corrupt message — skip */ }
     }
     // Chronological; ties (same-ms sends) break on id so the order is stable
     // regardless of readdir order.
@@ -181,7 +183,7 @@ export class Inbox {
       const msg = JSON.parse(readFileSync(p, "utf-8")) as InboxMessage;
       msg.readAt = Date.now();
       writeFileSync(p, JSON.stringify(msg, null, 2), "utf-8");
-    } catch { /* best-effort */ }
+    } catch  (__ouroborosErr) { reportError("coordination.inbox", __ouroborosErr);  /* best-effort */ }
   }
 
   /**
@@ -213,7 +215,7 @@ export class Inbox {
       try {
         m.readAt = Date.now();
         writeFileSync(join(this.inboxDir, `${m.id}.json`), JSON.stringify(m, null, 2), "utf-8");
-      } catch { /* best-effort */ }
+      } catch  (__ouroborosErr) { reportError("coordination.inbox", __ouroborosErr);  /* best-effort */ }
     }
     return msgs.length;
   }

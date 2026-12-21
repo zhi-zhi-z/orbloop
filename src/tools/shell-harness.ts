@@ -105,7 +105,7 @@ function registryGitRoots(): string[] {
             const r = m[1].trim();
             if (r && !roots.includes(r)) roots.push(r);
           }
-        } catch {
+        } catch { 
           // Key absent or reg.exe unavailable — not an error, keep scanning.
         }
       }

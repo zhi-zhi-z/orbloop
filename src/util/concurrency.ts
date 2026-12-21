@@ -1,3 +1,5 @@
+import { reportError } from "./error-report.js";
+
 // Generic bounded-concurrency helper. Extracted from repl.ts so it can be
 // imported and tested against the real implementation (not a copy).
 
@@ -19,7 +21,7 @@ export function withConcurrency<T>(
     const worker = async () => {
       while (next < n) {
         const i = next++; // claimed synchronously — no await gap, no double-claim
-        try { await fn(items[i], i); } catch { /* per-item errors handled inside fn */ }
+        try { await fn(items[i], i); } catch  (__ouroborosErr) { reportError("util.concurrency", __ouroborosErr);  /* per-item errors handled inside fn */ }
         done++;
         if (done === n) resolve();
       }

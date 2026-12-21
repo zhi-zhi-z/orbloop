@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Model Configuration Server — web UI for switching providers and models
 // =============================================================================
@@ -64,7 +66,7 @@ function readEnvKeys(envPath: string): string[] {
       const m = line.match(/^\s*(\w+)\s*=/);
       if (m) keys.push(m[1]);
     }
-  } catch { /* no .env yet */ }
+  } catch  (__ouroborosErr) { reportError("web.config-server", __ouroborosErr);  /* no .env yet */ }
   return keys;
 }
 
@@ -518,8 +520,8 @@ export async function startConfigServer(opts: ConfigServerOptions = {}): Promise
     clearIdle();
     idleTimer = setTimeout(() => {
       idleTimer = null;
-      try { (server as any).closeAllConnections?.(); } catch { /* older Node */ }
-      try { server.close(); } catch { /* already closed */ }
+      try { (server as any).closeAllConnections?.(); } catch  (__ouroborosErr) { reportError("web.config-server", __ouroborosErr);  /* older Node */ }
+      try { server.close(); } catch  (__ouroborosErr) { reportError("web.config-server", __ouroborosErr);  /* already closed */ }
     }, ttlMs);
     idleTimer.unref?.();
   };

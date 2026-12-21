@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Transcript I/O helpers — shared size thresholds and bounded replay reads.
 //
@@ -44,7 +46,7 @@ function parseJsonl(raw: string): OuroborosEvent[] {
   const events: OuroborosEvent[] = [];
   for (const line of raw.split("\n")) {
     if (!line.trim()) continue;
-    try { events.push(JSON.parse(line) as OuroborosEvent); } catch { /* skip malformed line */ }
+    try { events.push(JSON.parse(line) as OuroborosEvent); } catch  (__ouroborosErr) { reportError("session.transcript-io", __ouroborosErr);  /* skip malformed line */ }
   }
   return events;
 }
@@ -96,7 +98,7 @@ export function readTranscriptBounded(
         const prev = Buffer.allocUnsafe(1);
         const pn = readSync(fd, prev, 0, 1, startOffset - 1);
         startsAtLineBoundary = pn === 1 && prev[0] === 0x0a;
-      } catch { /* fall back to skipping the first newline */ }
+      } catch  (__ouroborosErr) { reportError("session.transcript-io", __ouroborosErr);  /* fall back to skipping the first newline */ }
     }
     const nl = chunk.indexOf(0x0a);
     const start = startsAtLineBoundary ? 0 : (nl >= 0 ? nl + 1 : chunk.length);
@@ -112,7 +114,7 @@ export function readTranscriptBounded(
   } catch {
     return { ...empty, totalBytes: total };
   } finally {
-    if (fd !== null) { try { closeSync(fd); } catch { /* ignore */ } }
+    if (fd !== null) { try { closeSync(fd); } catch  (__ouroborosErr) { reportError("session.transcript-io", __ouroborosErr);  /* ignore */ } }
   }
 }
 
@@ -146,7 +148,7 @@ export function countTranscriptLines(path: string): number {
       if (lastByte !== -1 && lastByte !== 0x0a) count++;
       return count;
     } finally {
-      try { closeSync(fd); } catch { /* ignore */ }
+      try { closeSync(fd); } catch  (__ouroborosErr) { reportError("session.transcript-io", __ouroborosErr);  /* ignore */ }
     }
   } catch {
     return 0;

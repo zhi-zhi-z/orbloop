@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Continue-target resolution for `ourob continue <session-id>`.
 //
@@ -41,7 +43,7 @@ export function resolveContinueTarget(
   let ids: string[] = [];
   try {
     ids = readdirSync(sessionsDir).filter((d) => existsSync(join(sessionsDir, d, "meta.json")));
-  } catch { /* no sessions dir */ }
+  } catch  (__ouroborosErr) { reportError("session.continue-target", __ouroborosErr);  /* no sessions dir */ }
 
   let id: string | undefined;
   if (ids.includes(raw)) {
@@ -71,7 +73,7 @@ export function resolveContinueTarget(
         };
       }
     }
-  } catch { /* unreadable/absent blackboard entry = no live owner */ }
+  } catch  (__ouroborosErr) { reportError("session.continue-target", __ouroborosErr);  /* unreadable/absent blackboard entry = no live owner */ }
 
   return { ok: true, id };
 }

@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Knowledge bases — user-curated markdown folders under <dataHome>/knowledge/<name>.
 //
@@ -82,11 +84,11 @@ export function listKnowledge(): KnowledgeBaseInfo[] {
             const st = statSync(join(dir, f.name));
             size = st.size;
             mtime = st.mtimeMs;
-          } catch { /* unreadable file → zeroed stats */ }
+          } catch  (__ouroborosErr) { reportError("knowledge.knowledge", __ouroborosErr);  /* unreadable file → zeroed stats */ }
           return { name: f.name, size, mtime };
         })
         .sort((a, b) => b.mtime - a.mtime);
-    } catch { /* unreadable KB → empty file list */ }
+    } catch  (__ouroborosErr) { reportError("knowledge.knowledge", __ouroborosErr);  /* unreadable KB → empty file list */ }
     out.push({ name: d.name, fileCount: files.length, files });
   }
   out.sort((a, b) => a.name.localeCompare(b.name));

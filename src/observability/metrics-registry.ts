@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Cross-instance telemetry snapshots + aggregate view.
 //
@@ -158,7 +160,7 @@ export function readMetricsSnapshots(instancesDir: string): InstanceMetricsSnaps
       if (!isValidSnapshot(parsed)) continue;
       if (parsed.sessionId !== e.name) continue;
       out.push(parsed);
-    } catch { /* corrupt snapshot — skip */ }
+    } catch  (__ouroborosErr) { reportError("observability.metrics-registry", __ouroborosErr);  /* corrupt snapshot — skip */ }
   }
   return out.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 }
@@ -176,7 +178,7 @@ export function readInstanceRecords(instancesDir: string): Map<string, InstanceR
       const rec = JSON.parse(readFileSync(file, "utf-8")) as InstanceRecord;
       if (!rec || typeof rec.sessionId !== "string") continue;
       map.set(rec.sessionId, rec);
-    } catch { /* corrupt record — skip */ }
+    } catch  (__ouroborosErr) { reportError("observability.metrics-registry", __ouroborosErr);  /* corrupt record — skip */ }
   }
   return map;
 }
@@ -349,8 +351,8 @@ export function pruneStaleMetrics(
       try {
         const dir = join(instancesDir, snap.sessionId);
         if (readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true });
-      } catch { /* keep dir if inbox/etc still there */ }
-    } catch { /* best-effort */ }
+      } catch  (__ouroborosErr) { reportError("observability.metrics-registry", __ouroborosErr);  /* keep dir if inbox/etc still there */ }
+    } catch  (__ouroborosErr) { reportError("observability.metrics-registry", __ouroborosErr);  /* best-effort */ }
   }
   return pruned;
 }

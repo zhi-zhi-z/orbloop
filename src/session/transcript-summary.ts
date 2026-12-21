@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Transcript Summary — bounded display metadata for a session transcript
 // Extracted from the engine's listSessions so group_inspect and the desktop
@@ -54,7 +56,7 @@ export function readTranscriptSummary(tPath: string): TranscriptSummary {
         if (!text) continue;
         if (!firstUser) firstUser = text;
         lastUser = text;
-      } catch { /* skip malformed line */ }
+      } catch  (__ouroborosErr) { reportError("session.transcript-summary", __ouroborosErr);  /* skip malformed line */ }
     }
     summary.title = firstUser.slice(0, 40);
     summary.preview = lastUser.slice(0, 80);

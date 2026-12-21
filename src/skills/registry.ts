@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Skill Registry — Discovery, loading, conflict resolution, hot-reload
 // =============================================================================
@@ -338,7 +340,7 @@ export class SkillRegistry {
    */
   close(): void {
     for (const stop of this.watchClosers.splice(0)) {
-      try { stop(); } catch { /* best-effort */ }
+      try { stop(); } catch  (__ouroborosErr) { reportError("skills.registry", __ouroborosErr);  /* best-effort */ }
     }
   }
 

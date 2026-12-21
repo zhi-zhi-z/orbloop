@@ -1,3 +1,5 @@
+import { reportError } from "../../util/error-report.js";
+
 // =============================================================================
 // OpenClawAdapter — Parses ClawHub / agentskills.io skill format
 // OpenClaw skills use JSON manifest + instruction files
@@ -29,7 +31,7 @@ export class OpenClawAdapter implements SkillAdapter {
           const manifest = JSON.parse(readFileSync(manifestPath, "utf-8")) as OpenClawManifest;
           const contract = this.buildContract(manifest, path);
           if (contract) contracts.push(contract);
-        } catch { /* */ }
+        } catch  (__ouroborosErr) { reportError("skills.adapters.openclaw", __ouroborosErr);  /* */ }
       }
     }
 
@@ -46,11 +48,11 @@ export class OpenClawAdapter implements SkillAdapter {
               const manifest = JSON.parse(readFileSync(mp, "utf-8")) as OpenClawManifest;
               const contract = this.buildContract(manifest, subDir);
               if (contract) contracts.push(contract);
-            } catch { /* */ }
+            } catch  (__ouroborosErr) { reportError("skills.adapters.openclaw", __ouroborosErr);  /* */ }
           }
         }
       }
-    } catch { /* */ }
+    } catch  (__ouroborosErr) { reportError("skills.adapters.openclaw", __ouroborosErr);  /* */ }
 
     return contracts;
   }
@@ -65,7 +67,7 @@ export class OpenClawAdapter implements SkillAdapter {
 
     // Load instructions file if present
     if (existsSync(instructionsFile)) {
-      try { systemPrompt = readFileSync(instructionsFile, "utf-8"); } catch { /* */ }
+      try { systemPrompt = readFileSync(instructionsFile, "utf-8"); } catch  (__ouroborosErr) { reportError("skills.adapters.openclaw", __ouroborosErr);  /* */ }
     }
 
     return {

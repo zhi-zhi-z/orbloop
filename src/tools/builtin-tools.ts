@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Ouroboros Built-in Tools — Claude Code-compatible toolset (~20 tools)
 // Each tool has: fqn, description, parameters, risk, permissions, result budget
@@ -118,7 +120,7 @@ function nodeGrepLines(opts: {
         const text = readFileSync(p, "utf-8");
         if (text.includes("\u0000")) return; // binary
         scanText(p, text);
-      } catch { /* unreadable */ }
+      } catch  (__ouroborosErr) { reportError("tools.builtin-tools", __ouroborosErr);  /* unreadable */ }
     } else if (st.isDirectory()) {
       if (GREP_SKIP_DIRS.has(p.split(/[\\/]/).pop() || "")) return;
       let entries;
@@ -399,7 +401,7 @@ export const builtinTools: any[] = [
           if (existing + contentBytes > limit) {
             return { success: false, output: "", error: `Appended file would be too large (${existing + contentBytes} bytes; limit ${limit}).` };
           }
-        } catch { /* new file */ }
+        } catch  (__ouroborosErr) { reportError("tools.builtin-tools", __ouroborosErr);  /* new file */ }
       }
       try { const dir = resolve(p, ".."); if (!existsSync(dir)) mkdirSync(dir, { recursive: true }); const flag = a.append ? "a" : "w"; writeFileSync(p, content, { encoding: "utf-8", flag }); const size = statSync(p).size; const preview = content.split("\n").slice(0, 3).join("\n"); return { success: true, output: `Written ${size} bytes to ${p}\nPreview:\n${preview}`, modifiedFiles: [p] }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
 
@@ -532,9 +534,9 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
         const forceKill = () => {
           if (child.killed) return;
           if (process.platform === "win32" && child.pid) {
-            try { execSync(`taskkill /F /T /PID ${child.pid} 2>nul`, { timeout: 5000, env: shellEnv() }); } catch {}
+            try { execSync(`taskkill /F /T /PID ${child.pid} 2>nul`, { timeout: 5000, env: shellEnv() }); } catch  (__ouroborosErr) { reportError("tools.builtin-tools", __ouroborosErr); }
           } else {
-            try { child.kill("SIGKILL"); } catch {}
+            try { child.kill("SIGKILL"); } catch  (__ouroborosErr) { reportError("tools.builtin-tools", __ouroborosErr); }
           }
         };
 
@@ -667,7 +669,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
 
   // ---- ouroboros:view ----
   { fqn: "ouroboros:view", description: "Browse directory tree with depth control and exclude patterns.", parameters: [{ name: "path", type: T, required: true, description: "Directory path" }, { name: "depth", type: N, required: false, description: "Max depth (default 3)" }, { name: "showHidden", type: B, required: false, description: "Show hidden files" }], defaultVisibility: "all", dangerous: false, source: "builtin",
-    execute: async (a: any, ctx?: any) => { const gate = await guardRead(a.path as string || ".", ctx); if (gate) return { success: false, output: "", error: gate }; const maxDepth = a.depth as number || 3; const showHidden = a.showHidden as boolean || false; const results: string[] = []; const exclude = new Set(["node_modules", ".git", ".ouroboros", "dist"]); function walk(dir: string, prefix: string, depth: number) { if (depth > maxDepth || results.length > 100) return; try { const entries = readdirSync(dir, { withFileTypes: true }); for (const e of entries) { if (!showHidden && e.name.startsWith(".")) continue; if (exclude.has(e.name)) continue; const isDir = e.isDirectory(); const label = isDir ? "📁" : (isBinaryFile(e.name) ? "📦" : "📄"); results.push(`${prefix}${label} ${e.name}${isDir ? "/" : ""}`); if (isDir && depth < maxDepth) walk(join(dir, e.name), prefix + "  ", depth + 1); } } catch {} } walk(a.path as string || ".", "", 0); return { success: true, output: results.slice(0, 100).join("\n") || "Empty directory" }; } },
+    execute: async (a: any, ctx?: any) => { const gate = await guardRead(a.path as string || ".", ctx); if (gate) return { success: false, output: "", error: gate }; const maxDepth = a.depth as number || 3; const showHidden = a.showHidden as boolean || false; const results: string[] = []; const exclude = new Set(["node_modules", ".git", ".ouroboros", "dist"]); function walk(dir: string, prefix: string, depth: number) { if (depth > maxDepth || results.length > 100) return; try { const entries = readdirSync(dir, { withFileTypes: true }); for (const e of entries) { if (!showHidden && e.name.startsWith(".")) continue; if (exclude.has(e.name)) continue; const isDir = e.isDirectory(); const label = isDir ? "📁" : (isBinaryFile(e.name) ? "📦" : "📄"); results.push(`${prefix}${label} ${e.name}${isDir ? "/" : ""}`); if (isDir && depth < maxDepth) walk(join(dir, e.name), prefix + "  ", depth + 1); } } catch  (__ouroborosErr) { reportError("tools.builtin-tools", __ouroborosErr); } } walk(a.path as string || ".", "", 0); return { success: true, output: results.slice(0, 100).join("\n") || "Empty directory" }; } },
 
   // ---- ouroboros:git ----
   { fqn: "ouroboros:git", description: "Git read-only queries: status, diff, log, branch, show. Write subcommands are blocked; args are parsed as argv (no shell).", parameters: [{ name: "subcommand", type: T, required: true, description: "status, diff, log, branch, or show" }, { name: "args", type: T, required: false, description: "Extra git arguments (read-only flags only)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
@@ -770,7 +772,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       }
       try {
         const headers: Record<string, string> = { "User-Agent": "Ouroboros/1.0" };
-        if (a.headers) { try { const h = JSON.parse(a.headers as string); if (h && typeof h === "object" && !Array.isArray(h)) Object.assign(headers, h); } catch {} }
+        if (a.headers) { try { const h = JSON.parse(a.headers as string); if (h && typeof h === "object" && !Array.isArray(h)) Object.assign(headers, h); } catch  (__ouroborosErr) { reportError("tools.builtin-tools", __ouroborosErr); } }
         const r = await safeFetchText(url, { method, headers, body: a.body as string | undefined, timeoutMs: 15000, maxChars: 400_000 });
         if (!r.ok) return { success: false, output: "", error: r.error };
         return { success: true, output: sanitizeExternal(`HTTP ${r.status}\n${trunc(r.text, 50000)}`, "web") };

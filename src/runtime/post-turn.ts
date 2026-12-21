@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Post-turn side effects — extracted from queryLoop (Phase 2).
 //
@@ -68,7 +70,7 @@ export function runPostTurn(input: PostTurnInput): PostTurnResult {
         learned = { action: plan.action, trigger: plan.trigger, steps };
         input.logRecipe?.(learned);
       }
-    } catch { /* auto-learn is best-effort */ }
+    } catch  (__ouroborosErr) { reportError("runtime.post-turn", __ouroborosErr);  /* auto-learn is best-effort */ }
   }
 
   // Clear todos if all done (task complete, not casual chat).
@@ -91,19 +93,19 @@ export function runPostTurn(input: PostTurnInput): PostTurnResult {
           const g = input.groups.getGroup(input.myGroupContext.groupId);
           const l = g?.members.find((m: any) => m.role === "lead");
           if (l?.sessionId) lead = { sessionId: l.sessionId, name: l.name };
-        } catch { /* no group record → no CC */ }
+        } catch  (__ouroborosErr) { reportError("runtime.post-turn", __ouroborosErr);  /* no group record → no CC */ }
       }
       const plan = planAutoReceipt({ role, selfSessionId: input.sessionId, peers: pendingWakePeers, lead });
       for (const { peer, kind } of plan.peerReplies) {
         const r = input.inbox.send(peer.sessionId, replyText, kind);
         if (r.ok) {
-          try { input.emitEngine({ type: "peer_message", direction: "out", peerName: peer.name, peerSessionId: peer.sessionId, text: replyText, kind }); } catch { /* best-effort */ }
+          try { input.emitEngine({ type: "peer_message", direction: "out", peerName: peer.name, peerSessionId: peer.sessionId, text: replyText, kind }); } catch  (__ouroborosErr) { reportError("runtime.post-turn", __ouroborosErr);  /* best-effort */ }
         }
       }
       if (plan.ccLead) {
         const cc = input.inbox.send(plan.ccLead.sessionId, replyText, plan.ccLead.kind);
         if (cc.ok) {
-          try { input.emitEngine({ type: "peer_message", direction: "out", peerName: plan.ccLead.name, peerSessionId: plan.ccLead.sessionId, text: replyText, kind: plan.ccLead.kind }); } catch { /* best-effort */ }
+          try { input.emitEngine({ type: "peer_message", direction: "out", peerName: plan.ccLead.name, peerSessionId: plan.ccLead.sessionId, text: replyText, kind: plan.ccLead.kind }); } catch  (__ouroborosErr) { reportError("runtime.post-turn", __ouroborosErr);  /* best-effort */ }
         }
       }
     }

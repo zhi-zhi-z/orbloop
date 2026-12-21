@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Auto-Verify (P0-3) — runs after file edits to catch compile/lint errors.
 // Feeds failures back to the model so it can self-repair (the "repair loop").
@@ -63,7 +65,7 @@ export async function autoVerify(workDir: string, modifiedFiles: string[]): Prom
         errors: (stdout || "").split("\n").map((l) => l.trim()).filter((l) => /error/i.test(l)).slice(0, 15),
       };
     }
-  } catch { /* no package.json — nothing to run */ }
+  } catch  (__ouroborosErr) { reportError("verify.auto-verify", __ouroborosErr);  /* no package.json — nothing to run */ }
 
   return { ran: false, pass: true, summary: "", errors: [] };
 }

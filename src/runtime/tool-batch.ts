@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Tool batch — extracted from queryLoop's ACT phase (Phase 4).
 //
@@ -108,7 +110,7 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
       try {
         const g0 = input.groups.getGroup(input.myGroupContext.groupId);
         if (g0 && !input.groups.groupPolicy(g0).allowMessageOthers) blocked = true;
-      } catch { /* corrupt group — treat as open */ }
+      } catch  (__ouroborosErr) { reportError("runtime.tool-batch", __ouroborosErr);  /* corrupt group — treat as open */ }
     }
     // Autonomous turns: any tool outside the restricted set is HARD-denied at
     // the plan level (no permission prompt — an unattended agent must not nag).
@@ -173,7 +175,7 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
         input.setTodoList([]);
         input.setActiveGoal("");
         input.setGoalRow(null);
-        try { input.emitEngine({ type: "todo", todos: [] }); } catch { /* desktop event is best-effort */ }
+        try { input.emitEngine({ type: "todo", todos: [] }); } catch  (__ouroborosErr) { reportError("runtime.tool-batch", __ouroborosErr);  /* desktop event is best-effort */ }
         r = { success: true, output: `Task ${turn.finishStatus === "blocked" ? "blocked" : "finished"}: ${turn.finishSummary}` };
       } else {
         const taskAborts = new Set<() => void>();
@@ -207,7 +209,7 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
               input.logEvent("FILE_WRITTEN", { toolCallId: item.tc.id, op: ch.op, path: ch.abs });
               input.emitEngine({ type: "file_written", sessionId: input.sessionId, path: ch.abs, name: ch.abs.split(/[\\/]/).pop() || ch.abs, size: ch.size, mtimeMs: ch.mtimeMs, op: ch.op, kind: classifyKind(ch.abs), toolCallId: item.tc.id });
             }
-          } catch { /* bash tree-diff is best-effort — never break tool execution */ }
+          } catch  (__ouroborosErr) { reportError("runtime.tool-batch", __ouroborosErr);  /* bash tree-diff is best-effort — never break tool execution */ }
         }
       }
       results[index] = r;
@@ -239,7 +241,7 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
             if (st.isFile()) {
               input.emitEngine({ type: "file_written", sessionId: input.sessionId, path: abs, name: abs.split(/[\\/]/).pop() || abs, size: st.size, mtimeMs: st.mtimeMs, op: _op, kind: classifyKind(abs), toolCallId: tc.id });
             }
-          } catch { /* file vanished between write and record — nothing to index */ }
+          } catch  (__ouroborosErr) { reportError("runtime.tool-batch", __ouroborosErr);  /* file vanished between write and record — nothing to index */ }
         }
       }
       // Bash: a successful shell command can produce/update files without ever
@@ -253,7 +255,7 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
           for (const eff of registerBashCommand(input.sessionId, tc.args.command, _cwd, tc.id)) {
             input.emitEngine({ type: "file_written", sessionId: input.sessionId, path: eff.path, name: eff.name, size: eff.size, mtimeMs: eff.mtimeMs, op: eff.op, kind: eff.kind, toolCallId: tc.id });
           }
-        } catch { /* bash file indexing is best-effort — never break the loop */ }
+        } catch  (__ouroborosErr) { reportError("runtime.tool-batch", __ouroborosErr);  /* bash file indexing is best-effort — never break the loop */ }
       }
     }
 
@@ -277,8 +279,8 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
               input.taskRegistry?.updateStatus(String(currentStep.id), "failed", undefined, "auto-verify failed twice");
               input.logEvent("AUTO_VERIFY_BLOCKED", { step: currentStep.id, content: currentStep.content, summary: vres.summary });
               blocked = true;
-              try { input.saveSessionState(true); } catch { /* best-effort */ }
-              try { input.emitEngine({ type: "todo", todos: liveTodos.map((t: any) => ({ id: t.id, content: t.content, status: t.status })) }); } catch { /* best-effort */ }
+              try { input.saveSessionState(true); } catch  (__ouroborosErr) { reportError("runtime.tool-batch", __ouroborosErr);  /* best-effort */ }
+              try { input.emitEngine({ type: "todo", todos: liveTodos.map((t: any) => ({ id: t.id, content: t.content, status: t.status })) }); } catch  (__ouroborosErr) { reportError("runtime.tool-batch", __ouroborosErr);  /* best-effort */ }
             }
           }
           const stepNote = blocked
@@ -292,7 +294,7 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
           turn.verifyStepKey = "";
           input.onVerifyPass(vres);
         }
-      } catch { /* never break the loop on verify failure */ }
+      } catch  (__ouroborosErr) { reportError("runtime.tool-batch", __ouroborosErr);  /* never break the loop on verify failure */ }
     }
 
     stopSpinner();
@@ -300,7 +302,7 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
     input.setToolAbortGlobal(null);
     return { modifiedFiles, results };
   } catch (e) {
-    try { stopSpinner(); } catch { /* best-effort */ }
+    try { stopSpinner(); } catch  (__ouroborosErr) { reportError("runtime.tool-batch", __ouroborosErr);  /* best-effort */ }
     input.setToolAbortGlobal(null);
     throw e;
   }

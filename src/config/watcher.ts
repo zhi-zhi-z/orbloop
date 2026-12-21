@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Ouroboros Config Watcher — Hot reload via fs.watch
 // Emits CONFIG_RELOAD events when project/user config files change.
@@ -67,7 +69,7 @@ export function stopConfigWatching(): void {
   for (const watcher of watchers) {
     try {
       watcher.close();
-    } catch {
+    } catch  (__ouroborosErr) { reportError("config.watcher", __ouroborosErr); 
       // ignore
     }
   }

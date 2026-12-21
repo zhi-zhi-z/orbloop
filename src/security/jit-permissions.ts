@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // JIT Permissions — Time-limited signed permission tokens (Phase 6)
 // =============================================================================
@@ -110,7 +112,7 @@ export class JitPermissionManager {
   private persistToken(token: JitToken): void {
     try {
       appendFileSync(this.tokensPath, JSON.stringify(token) + "\n", "utf-8");
-    } catch { /* non-critical */ }
+    } catch  (__ouroborosErr) { reportError("security.jit-permissions", __ouroborosErr);  /* non-critical */ }
   }
 
   private loadTokens(): void {
@@ -123,8 +125,8 @@ export class JitPermissionManager {
           if (token.expiresAt > Date.now()) {
             this.tokens.set(token.tokenId, token);
           }
-        } catch { /* skip invalid */ }
+        } catch  (__ouroborosErr) { reportError("security.jit-permissions", __ouroborosErr);  /* skip invalid */ }
       }
-    } catch { /* */ }
+    } catch  (__ouroborosErr) { reportError("security.jit-permissions", __ouroborosErr);  /* */ }
   }
 }

@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Workflow Registry — YAML loading + static validation (Phase 6+)
 // =============================================================================
@@ -127,7 +129,7 @@ export class WorkflowRegistry {
           warnings,
         });
       }
-    } catch { /* directory read error */ }
+    } catch  (__ouroborosErr) { reportError("workflows.registry", __ouroborosErr);  /* directory read error */ }
   }
 
   private validate(def: WorkflowDefinition): string[] {

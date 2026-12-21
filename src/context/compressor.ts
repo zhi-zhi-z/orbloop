@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Context Compressor — 2-layer compression pipeline
 //
@@ -377,7 +379,7 @@ function applyLayer1(messages: FormattedMessage[], offloadDir?: string): Layer1O
         mkdirSync(offloadDir, { recursive: true });
         writeFileSync(blobPath, msg.content, "utf-8");
         content += `\n\n[完整输出已保存至 ${blobPath}]`;
-      } catch { /* offload is best-effort — never break compression */ }
+      } catch  (__ouroborosErr) { reportError("context.compressor", __ouroborosErr);  /* offload is best-effort — never break compression */ }
     }
     return { ...msg, content };
   });
@@ -791,7 +793,7 @@ function archiveOriginalMessages(messages: FormattedMessage[]): void {
       JSON.stringify({ archivedAt: Date.now(), messageCount: messages.length, messages }) + "\n",
       "utf-8",
     );
-  } catch {
+  } catch  (__ouroborosErr) { reportError("context.compressor", __ouroborosErr); 
     /* archival is best-effort — compaction must still proceed */
   }
 }

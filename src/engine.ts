@@ -1,3 +1,5 @@
+import { reportError } from "./util/error-report.js";
+
 // =============================================================================
 // src/engine.ts — headless engine entry for the desktop client (Electron).
 //
@@ -256,7 +258,7 @@ async function pumpQuery(handle: EngineHandle): Promise<void> {
     await finalizeQuery(q.text, text);
     emit({ type: "done", id: q.id, text, cancelled, source: q.source });
   } catch (e: any) {
-    try { await finalizeQuery(q.text, ""); } catch {}
+    try { await finalizeQuery(q.text, ""); } catch  (__ouroborosErr) { reportError("engine", __ouroborosErr); }
     emit({ type: "error", id: q.id, message: String(e?.message ?? e) });
   } finally {
     queryBusy = false;
@@ -294,9 +296,9 @@ function listSessions(): Array<{ id: string; title: string; createdAt: string | 
       if (m.owner && typeof m.owner.agentId === "string" && typeof m.owner.name === "string") {
         owner = { agentId: m.owner.agentId, name: m.owner.name };
       }
-    } catch { /* keep defaults */ }
+    } catch  (__ouroborosErr) { reportError("engine", __ouroborosErr);  /* keep defaults */ }
     let updatedAt: string | null = null;
-    try { updatedAt = existsSync(tPath) ? new Date(statSync(tPath).mtimeMs).toISOString() : null; } catch {}
+    try { updatedAt = existsSync(tPath) ? new Date(statSync(tPath).mtimeMs).toISOString() : null; } catch  (__ouroborosErr) { reportError("engine", __ouroborosErr); }
     // Skip sessions with no user content at all (every engine boot creates an empty
     // session dir; they have nothing to preview or resume and would clutter the list).
     if (sum.msgCount === 0 && !sum.title && !sum.preview) continue;
@@ -854,7 +856,7 @@ async function serve(handle: EngineHandle): Promise<void> {
         break;
       }
       case "exit":
-        try { await finalizeQuery("", ""); } catch {}
+        try { await finalizeQuery("", ""); } catch  (__ouroborosErr) { reportError("engine", __ouroborosErr); }
         process.exit(0);
         break;
       default:
@@ -862,7 +864,7 @@ async function serve(handle: EngineHandle): Promise<void> {
     }
   }
   // stdin EOF → the desktop closed the pipe → exit gracefully.
-  try { await finalizeQuery("", ""); } catch {}
+  try { await finalizeQuery("", ""); } catch  (__ouroborosErr) { reportError("engine", __ouroborosErr); }
   process.exit(0);
 }
 

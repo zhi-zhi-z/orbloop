@@ -2,6 +2,23 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.14.0] — 2026-12-21
+
+### Empty-catch policy wave 3: all non-repl modules instrumented
+
+- **138 empty catches converted to `reportError`** across 45 `src` modules (all non-repl modules + 11 persistence-related `repl.ts` catches); 6 expected-benign catches deliberately kept silent:
+  - `tools/shell-harness.ts` reg.exe Git-for-Windows probes (absent registry key is normal);
+  - `coordination/file-lock.ts` cleanup/legacy-JSON read catches (critical acquire failures already throw since v1.10).
+- Empty-catch AST count: **198 → 66** (59 in `repl.ts`, 5 file-lock, 1 shell-harness, 1 error-report's own non-throwing guard); `npm run audit:catches` baseline lowered to **66**; CI comment updated.
+- Repl catches now reporting include: transcript append, telemetry, meta owner/role/usage persistence, state snapshot write, fork transcript write, saveSessionState after rewind/clear, transcript archive rename.
+- Noise check: full test suite emits only 12 `[ouroboros:error]` lines total (mostly deliberate resume/concurrency/post-turn error paths); expected registry probes are not spammed.
+- Still open: 59 repl UI/optional catches, WeChat full shared runtime, classifier parsing/OS boundary, RuntimeState DI, shell secret/TLS.
+
+### Verification
+
+- `tests2`: 474 tests / 474 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass.
+- Coverage: **78.88% lines / 75.31% branches / 75.58% functions**; **35** module gates; mutation 11/11 killed.
+
 ## [1.13.0] — 2026-12-21
 
 ### Empty-catch policy wave 2: non-fatal failures become observable

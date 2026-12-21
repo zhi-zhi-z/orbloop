@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Group budget ledger — a tiny append-only JSONL under groups/<id>/ so every
 // member instance shares the same rolling-hour turn/token budget. Per-process
@@ -32,7 +34,7 @@ export function recordGroupSpend(groupId: string, sessionId: string, tokens: num
       appendFileSync(path, JSON.stringify({ at: now, sessionId, tokens: Math.max(0, Math.floor(tokens)) }) + "\n", "utf-8");
     });
     if (statSync(path).size > COMPACT_THRESHOLD_BYTES) compactGroupLedger(groupId, now);
-  } catch { /* best-effort */ }
+  } catch  (__ouroborosErr) { reportError("coordination.group-budget", __ouroborosErr);  /* best-effort */ }
 }
 
 /**
@@ -52,7 +54,7 @@ export function compactGroupLedger(groupId: string, now: number = Date.now()): {
       try {
         const r = JSON.parse(line) as GroupSpendRecord;
         if (Number.isFinite(r?.at) && r.at > cutoff) keep.push({ at: r.at, sessionId: String(r.sessionId ?? ""), tokens: Math.max(0, Number(r.tokens) || 0) });
-      } catch { /* drop malformed */ }
+      } catch  (__ouroborosErr) { reportError("coordination.group-budget", __ouroborosErr);  /* drop malformed */ }
     }
     const removed = lines.length - keep.length;
     if (removed > 0) {
@@ -80,8 +82,8 @@ export function groupSpendLastHour(groupId: string, now: number = Date.now()): {
         if (!Number.isFinite(r?.at) || r.at <= cutoff) continue;
         turns++;
         tokens += Math.max(0, Number(r.tokens) || 0);
-      } catch { /* skip malformed line */ }
+      } catch  (__ouroborosErr) { reportError("coordination.group-budget", __ouroborosErr);  /* skip malformed line */ }
     }
-  } catch { /* unreadable ledger = zero spend */ }
+  } catch  (__ouroborosErr) { reportError("coordination.group-budget", __ouroborosErr);  /* unreadable ledger = zero spend */ }
   return { turns, tokens };
 }

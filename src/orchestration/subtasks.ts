@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Subtask Registry (P1-B) — background workers + ticket polling
 // The coordinator delegates independent subtasks to isolated workers that run
@@ -155,7 +157,7 @@ export class SubtaskRegistry {
       state.status = "failed";
       state.error = "cancelled";
       state.completedAt = Date.now();
-      try { control.ac.abort(); } catch { /* already aborted */ }
+      try { control.ac.abort(); } catch  (__ouroborosErr) { reportError("orchestration.subtasks", __ouroborosErr);  /* already aborted */ }
       this.controls.delete(state.ticketId);
       cancelled++;
     }
@@ -191,7 +193,7 @@ export class SubtaskRegistry {
     const timeoutMs = this.deps.timeoutMs ?? 120_000;
     const timer = setTimeout(() => {
       if (!control.cancelled) {
-        try { control.ac.abort(); } catch { /* already aborted */ }
+        try { control.ac.abort(); } catch  (__ouroborosErr) { reportError("orchestration.subtasks", __ouroborosErr);  /* already aborted */ }
       }
     }, timeoutMs);
     const maxTurns = ticketMaxTurns ?? this.deps.maxTurns ?? 6;
@@ -275,9 +277,9 @@ export class SubtaskRegistry {
           let killer: (() => void) | undefined;
           const onAbort = (cb: () => void): void => {
             killer = cb;
-            if (signal.aborted) { try { cb(); } catch { /* killer must not throw */ } }
+            if (signal.aborted) { try { cb(); } catch  (__ouroborosErr) { reportError("orchestration.subtasks", __ouroborosErr);  /* killer must not throw */ } }
           };
-          const onSignalAbort = (): void => { if (killer) { try { killer(); } catch { /* ignore */ } } };
+          const onSignalAbort = (): void => { if (killer) { try { killer(); } catch  (__ouroborosErr) { reportError("orchestration.subtasks", __ouroborosErr);  /* ignore */ } } };
           signal.addEventListener("abort", onSignalAbort, { once: true });
 
           let r: { success: boolean; output: string; error?: string } | null;

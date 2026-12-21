@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Session-Level Auto-Learn (P3)
 // At session end the whole conversation is summarized by an LLM into reusable
@@ -97,7 +99,7 @@ function parseSessionRecipes(llmText: string): SessionRecipeCandidate[] {
     try {
       parsed = JSON.parse(candidate.trim());
       if (parsed) break;
-    } catch {
+    } catch  (__ouroborosErr) { reportError("recipes.session-learn", __ouroborosErr); 
       /* try next form */
     }
   }

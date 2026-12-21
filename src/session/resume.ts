@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Session Resume — Rebuild session state from transcript (Phase 4)
 // =============================================================================
@@ -45,7 +47,7 @@ export function resumeSession(
   let meta: any = {};
   try {
     meta = JSON.parse(readFileSync(metaPath, "utf-8"));
-  } catch { /* continue */ }
+  } catch  (__ouroborosErr) { reportError("session.resume", __ouroborosErr);  /* continue */ }
 
   // Replay transcript to rebuild messages (bounded to the tail window for huge
   // transcripts; truncation is surfaced below instead of pretending it is full).
@@ -168,7 +170,7 @@ export function resumeSession(
         `External changes detected since last session: ${changedFiles.length} file(s) modified.`,
       );
     }
-  } catch {
+  } catch  (__ouroborosErr) { reportError("session.resume", __ouroborosErr); 
     // Not a git repo or git not available — skip
   }
 

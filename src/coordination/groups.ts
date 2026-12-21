@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Groups — 代理组 registry + cross-group policy (the "组织架构图" + "门禁制度")
 //
@@ -133,7 +135,7 @@ function writeGroup(g: AgentGroup): void {
     } catch (e) {
       lastErr = e;
       if (attempt < 5) {
-        try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1)); } catch { /* no sync sleep */ }
+        try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1)); } catch  (__ouroborosErr) { reportError("coordination.groups", __ouroborosErr);  /* no sync sleep */ }
       }
     }
   }
@@ -237,7 +239,7 @@ export function createGroup(input: {
       const tmp = `${descriptionPath}.tmp`;
       writeFileSync(tmp, input.descriptionFile.content, "utf-8");
       renameSync(tmp, descriptionPath);
-    } catch { /* best-effort file write */ }
+    } catch  (__ouroborosErr) { reportError("coordination.groups", __ouroborosErr);  /* best-effort file write */ }
   }
   return readGroup(id) ?? g;
 }
@@ -413,7 +415,7 @@ export function setGroupWorkspace(id: string, dir: string): AgentGroup | null {
       if (root) meta.workspaceRoot = root;
       else delete meta.workspaceRoot;
       writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf-8");
-    } catch { /* one unreadable meta must not block the rest */ }
+    } catch  (__ouroborosErr) { reportError("coordination.groups", __ouroborosErr);  /* one unreadable meta must not block the rest */ }
   }
   return updated;
 }

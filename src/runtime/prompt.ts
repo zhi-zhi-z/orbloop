@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Turn prompt preparation — extracted from queryLoop (Phase 2).
 //
@@ -149,7 +151,7 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
           isReply: m.type === "reply",
           noteId: m.id,
         });
-      } catch { /* peer event is best-effort */ }
+      } catch  (__ouroborosErr) { reportError("runtime.prompt", __ouroborosErr);  /* peer event is best-effort */ }
     }
     // Newest-first so a budget truncation drops the OLDEST messages, never the
     // latest task/result that actually woke this turn.
@@ -200,7 +202,7 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
       }
     } catch { groupSection = ""; }
     if (groupSection || inSection) coordinationSection = groupSection + inSection;
-  } catch { /* coordination must never break the loop */ }
+  } catch  (__ouroborosErr) { reportError("runtime.prompt", __ouroborosErr);  /* coordination must never break the loop */ }
   // Ephemeral context summary from conversation history
   const recentMsgs = conversationHistory.filter((m: any) => m.role === "user" || m.role === "assistant").slice(-6);
   const contextNote = recentMsgs.length > 0 ? "\n## Recent Conversation (this session)\n" + recentMsgs.map((m: any) => `- ${m.role === "user" ? "◇ You" : "◆ Agent"}: ${slicePairSafe(textOf(m.content), 0, 120)}`).join("\n") : "";

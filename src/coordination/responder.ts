@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Responder — background auto-reply to cross-instance questions
 // Every idle Ouroboros instance runs one Responder. When another instance sends
@@ -115,7 +117,7 @@ export class Responder {
       this.deps.inbox.markMessageRead(ask.id);
       const reply = (await this.answer(ask)).trim().slice(0, 4000) || FALLBACK_REPLY;
       if (ask.thread) this.deps.inbox.sendReply(ask.from.sessionId, ask.thread, reply);
-    } catch { /* never throw into the app */ } finally {
+    } catch  (__ouroborosErr) { reportError("coordination.responder", __ouroborosErr);  /* never throw into the app */ } finally {
       this.processing = false;
     }
   }
@@ -161,7 +163,7 @@ export class Responder {
       for (const tc of toolCalls) {
         const fqn = desanitizeToolName(tc.name);
         let r: ResponderToolResult = { success: false, output: "", error: "tool unavailable" };
-        try { r = await this.deps.executeTool(fqn, tc.args); } catch { /* tool error → report */ }
+        try { r = await this.deps.executeTool(fqn, tc.args); } catch  (__ouroborosErr) { reportError("coordination.responder", __ouroborosErr);  /* tool error → report */ }
         messages.push({
           role: "tool",
           content: (r.success ? r.output : `Error: ${r.error ?? "unknown"}`).slice(0, 8000),

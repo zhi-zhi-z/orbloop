@@ -1,3 +1,5 @@
+import { reportError } from "../util/error-report.js";
+
 // =============================================================================
 // Session File Index — which files did this conversation produce / touch?
 //
@@ -433,7 +435,7 @@ function scanUserAttachMarkers(map: Map<string, Entry>, text: string): number {
       if (isSystemWriteBlocked(abs)) continue;
       mergeEntry(map, canon(abs), abs, "attach", undefined, false, true);
       n++;
-    } catch { /* unreadable marker — ignore */ }
+    } catch  (__ouroborosErr) { reportError("session.file-index", __ouroborosErr);  /* unreadable marker — ignore */ }
   }
   return n;
 }
@@ -678,7 +680,7 @@ export function scanSessionTranscript(sessionId: string, transcriptPath: string)
             mergeEntry(map, canon(abs), abs, opRaw, tcId, false);
             added++;
           }
-        } catch { /* file deleted before rebuild — drop, list() would anyway */ }
+        } catch  (__ouroborosErr) { reportError("session.file-index", __ouroborosErr);  /* file deleted before rebuild — drop, list() would anyway */ }
       }
       continue;
     }

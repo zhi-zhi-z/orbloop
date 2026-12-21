@@ -236,3 +236,21 @@ third-party penetration test.
 
 - `tests2`: 474 tests / 474 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 198); soak 120+20 pass.
 - Coverage: 78.83% lines / 75.31% branches / 75.58% functions; **35** module gates; mutation 11/11.
+
+## Batch 11 (v1.14.0) — empty-catch policy wave 3
+
+| Severity | Seam | Fix / evidence |
+|---|---|---|
+| P1 | 198 silent catches remained outside archive/GC/storage | Instrumented 138 empty catches across all non-repl `src` modules + 11 persistence-related repl catches with `reportError`. Kept 6 deliberately benign silent: shell-harness reg.exe probes (normal absent key), file-lock cleanup/legacy JSON parse (acquire errors still throw). Empty-catch count **198→66** (59 repl, 5 file-lock, 1 shell-harness, 1 error-report self-guard); ratchet baseline 66. Full-suite noise check: 12 error lines total. |
+
+## Still open after v1.14.0
+
+- **Empty catches**: 66 remain — repl UI/optional 59, file-lock expected-cleanup 5, shell-harness expected probe 1, error-report self-guard 1. Deliberately retained; no silent persistence-critical paths known (memory write, lock acquire, transcript/rewind throw/report).
+- **WeChat full shared runtime**: read-only allowlist fixed; still separate loop, no shared ToolBatch/cost/permission for writes.
+- **Classifier**: central executor gate added; parsing remains denylist; OS sandbox boundary not implemented.
+- RuntimeState full per-instance DI + seam reset helpers; shell secret reads/redaction breadth; TLS certificate pinning.
+
+## Verification (v1.14.0)
+
+- `tests2`: 474 tests / 474 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass.
+- Coverage: 78.88% lines / 75.31% branches / 75.58% functions; **35** module gates; mutation 11/11.
