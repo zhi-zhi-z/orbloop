@@ -57,7 +57,7 @@ import { isHeadlessToolAllowed } from "./security/headless-policy.js";
 import { getCautionPolicy } from "./security/caution-policy.js";
 import { forkSession } from "./session/fork.js";
 import { rewindTo } from "./session/rewind.js";
-import { writeForkTranscript, archiveSessionData } from "./session/persist.js";
+import { writeForkTranscript, archiveSessionData, stampOwnerMeta as persistStampOwnerMeta, loadPersistentRole as loadPersistentRoleFrom, stampRoleMeta as persistStampRoleMeta, loadPersistentUsage as loadPersistentUsageFrom, persistUsageMeta as persistUsageMetaToDisk, saveSessionState as persistSessionState, applyRunState as applyRunStatePersist } from "./session/persist.js";
 import { TaskRegistry } from "./orchestration/task-registry.js";
 import {
   rebuildTaskTreeFromTranscript,
@@ -317,73 +317,12 @@ function currentGroupPolicy(): { allowViewOthers: boolean; allowMessageOthers: b
   return { allowViewOthers: true, allowMessageOthers: true };
 }
 
-/** Persist the desktop-owner identity (agentId + CURRENT display name) into this
- *  session's meta.json, so the desktop session list can label the session by
- *  identity even after the owning agent is closed. No-op outside the desktop
- *  (OUROBOROS_AGENT_ID is only set by the app). */
-function stampOwnerMeta(): void {
-  const agentId = process.env.OUROBOROS_AGENT_ID;
-  if (!agentId) return;
-  try {
-    const mPath = dataPath("sessions", runtimeState.sessionId, "meta.json");
-    const meta = JSON.parse(readFileSync(mPath, "utf-8")) as Record<string, unknown>;
-    meta.owner = { agentId, name: runtimeState.instanceName };
-    writeFileSync(mPath, JSON.stringify(meta, null, 2), "utf-8");
-  } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr);  /* best-effort — never break boot or rename */ }
-}
-
-/** Per-session custom role (desktop persona override) loaded from meta.json at
- *  boot — the DURABLE SECOND COPY of the desktop's agents.json `role` (which
- *  lives only there and has been lost to roster wipes before). An engine launched
- *  without OUROBOROS_ROLE (CLI resume, "reopen from history") falls back to it. */
-
-function loadPersistentRole(): void {
-  try {
-    const mPath = dataPath("sessions", runtimeState.sessionId, "meta.json");
-    const meta = JSON.parse(readFileSync(mPath, "utf-8")) as { role?: unknown };
-    if (typeof meta?.role === "string") runtimeState.persistentRole = meta.role;
-  } catch { /* meta.json may not exist yet */ }
-}
-
-/** Stamp the desktop-passed role into this session's meta.json (the durable copy).
- *  Writes even an explicit "" — clearing the UI role must clear the durable copy
- *  too. No-ops outside the desktop (CLI sets no OUROBOROS_ROLE). */
-function stampRoleMeta(): void {
-  const role = process.env.OUROBOROS_ROLE;
-  if (role === undefined) return;
-  try {
-    const mPath = dataPath("sessions", runtimeState.sessionId, "meta.json");
-    const meta = JSON.parse(readFileSync(mPath, "utf-8")) as Record<string, unknown>;
-    meta.role = role;
-    writeFileSync(mPath, JSON.stringify(meta, null, 2), "utf-8");
-  } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr);  /* best-effort — never break boot */ }
-}
-
-/** Per-session token usage persisted in meta.json so the desktop budget dashboard
- *  survives restarts: `cumulative` sums every completed LLM step, `last` is the
- *  most recent one. Loaded at boot, appended per step, written via the same
- *  read-modify-write as stampOwnerMeta (never breaks a turn). */
-
-function loadPersistentUsage(): void {
-  try {
-    const mPath = dataPath("sessions", runtimeState.sessionId, "meta.json");
-    const meta = JSON.parse(readFileSync(mPath, "utf-8")) as { usage?: typeof runtimeState.persistentUsage };
-    if (meta?.usage) {
-      runtimeState.persistentUsage.cumulative = meta.usage.cumulative ?? null;
-      runtimeState.persistentUsage.last = meta.usage.last ?? null;
-      if (meta.usage.cost) runtimeState.persistentUsage.cost = { dayKey: meta.usage.cost.dayKey ?? "", dayUsd: Number(meta.usage.cost.dayUsd) || 0, sessionUsd: Number(meta.usage.cost.sessionUsd) || 0 };
-    }
-  } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr);  /* meta.json may not exist yet — keep zeros */ }
-}
-
-function persistUsageMeta(): void {
-  try {
-    const mPath = dataPath("sessions", runtimeState.sessionId, "meta.json");
-    const meta = JSON.parse(readFileSync(mPath, "utf-8")) as Record<string, unknown>;
-    meta.usage = runtimeState.persistentUsage;
-    writeFileSync(mPath, JSON.stringify(meta, null, 2), "utf-8");
-  } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr);  /* best-effort — never break a turn */ }
-}
+// ---- meta/usage persistence wrappers (implementation: session/persist.ts) ----
+function stampOwnerMeta(): void { persistStampOwnerMeta(runtimeState); }
+function loadPersistentRole(): void { loadPersistentRoleFrom(runtimeState); }
+function stampRoleMeta(): void { persistStampRoleMeta(runtimeState); }
+function loadPersistentUsage(): void { loadPersistentUsageFrom(runtimeState); }
+function persistUsageMeta(): void { persistUsageMetaToDisk(runtimeState); }
 
 /** Runtime instance-name rename (engine `set_instance_name`). Updates the live
  *  blackboard entry + inbox sender + meta owner WITHOUT waiting for a restart, so
@@ -1267,29 +1206,14 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 // ---- Session Save ----
 // Track user inputs for conversation context
 
+// ---- Session Save / run-state wrappers (implementation: session/persist.ts) ----
 export function saveSessionState(quiet = false){
-  const dir = dataPath("sessions", runtimeState.sessionId);
-  if(!fexists(dir)) { try { mkdirSyncFS(dir, { recursive: true }); } catch { return; } }
-  const statePath = join(dir,"session-state.json");
-  const recentConversation = runtimeState.userInputs.slice(-10).map((inp,i)=>({role:"user",content:inp}));
-  const tasks = runtimeState.services.taskRegistry?.getAllTasks?.() ?? [];
-  const state = {savedAt:new Date().toISOString(),sessionId: runtimeState.sessionId,model: runtimeState.model,conversationHistory:runtimeState.conversationHistory.slice(-40),userInputs:runtimeState.userInputs.slice(-20),memoryCounts:runtimeState.services.memoryStorage?.counts(),activeAgentCount:runtimeState.activeAgents,ctxUsage: runtimeState.ctxUsage,tokenRate: runtimeState.tokenRate,goal:runtimeState.activeGoal,todos:runtimeState.todoList,tasks};
-  try{writeFileSync(statePath,JSON.stringify(state,null,2),"utf-8");}catch (__ouroborosErr) { reportError("repl", __ouroborosErr); /* */};
+  persistSessionState(runtimeState);
   if (!quiet) ln(`${A.D}Saved · ourob continue ${runtimeState.sessionId}${A.R}\n`);
 }
 
-/** Restore goal/plan/task table after a transcript resume. */
 function applyRunState(sid: string): void {
-  const s = readRunState(dataPath("sessions", sid));
-  runtimeState.activeGoal = s.goal;
-  // The loaded history/run-state now belongs to the CURRENT session: `resume`
-  // loads it into a fresh sessionId, `continue` pins the old one. Binding to
-  // `sid` would make the first queryLoop see activeGoalSession !== sessionId
-  // and clear the restored goal.
-  runtimeState.activeGoalSession = runtimeState.sessionId;
-  runtimeState.goalRow = null;
-  runtimeState.todoList = s.todos.map((t) => ({ id: t.id, content: t.content, status: t.status }));
-  runtimeState.services.taskRegistry?.restore(s.tasks);
+  applyRunStatePersist(runtimeState, sid);
   if (runtimeState.todoList.length > 0) {
     const td = renderTodos();
     if (td) ln(td);

@@ -2,6 +2,25 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.20.0] — 2026-12-22
+
+### Structural refactors (autonomy / engine API / session persistence) — behavior-preserving
+
+- **`src/runtime/autonomy.ts`** (new): extracted autonomy seams, read-only tool whitelist, poll/fingerprint/directive + tick from `repl.ts` into `createAutonomyController({ state, engineMode, groups, gate?, budget?, pollMs? })`. Explicit deps; no import from repl. `repl.ts` keeps `setAutonomyRunner` / `setBackgroundBusy` / `startAutonomyController` shims and imports `AUTONOMOUS_TOOL_FQNS` / `AUTONOMOUS_TOOL_NAMES`. `recentAsks` / `askBudget` (ask-tool loop guard) correctly stay in repl. `engine.ts` unchanged.
+- **`src/engine/api.ts`** (new): pure move of all `engine*` desktop API functions, `FilePreviewResult`, `readRangeFs`, `IMAGE_MIME` + caps, `EngineHandle` (420 lines) from `repl.ts`; signatures unchanged. Runtime dependency is one-way `engine/api → repl` (`runtimeState`, `saveSessionState`, `effectiveCoordCtxWin`, `createBashSandbox`); `repl` imports only `type EngineHandle` from api (no runtime cycle); `engine.ts` import sources/types split. `writeForkTranscript` / `archiveSessionData` imported from `session/persist.ts`; `createBashSandbox` exported from repl (used by bootstrap + workspace_set).
+- **`src/session/persist.ts`** (extended): state-injected persistence with no repl import and no rendering:
+  - leaves: `writeForkTranscript`, `archiveSessionData`;
+  - meta/usage: `stampOwnerMeta`, `loadPersistentRole`, `stampRoleMeta`, `loadPersistentUsage`, `persistUsageMeta`;
+  - stateful: `saveSessionState(state)`, `applyRunState(state, sid)`.
+  - `repl.ts` keeps same-signature wrappers (`saveSessionState(quiet)`, `applyRunState`), preserving "Saved" / todo rendering and all call sites.
+- `repl.ts` shrinks **2931 → 2211 lines** (-720); repl line coverage rises 61.94% → 64.85%.
+- Tests: new `autonomy-controller.test.ts` (explicit fake state/gate/budget/groups injection, CLI inert) and `engine-api.test.ts` (engine/api loads through repl no cycle, moved API callable). Gates for `runtime/autonomy.ts`, `session/persist.ts`, `engine/api.ts` added.
+
+### Verification
+
+- `tests2`: **492 / 492 pass / 0 skip**; `tests/`: 15/15; typecheck / dead:check / empty-catch ratchet (66) clean; soak 120+20 pass; mutation 11/11.
+- Coverage: **80.35% lines / 75.89% branches / 78.14% functions**; **44** module gates.
+
 ## [1.19.0] — 2026-12-22
 
 ### Snapshot latency/non-blocking follow-up + JIT secret persistence/0o600 + Linux CI & PR coverage gates

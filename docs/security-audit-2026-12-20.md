@@ -345,3 +345,17 @@ third-party penetration test.
 
 - `tests2`: 489 tests / 489 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass; mutation 11/11.
 - Coverage: 80.07% lines / 75.73% branches / 77.24% functions; **41** module gates; CI Windows coverage job + Linux job green.
+
+## Batch 17 (v1.20.0) — structural refactors (behavior-preserving)
+
+| Item | Resolution |
+|---|---|
+| `runtime/autonomy.ts` | Extracted seam/whitelist/poll/fingerprint/directive/tick into `createAutonomyController({state, engineMode, groups, gate?, budget?, pollMs?})`. No repl import; repl keeps shims + imports `AUTONOMOUS_TOOL_FQNS/NAMES`. `recentAsks`/`askBudget` (ask-tool loop guard) stay in repl. `engine.ts` unchanged. Direct DI unit test added. |
+| `engine/api.ts` | Pure move of all `engine*` + `FilePreviewResult` + `readRangeFs` + `IMAGE_MIME/caps` + `EngineHandle`; signatures unchanged. `api → repl` runtime (runtimeState/saveSessionState/effectiveCoordCtxWin/createBashSandbox); repl imports `EngineHandle` type only; `engine.ts` imports split. `writeForkTranscript`/`archiveSessionData` from `session/persist.ts`. Typecheck + API smoke test confirm no cycle. |
+| `session/persist.ts` | Leaves (`writeForkTranscript`, `archiveSessionData`), meta/usage (`stampOwnerMeta`, role/usage load/stamp/persist), and stateful (`saveSessionState`, `applyRunState`) extracted with state injected; no repl import/rendering. Repl keeps same-signature wrappers for `saveSessionState`/`applyRunState`/meta and owns "Saved"/todo rendering. |
+| Size/coverage | repl 2931 → 2211 lines; repl coverage 61.94% → 64.85%. New gates: autonomy (80/65/80), persist (60/45/75), engine/api (45/45/30); **44** gates. Tests +3 → **492**. |
+
+## Verification (v1.20.0)
+
+- `tests2`: 492 tests / 492 pass / 0 skip / 0 fail; `tests/`: 15/15; typecheck / dead:check / audit:catches (66) clean; soak 120+20 pass; mutation 11/11.
+- Coverage: 80.35% lines / 75.89% branches / 78.14% functions; 44 module gates; CI Windows (coverage) + Linux jobs.

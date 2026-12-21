@@ -52,6 +52,9 @@ export const THRESHOLDS = {
   "src/security/jit-permissions.ts": { lines: 80, branches: 60, functions: 80 },
   "src/util/private-files.ts": { lines: 90, branches: 50, functions: 90 },
   "src/runtime/cost.ts": { lines: 95, branches: 80, functions: 95 },
+  "src/runtime/autonomy.ts": { lines: 80, branches: 65, functions: 80 },
+  "src/session/persist.ts": { lines: 60, branches: 45, functions: 75 },
+  "src/engine/api.ts": { lines: 45, branches: 45, functions: 30 },
   // Child-process lock tests are instrumented less completely under CI's c8
   // collection than locally; thresholds cover the lock paths without flaking.
   "src/coordination/file-lock.ts": { lines: 60, branches: 55, functions: 70 },
