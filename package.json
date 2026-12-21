@@ -1,6 +1,6 @@
 {
   "name": "ouroboros-agent",
-  "version": "1.17.0",
+  "version": "1.18.0",
   "description": "CLI-native AI agent framework — ReAct engine, 30+ tools, memory, skills, WeChat bot. The terminal is the operating system.",
   "type": "module",
   "main": "src/repl.ts",

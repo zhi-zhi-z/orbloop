@@ -4,6 +4,7 @@
 
 import { execSync } from "node:child_process";
 import { buildShellEnv, cmdExe } from "../tools/shell-harness.js";
+import { analyzeCommandActions } from "../security/command-actions.js";
 
 export type CommandClass = "safe" | "caution" | "dangerous";
 
@@ -18,7 +19,7 @@ export interface SandboxResult {
 }
 
 const DANGEROUS_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
-  { pattern: /rm\s+(-[rRf]+\s+)*\//, reason: "Recursive delete on root" },
+  { pattern: /rm\s+(?:-[rRf]+\s+)*\/(?=\s|$|\*)/, reason: "Recursive delete on root" },
   { pattern: /sudo\s+/, reason: "Privilege escalation" },
   { pattern: /chmod\s+777/, reason: "World-writable permissions" },
   { pattern: /curl\s+.*\|\s*(ba)?sh/, reason: "Pipe from network to shell" },
@@ -30,8 +31,9 @@ const DANGEROUS_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   { pattern: /git\s+push\s+--force/, reason: "Force push" },
   { pattern: /git\s+reset\s+--hard/, reason: "Hard reset" },
   // ---- Windows / PowerShell / cmd destructive commands (apply on every host) ----
-  { pattern: /\b(?:remove-item|ri)\b[^\r\n]*(?:-recurse\b|-r\b)[^\r\n]*(?:-force\b|-fo\b)/i, reason: "PowerShell recursive force delete" },
-  { pattern: /\b(?:rd|rmdir)\b[^\r\n]*\/s\b/i, reason: "cmd recursive directory delete" },
+  // Generic recursive deletes are path-classified by security/command-actions.ts
+  // (inside workspace = caution; home/outside/system/sensitive = dangerous).
+  // Only path-independent destructive targets stay as regex hard rules here.
   { pattern: /\b(?:del|erase)\b[^\r\n]*\/[fsq][^\r\n]*(?:[a-z]:\\?(?=\s|$)|%systemroot%|%userprofile%|%windir%)/i, reason: "cmd force delete on drive/user root" },
   { pattern: /\b(?:remove-item|ri|rd|rmdir|del|erase)\b[^\r\n]*(?:[a-z]:\\|%systemroot%|%userprofile%|%windir%|\\windows\\|\\users\\|\/etc\b|\/usr\b|\/boot\b|\/dev\b|\/proc\b|\/sys\b)/i, reason: "Destructive Windows command targeting system/user directory" },
   { pattern: /\bchmod\b[^\r\n]*(?:\s|^)(?:0?777|a\+rwx|ugo\+rwx)\b/i, reason: "World-writable permissions" },
@@ -70,7 +72,7 @@ export class BashSandbox {
   }
 
   /** Classify a command as safe, caution, or dangerous */
-  classifyCommand(command: string): { class: CommandClass; reason?: string } {
+  classifyCommand(command: string, cwd?: string): { class: CommandClass; reason?: string } {
     for (const { pattern, reason } of DANGEROUS_PATTERNS) {
       if (pattern.test(command)) {
         return { class: "dangerous", reason };
@@ -83,12 +85,20 @@ export class BashSandbox {
       }
     }
 
+    // Semantic action table: recursive delete targeting home/outside workspace/
+    // sensitive/system paths → dangerous. Regex results are never downgraded.
+    const action = analyzeCommandActions(command, { cwd: cwd ?? this.workspaceRoot, workspaceRoot: this.workspaceRoot });
+    if (action.dangerous) {
+      return { class: "dangerous", reason: action.dangerous };
+    }
+
     for (const { pattern, reason } of CAUTION_PATTERNS) {
       if (pattern.test(command)) {
         return { class: "caution", reason };
       }
     }
 
+    if (action.caution) return { class: "caution", reason: action.caution };
     return { class: "safe" };
   }
 

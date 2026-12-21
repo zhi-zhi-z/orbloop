@@ -54,7 +54,7 @@ export interface ToolBatchInput {
   askPermission: (toolName: string, args: any, caution?: string) => Promise<boolean>;
   askPermissionLocked: (toolName: string, args: any, caution?: string) => Promise<boolean>;
   /** Injected bash classifier; returns caution/dangerous classification for a command. */
-  classifyBash?: (cmd: string) => { class: string; reason?: string } | null;
+  classifyBash?: (cmd: string, cwd?: string) => { class: string; reason?: string } | null;
   /** Called once per caution command, before permission/execution (log + audit). */
   onCaution?: (reason: string, args: any) => void;
   printInBox: (fqn: string, args: any) => void;
@@ -72,6 +72,8 @@ export interface ToolBatchInput {
   telemetry: any;
   messages: any[];
   cwd?: string;
+  /** Actual bash default cwd (selected workspace, not necessarily process.cwd()). */
+  bashCwd?: string;
   maxConcurrentTools?: number;
   taskRegistry: any;
   /** Live state accessors: patched toolExecutor (plan_tasks/update_todo) can
@@ -92,6 +94,7 @@ export interface ToolBatchResult {
 
 export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResult> {
   const cwd = input.cwd ?? process.cwd();
+  const bashCwd = input.bashCwd ?? cwd;
   const maxConcurrent = input.maxConcurrentTools ?? 6;
   const turn = input.turn;
 
@@ -119,7 +122,8 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
     const autonomyBlocked = input.isAutonomous && !input.autonomousToolFqns.has(fqn);
     let cautionReason: string | undefined;
     if (/:bash$/.test(fqn) && typeof tc.args?.command === "string") {
-      const cls = input.classifyBash?.(tc.args.command);
+      const toolCwd = typeof tc.args?.cwd === "string" && tc.args.cwd.trim() ? tc.args.cwd : bashCwd;
+      const cls = input.classifyBash?.(tc.args.command, toolCwd);
       if (cls?.class === "caution") cautionReason = cls.reason || "caution command";
     }
     const dangerous = base || (cross && !blocked) || !!cautionReason;
@@ -197,7 +201,7 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
         // attribute those files to THIS tool call; the diff is persisted as a
         // FILE_WRITTEN transcript line so the restart rebuild sees the same.
         const _bashCmd = /:bash$/.test(item.fqn) && item.tc.args && typeof item.tc.args.command === "string" ? item.tc.args.command : null;
-        const _bashCwd = (item.tc.args && typeof item.tc.args.cwd === "string" && item.tc.args.cwd.trim() ? item.tc.args.cwd : cwd);
+        const _bashCwd = (item.tc.args && typeof item.tc.args.cwd === "string" && item.tc.args.cwd.trim() ? item.tc.args.cwd : bashCwd);
         const _bashBefore = _bashCmd && commandMayWrite(_bashCmd) ? snapshotDirTree(_bashCwd) : null;
         try {
           r = input.toolExecutor
@@ -262,7 +266,7 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
       // so live chips and restart-rebuilt lists stay identical.
       if (r.success && /:bash$/.test(plan[i].fqn) && tc.args && typeof tc.args.command === "string") {
         try {
-          const _cwd = typeof tc.args.cwd === "string" && tc.args.cwd.trim() ? tc.args.cwd : cwd;
+          const _cwd = typeof tc.args.cwd === "string" && tc.args.cwd.trim() ? tc.args.cwd : bashCwd;
           for (const eff of registerBashCommand(input.sessionId, tc.args.command, _cwd, tc.id)) {
             input.emitEngine({ type: "file_written", sessionId: input.sessionId, path: eff.path, name: eff.name, size: eff.size, mtimeMs: eff.mtimeMs, op: eff.op, kind: eff.kind, toolCallId: tc.id });
           }

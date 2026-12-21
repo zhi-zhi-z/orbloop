@@ -1,0 +1,50 @@
+// Lossless snapshot optimization: hoisted canonical root + lexical per-file
+// checks must preserve workspace filtering, symlink/junction exclusion, skip
+// dirs, allowed-write roots and diff semantics.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { snapshotDirTree, diffDirTree } from "../src/session/file-index.js";
+import { _resetSecurityPathsConfigForTest, setSecurityPathsConfig } from "../src/security/paths.js";
+
+test("snapshotDirTree: workspace filter, skip dirs, allowed root, symlink/junction exclusion, diff", () => {
+  const base = mkdtempSync(join(tmpdir(), "ouro-snap-"));
+  const ws = join(base, "ws"); const allowed = join(base, "allowed"); const outside = join(base, "outside");
+  for (const d of [ws, join(ws, "src"), join(ws, "node_modules"), allowed, outside]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(ws, "a.txt"), "one", "utf-8");
+  writeFileSync(join(ws, "src", "b.txt"), "bee", "utf-8");
+  writeFileSync(join(ws, "node_modules", "skip.txt"), "skip", "utf-8");
+  writeFileSync(join(allowed, "c.txt"), "see", "utf-8");
+  writeFileSync(join(outside, "out.txt"), "outside", "utf-8");
+  // Best-effort links: on Windows without privilege creation may fail; the
+  // workspace-boundary assertions still run for the plain files.
+  try { symlinkSync(outside, join(ws, "link-out"), process.platform === "win32" ? "junction" : "dir"); } catch {}
+  try { symlinkSync(join(outside, "out.txt"), join(ws, "link.txt"), "file"); } catch {}
+
+  _resetSecurityPathsConfigForTest();
+  setSecurityPathsConfig({ workspaceRoot: ws, allowedWritePaths: [allowed] });
+  try {
+    const snap = [...snapshotDirTree(ws).values()].map((v) => v.abs).sort();
+    assert.deepEqual(snap, [resolve(ws, "a.txt"), resolve(ws, "src", "b.txt")], "only workspace files (no skipped/node_modules/links/outside)");
+    assert.deepEqual([...snapshotDirTree(allowed).values()].map((v) => v.abs), [resolve(allowed, "c.txt")], "explicit allowed write root included");
+    assert.deepEqual([...snapshotDirTree(outside).values()], [], "unallowed outside root yields empty snapshot");
+
+    const before = snapshotDirTree(ws);
+    writeFileSync(join(ws, "a.txt"), "one-more-bytes", "utf-8");
+    const future = new Date(Date.now() + 5000);
+    utimesSync(join(ws, "a.txt"), future, future);
+    writeFileSync(join(ws, "new.txt"), "new", "utf-8");
+    const diff = diffDirTree(before, snapshotDirTree(ws));
+    const byBase = Object.fromEntries(diff.map((d) => [d.abs.split(/[\\/]/).pop(), d.op]));
+    assert.equal(byBase["a.txt"], "edit");
+    assert.equal(byBase["new.txt"], "write");
+    assert.ok(!("b.txt" in byBase), "unchanged file not reported");
+    assert.ok(!("skip.txt" in byBase));
+    assert.ok(!("out.txt" in byBase));
+  } finally {
+    _resetSecurityPathsConfigForTest();
+    try { rmSync(base, { recursive: true, force: true }); } catch {}
+  }
+});

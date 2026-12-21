@@ -1356,7 +1356,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         resolveToolFqn,
         askPermission: (toolName, args, caution) => askPermission(toolName, args, runtimeState.services._mainRl!, caution),
         askPermissionLocked: (toolName, args, caution) => runtimeState.services._mainRl ? askPermissionLocked(toolName, args, runtimeState.services._mainRl, caution) : Promise.resolve(false),
-        classifyBash: (cmd) => classifyBashCommand(cmd),
+        classifyBash: (cmd, cwd) => classifyBashCommand(cmd, cwd),
         onCaution: (reason, args) => {
           ln(`  ${A.y}⚠ Command caution: ${reason}${A.R}`);
           logEvent("BASH_CAUTION", { reason, command: String(args?.command ?? "").slice(0, 200) });
@@ -1384,6 +1384,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         telemetry,
         messages,
         cwd: process.cwd(),
+        bashCwd: getSelectedWorkspace() ?? getWorkspaceRoot(),
         maxConcurrentTools: MAX_CONCURRENT_TOOLS,
         taskRegistry: runtimeState.services.taskRegistry,
         getTodoList: () => runtimeState.todoList,
@@ -2474,7 +2475,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   runtimeState.services.promptHistory = new PromptHistory();
   // 5. Bash Sandbox — safe command execution (workspace-aware; rebuilt on workspace_set)
   runtimeState.services.bashSandbox = createBashSandbox();
-  setBashClassifier((cmd) => runtimeState.services.bashSandbox.classifyCommand(cmd));
+  setBashClassifier((cmd, cwd) => runtimeState.services.bashSandbox.classifyCommand(cmd, cwd));
   configureBashRuntime({
     enabled: runtimeState.services.config.virtualization?.bash?.enabled !== false,
     timeoutMs: runtimeState.services.config.virtualization?.bash?.timeoutMs,

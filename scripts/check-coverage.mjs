@@ -48,6 +48,7 @@ export const THRESHOLDS = {
   "src/wechat/shared-runtime.ts": { lines: 75, branches: 60, functions: 90 },
   "src/security/headless-policy.ts": { lines: 95, branches: 90, functions: 95 },
   "src/security/redact.ts": { lines: 90, branches: 50, functions: 95 },
+  "src/security/command-actions.ts": { lines: 80, branches: 65, functions: 85 },
   "src/runtime/cost.ts": { lines: 95, branches: 80, functions: 95 },
   // Child-process lock tests are instrumented less completely under CI's c8
   // collection than locally; thresholds cover the lock paths without flaking.

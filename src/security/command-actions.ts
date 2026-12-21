@@ -1,0 +1,584 @@
+// =============================================================================
+// Command action analysis (side-effect/risk table) — the semantic layer beside
+// the regex denylist in bash-sandbox.ts / file-index.ts.
+//
+// Goals:
+//  - recognize destructive commands across bash / cmd / PowerShell, including
+//    simple wrappers (bash -c, cmd /c, powershell -Command, sudo, env, xargs);
+//  - resolve recursive-delete operands and classify their paths with
+//    security/paths.ts + secret-path rules: deleting inside the workspace is
+//    caution, deleting home / outside workspace / system / credentials is
+//    dangerous (unresolved operands fail closed);
+//  - give file-index a more precise "may this command write files?" answer.
+//
+// The regex denylist remains the floor: callers combine OR-wise and never
+// downgrade a regex result. If bash/PowerShell semantics cannot be parsed, the
+// regex fallback still applies; recursive-delete unresolved targets fail closed.
+// =============================================================================
+import { homedir } from "node:os";
+import { isAbsolute, resolve } from "node:path";
+import {
+  canonicalPath,
+  getSelectedWorkspace,
+  getWorkspaceRoot,
+  getAllowedWriteRoots,
+  isSystemWriteBlockedNormalized,
+} from "./paths.js";
+import { isSecretPath } from "./secrets.js";
+
+export type WriteIntent = "none" | "write" | "opaque";
+
+export interface ActionContext {
+  cwd?: string;
+  workspaceRoot?: string;
+  home?: string;
+}
+
+export interface ActionAnalysis {
+  dangerous?: string;
+  caution?: string;
+  writeIntent: WriteIntent;
+}
+
+interface Segment {
+  text: string;
+}
+
+function splitTopLevel(command: string): { segments: string[]; hasSubshell: boolean; balanced: boolean } {
+  const segments: string[] = [];
+  let cur = "";
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  let dollarParen = 0;
+  let hasSubshell = false;
+  const push = () => { if (cur.trim()) segments.push(cur.trim()); cur = ""; };
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    const next = command[i + 1];
+    if (escaped) { cur += ch; escaped = false; continue; }
+    if (quote === "'") { cur += ch; if (ch === "'") quote = null; continue; }
+    if (quote === '"') {
+      cur += ch;
+      if (ch === "\\") { escaped = true; continue; }
+      if (ch === '"') quote = null;
+      continue;
+    }
+    if (ch === "\\") { cur += ch; escaped = true; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
+    if (ch === "`") { hasSubshell = true; cur += ch; continue; }
+    if (ch === "$" && next === "(") { dollarParen++; hasSubshell = true; cur += ch + next; i++; continue; }
+    if (dollarParen > 0) {
+      if (ch === "(") dollarParen++;
+      if (ch === ")") dollarParen--;
+      cur += ch;
+      continue;
+    }
+    if (ch === ";" || ch === "\n" || ch === "\r") { push(); continue; }
+    if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) { push(); i++; continue; }
+    if (ch === "|") { push(); continue; }
+    if (ch === "&" && command[i - 1] !== ">" && next !== ">") { push(); continue; }
+    cur += ch;
+  }
+  push();
+  return { segments, hasSubshell, balanced: quote === null && !escaped && dollarParen === 0 };
+}
+
+interface Tokenized {
+  tokens: string[];
+  redirects: string[];
+  hasSubshell: boolean;
+}
+
+/** Quote-aware tokenizer for one command segment. Preserves Windows
+ *  backslashes (a backslash only escapes whitespace/quotes/backslash outside
+ *  quotes) and extracts > / >> redirection targets. */
+function tokenizeSegment(segment: string): Tokenized {
+  const tokens: string[] = [];
+  const redirects: string[] = [];
+  let cur = "";
+  let quote: "'" | '"' | null = null;
+  let hasSubshell = false;
+  let expectRedirect: string | null = null; // "write" | "read"
+  const flush = () => { if (cur) { tokens.push(cur); cur = ""; } };
+  const finishRedirect = () => {
+    if (!expectRedirect) return;
+    if (cur && !(expectRedirect === "write" && cur.startsWith("&"))) {
+      if (expectRedirect === "write") redirects.push(cur);
+    }
+    cur = "";
+    expectRedirect = null;
+  };
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    const next = segment[i + 1];
+    if (quote === "'") { if (ch === "'") quote = null; else cur += ch; continue; }
+    if (quote === '"') {
+      if (ch === "\\" && (next === '"' || next === "\\" || next === "$" || next === "`")) { cur += next; i++; continue; }
+      if (ch === '"') { quote = null; continue; }
+      if (ch === "`") hasSubshell = true;
+      if (ch === "$" && next === "(") hasSubshell = true;
+      cur += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === "\\") {
+      if (next === " " || next === "\t" || next === '"' || next === "'" || next === "\\") { cur += next; i++; }
+      else cur += ch;
+      continue;
+    }
+    if (ch === "`") { hasSubshell = true; cur += ch; continue; }
+    if (ch === "$" && next === "(") { hasSubshell = true; cur += ch; continue; }
+    if (ch === ">" || ch === "<") {
+      // fd prefix like 2> or &> belongs to the redirection, not the command.
+      if (/^\d+$/.test(cur)) cur = "";
+      flush();
+      let op = ch;
+      if (next === ch) { op += next; i++; }
+      if (next === "&" && ch === ">") { op += "&"; i++; expectRedirect = "fd"; continue; }
+      expectRedirect = ch === ">" ? "write" : "read";
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (expectRedirect) { if (cur) finishRedirect(); } else flush();
+      continue;
+    }
+    if (expectRedirect) { cur += ch; continue; }
+    cur += ch;
+  }
+  if (expectRedirect) finishRedirect(); else flush();
+  return { tokens, redirects, hasSubshell };
+}
+
+const READ_ONLY_VERBS = new Set([
+  "ls", "dir", "cat", "type", "echo", "printf", "pwd", "cd", "set-location", "push-location", "pop-location",
+  "grep", "egrep", "fgrep", "findstr", "rg", "head", "tail", "less", "more", "stat", "file", "which", "where", "whereis",
+  "whoami", "hostname", "uname", "date", "sleep", "true", "false", "test", "[", "diff", "cmp", "sort", "uniq", "wc", "cut", "tr",
+  "mkdir", "chmod", "chown", "rmdir", "rm", "unlink", "del", "erase", "rd", "remove-item", "ri",
+  "sleep", "clear", "cls", "watch",
+]);
+
+const WRITE_VERBS = new Set([
+  "cp", "copy", "copy-item", "mv", "move", "move-item", "ln", "touch", "tee", "dd", "install", "rsync", "scp", "robocopy",
+  "mkdir", "tar", "zip", "unzip", "7z", "7za", "gzip", "gunzip", "xz", "bzip2", "bunzip2", "rar", "unrar",
+  "convert", "magick", "mogrify", "composite", "ffmpeg", "cwebp", "dwebp", "gifski", "pngquant", "optipng", "jpegoptim", "pngcrush",
+  "sox", "lame", "gs", "dot", "pdftoppm", "pdftocairo", "openssl",
+  "wget", "curl", "aria2c", "pandoc", "latex", "pdflatex", "xelatex", "groff",
+]);
+
+const INTERPRETERS = new Set(["python", "python3", "python2", "py", "node", "nodejs", "deno", "bun", "ruby", "perl", "php", "tsx", "ts-node", "Rscript", "julia"]);
+
+const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh"]);
+const PREFIX_NO_OP = new Set(["command", "exec", "nohup", "time", "builtin", "sudo", "env", "nice", "timeout"]);
+
+const READONLY_SCRIPTS = new Set(["test", "tests", "lint", "typecheck", "check", "validate", "verify", "format:check", "ci:check"]);
+
+function basenameLower(word: string): string {
+  return word.replace(/^.*[\\/]/, "").replace(/\.exe$/i, "").toLowerCase();
+}
+
+function isPowerShellRecurseFlag(tok: string): boolean {
+  const t = tok.toLowerCase();
+  return /^-(?:r|re|rec|recu|recur|recurs|recurse)$/.test(t) || t === "-recurse:" || t.startsWith("-recurse:");
+}
+
+function isPowerShellForceFlag(tok: string): boolean {
+  const t = tok.toLowerCase();
+  return /^-(?:fo|for|forc|force)$/.test(t) || t === "-force:";
+}
+
+function skipPrefixes(tokens: string[]): { rest: string[]; cwd?: string } {
+  const rest = [...tokens];
+  let cwd: string | undefined;
+  for (let guard = 0; guard < 12 && rest.length > 0; guard++) {
+    // Leading VAR=value assignments.
+    while (rest.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0])) rest.shift();
+    if (rest.length === 0) break;
+    const head = basenameLower(rest[0]);
+    if (!PREFIX_NO_OP.has(head)) break;
+    rest.shift();
+    if (head === "sudo" || head === "env" || head === "nice") {
+      // Skip common options and their values; -- ends options.
+      while (rest.length > 0 && rest[0].startsWith("-")) {
+        const opt = rest.shift()!;
+        if (opt === "--") break;
+        if (["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-D", "--chdir", "-R", "--chroot", "-T", "--command-timeout", "-U", "--other-user", "-n", "--adjustment"].includes(opt) && rest.length > 0) rest.shift();
+      }
+      continue;
+    }
+    if (head === "timeout") {
+      while (rest.length > 0 && rest[0].startsWith("-")) { const o = rest.shift()!; if (["-s", "--signal", "-k", "--kill-after"].includes(o) && rest.length) rest.shift(); }
+      if (rest.length > 0 && !rest[0].startsWith("-")) rest.shift(); // duration
+      continue;
+    }
+    if (["command", "exec", "nohup", "time", "builtin"].includes(head)) {
+      while (rest.length > 0 && rest[0].startsWith("-")) rest.shift();
+      continue;
+    }
+  }
+  return { rest, cwd };
+}
+
+function hasFlag(tokens: string[], predicate: (t: string) => boolean): boolean {
+  let end = tokens.indexOf("--") >= 0 ? tokens.indexOf("--") : tokens.length;
+  for (let i = 0; i < end; i++) if (predicate(tokens[i])) return true;
+  return false;
+}
+
+function nonFlags(tokens: string[], start = 0, opts: { skipValues?: Set<string> } = {}): string[] {
+  const out: string[] = [];
+  let endOpts = false;
+  for (let i = start; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (!endOpts && t === "--") { endOpts = true; continue; }
+    if (!endOpts && t.startsWith("-") && t !== "-") {
+      const lower = t.toLowerCase();
+      if (opts.skipValues?.has(lower)) { if (i + 1 < tokens.length) i++; }
+      continue;
+    }
+    out.push(t);
+  }
+  return out;
+}
+
+// ---- path risk ---------------------------------------------------------------
+
+type PathZone = "system" | "sensitive" | "inside" | "allowed" | "home" | "outside" | "unresolved";
+
+interface TargetRisk {
+  zone: PathZone;
+  path?: string;
+  raw: string;
+}
+
+const SENSITIVE_DIR_SEGMENTS = /(?:^|[\\/])(?:\.ssh|\.aws|\.gnupg|\.azure|\.kube|\.config[\\/]gcloud)(?:[\\/]|$)/i;
+
+/** Expand ~, $HOME, %USERPROFILE%, $env:USERPROFILE (only these literals). */
+function expandTarget(raw: string, home: string): { path?: string; unresolved?: boolean } {
+  let t = raw.trim();
+  if (!t) return { unresolved: true };
+  if (t.includes("`") || t.includes("$(")) return { unresolved: true };
+  if (t === "~" || t === "~\\" || t === "~/") return { path: home };
+  if (/^~[\\/]/.test(t)) t = resolve(home, t.slice(2));
+  else if (t.startsWith("~")) return { unresolved: true }; // ~user
+  const replacements: Array<[RegExp, string]> = [
+    [/\$\{HOME\}/g, home], [/\$HOME(?![A-Za-z0-9_])/g, home],
+    [/%USERPROFILE%/gi, home], [/\$env:USERPROFILE/gi, home], [/\$env:HOME/gi, home],
+  ];
+  for (const [re, value] of replacements) t = t.replace(re, value);
+  if (/[$%]/.test(t)) return { unresolved: true }; // unknown expansion
+  return { path: t };
+}
+
+function classifyResolvedPath(resolved: string, ctx: Required<Pick<ActionContext, "workspaceRoot" | "home">>): TargetRisk {
+  const canon = canonicalPath(resolved);
+  const norm = canon.replace(/[\\/]+/g, "/").toLowerCase();
+  if (isSystemWriteBlockedNormalized(norm)) return { zone: "system", path: canon, raw: resolved };
+  if (isSecretPath(canon) || SENSITIVE_DIR_SEGMENTS.test(canon)) return { zone: "sensitive", path: canon, raw: resolved };
+  const ws = canonicalPath(ctx.workspaceRoot).replace(/[\\/]+/g, "/").toLowerCase();
+  if (norm === ws || norm.startsWith(ws + "/")) return { zone: "inside", path: canon, raw: resolved };
+  for (const allowed of getAllowedWriteRoots()) {
+    const a = canonicalPath(allowed).replace(/[\\/]+/g, "/").toLowerCase();
+    if (norm === a || norm.startsWith(a + "/")) return { zone: "allowed", path: canon, raw: resolved };
+  }
+  const home = canonicalPath(ctx.home).replace(/[\\/]+/g, "/").toLowerCase();
+  if (norm === home || norm.startsWith(home + "/")) return { zone: "home", path: canon, raw: resolved };
+  return { zone: "outside", path: canon, raw: resolved };
+}
+
+function riskTarget(raw: string, cwd: string | null, ctx: Required<Pick<ActionContext, "workspaceRoot" | "home">>): TargetRisk {
+  const expanded = expandTarget(raw, ctx.home);
+  if (expanded.unresolved || expanded.path === undefined) return { zone: "unresolved", raw };
+  let target = expanded.path;
+  // Globs: classify the directory prefix before the first wildcard segment.
+  if (/[*?[\]]/.test(target)) {
+    const parts = target.split(/[\\/]/);
+    const idx = parts.findIndex((p) => /[*?[\]]/.test(p));
+    if (idx < 0) return { zone: "unresolved", raw };
+    const base = parts.slice(0, idx).join("/");
+    if (!base) {
+      if (!cwd) return { zone: "unresolved", raw };
+      target = cwd;
+    } else {
+      target = isAbsolute(base) ? base : cwd ? resolve(cwd, base) : "";
+    }
+    if (!target) return { zone: "unresolved", raw };
+  } else if (!isAbsolute(target)) {
+    if (!cwd) return { zone: "unresolved", raw };
+    target = resolve(cwd, target);
+  }
+  return classifyResolvedPath(target, ctx);
+}
+
+interface DeleteSpec {
+  recursive: boolean;
+  targets: string[];
+  unresolvedOperands?: boolean;
+  label: string;
+}
+
+function deleteSpecFor(verb: string, args: string[], allTokens: string[]): DeleteSpec | null {
+  const v = verb.toLowerCase();
+  let recursive = false;
+  let targets: string[] = [];
+  let unresolvedOperands = false;
+  if (v === "rm" || v === "unlink") {
+    recursive = hasFlag(args, (t) => t === "--recursive" || /^-[^-]*[rR]/.test(t));
+    targets = nonFlags(args);
+  } else if (v === "rimraf") {
+    recursive = true;
+    targets = nonFlags(args);
+  } else if (v === "del" || v === "erase") {
+    const slash = args.filter((a) => /^\/[a-z]$/i.test(a));
+    recursive = slash.some((s) => /^\/s$/i.test(s)) || args.some(isPowerShellRecurseFlag);
+    targets = args.filter((a) => !a.startsWith("/") && !a.startsWith("-"));
+  } else if (v === "rd" || v === "rmdir") {
+    recursive = args.some((a) => /^\/s$/i.test(a)) || args.some(isPowerShellRecurseFlag);
+    targets = args.filter((a) => !/^\/[a-z]$/i.test(a) && !a.startsWith("-"));
+  } else if (v === "remove-item" || v === "ri") {
+    recursive = args.some(isPowerShellRecurseFlag);
+    const skipValues = new Set(["-filter", "-include", "-exclude", "-credential", "-stream", "-erroraction", "-warningaction", "-informationaction", "-errorvariable", "-outvariable", "-outbuffer", "-pipelinevariable"]);
+    const out: string[] = [];
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      const lower = a.toLowerCase();
+      if (lower === "-path" || lower === "-literalpath") { if (i + 1 < args.length) out.push(args[++i]); continue; }
+      if (lower.startsWith("-path:") || lower.startsWith("-literalpath:")) { out.push(a.slice(a.indexOf(":") + 1)); continue; }
+      if (a.startsWith("-")) {
+        if (skipValues.has(lower) && i + 1 < args.length) i++;
+        continue;
+      }
+      out.push(a);
+    }
+    targets = out;
+  } else if (v === "find") {
+    const del = args.indexOf("-delete");
+    const execIdx = args.findIndex((a) => a === "-exec" || a === "-execdir");
+    let execDelete = false;
+    if (execIdx >= 0) {
+      const after = args.slice(execIdx + 1);
+      const end = after.findIndex((a) => a === ";" || a === "+");
+      const inner = skipPrefixes(end >= 0 ? after.slice(0, end) : after).rest;
+      const innerHead = inner.length ? basenameLower(inner[0]) : "";
+      const innerSpec = deleteSpecFor(innerHead, inner.slice(1), inner);
+      execDelete = !!innerSpec?.recursive;
+    }
+    if (del < 0 && !execDelete) return null;
+    recursive = true;
+    const exprStart = args.findIndex((a) => a.startsWith("-") || a === "!" || a === "(");
+    targets = (exprStart < 0 ? args : args.slice(0, exprStart)).filter((a) => !a.startsWith("-"));
+    if (targets.length === 0) targets = ["."];
+    if (execDelete) unresolvedOperands = true; // find -exec rm {} + targets are discovered at runtime
+  } else {
+    return null;
+  }
+  if (!recursive) return null;
+  return { recursive, targets, unresolvedOperands, label: v };
+}
+
+function writeIntentForSimpleVerb(verb: string, args: string[]): WriteIntent | null {
+  const v = verb.toLowerCase();
+  if (v === "git") {
+    // Find subcommand after global options.
+    const rest = [...args];
+    while (rest.length > 0 && rest[0].startsWith("-")) {
+      const o = rest.shift()!;
+      if (["-C", "-c", "--git-dir", "--work-tree", "--namespace"].includes(o) && rest.length) rest.shift();
+    }
+    const sub = (rest[0] ?? "").toLowerCase();
+    if (!sub) return "none";
+    if (["status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "grep", "shortlog", "describe", "fetch", "remote", "config", "tag", "branch"].includes(sub)) {
+      if (sub === "branch" && rest.some((a) => ["-d", "-D", "-m", "-M", "-c", "-C", "--delete", "--move", "--copy", "--edit-description"].includes(a))) return "write";
+      if (sub === "config" && rest.some((a) => ["--get", "--get-all", "--list", "-l"].includes(a))) return "none";
+      if (sub === "tag" && rest.some((a) => ["-l", "--list", "-v", "--verify"].includes(a))) return "none";
+      if (sub === "tag" && rest.length === 1) return "none";
+      return "none";
+    }
+    return "write";
+  }
+  if (v === "tsc") {
+    if (args.some((a) => a === "--noEmit" || a === "--noEmit=true")) return "none";
+    return "write";
+  }
+  if (v === "ffprobe") return "none";
+  if (v === "sed") {
+    return args.some((a) => a === "-i" || a.startsWith("-i") || a === "--in-place") ? "write" : "none";
+  }
+  if (["node", "nodejs", "python", "python3", "python2", "py", "deno", "bun", "ruby", "perl", "php", "tsx", "ts-node"].includes(v)) {
+    if (args.some((a) => ["--version", "-v", "-V", "--help", "-h"].includes(a))) return "none";
+    return "opaque";
+  }
+  if (v === "npm") return npmIntent(args);
+  if (v === "yarn" || v === "pnpm") return npmIntent(args);
+  if (v === "npx" || v === "bunx" || v === "pnpx") return "opaque";
+  if (READ_ONLY_VERBS.has(v)) return "none";
+  if (WRITE_VERBS.has(v)) return "write";
+  return null;
+}
+
+function npmIntent(args: string[]): WriteIntent {
+  const rest = args.filter((a) => !a.startsWith("-"));
+  if (args.some((a) => a === "--version" || a === "-v")) return "none";
+  if (rest.length === 0) return "write"; // bare npm/yarn/pnpm installs
+  const sub = rest[0].toLowerCase();
+  if (["ls", "list", "view", "info", "outdated", "audit", "why", "explain", "doctor", "help", "search", "root", "prefix", "bin", "config"].includes(sub)) return "none";
+  if (["test", "t"].includes(sub)) return "none";
+  if (sub === "run" || sub === "run-script") {
+    const script = rest[1]?.toLowerCase() ?? "";
+    if (READONLY_SCRIPTS.has(script)) return "none";
+    return "write"; // unknown script (build etc.) may write
+  }
+  if (READONLY_SCRIPTS.has(sub)) return "none";
+  return "write";
+}
+
+interface AnalyzeState {
+  dangerous?: string;
+  caution?: string;
+  intent: WriteIntent;
+  depth: number;
+  ctx: Required<Pick<ActionContext, "workspaceRoot" | "home">>;
+  home: string;
+  hasSubshell: boolean;
+}
+
+function bumpIntent(state: AnalyzeState, intent: WriteIntent): void {
+  if (intent === "write") state.intent = "write";
+  else if (intent === "opaque" && state.intent !== "write") state.intent = "opaque";
+}
+
+function analyzeDelete(spec: DeleteSpec, cwd: string | null, state: AnalyzeState): void {
+  if (spec.unresolvedOperands || spec.targets.length === 0) {
+    const reason = `recursive delete (${spec.label}) with unresolved operands`;
+    if (!state.dangerous) state.dangerous = reason;
+    return;
+  }
+  let risky: TargetRisk | null = null;
+  let resolvedAll: TargetRisk[] = [];
+  for (const raw of spec.targets) {
+    const risk = riskTarget(raw, cwd, state.ctx);
+    resolvedAll.push(risk);
+    if (["system", "sensitive", "home", "outside", "unresolved"].includes(risk.zone)) { risky = risk; break; }
+  }
+  if (risky) {
+    const where = risky.path ?? risky.raw;
+    const reason = risky.zone === "unresolved"
+      ? `recursive delete (${spec.label}) with unresolved target: ${risky.raw}`
+      : `recursive delete (${spec.label}) targeting ${risky.zone}: ${where}`;
+    if (!state.dangerous) state.dangerous = reason;
+    return;
+  }
+  // All targets inside workspace / explicitly allowed write roots.
+  if (!state.caution) state.caution = `recursive delete (${spec.label}) inside workspace: ${resolvedAll.map((r) => r.path ?? r.raw).join(", ")}`;
+}
+
+function analyzeTokens(tokensIn: string[], cwd: string | null, state: AnalyzeState, opts: { unresolvedOperands?: boolean } = {}): string | null {
+  if (state.depth > 6 || tokensIn.length === 0) return cwd;
+  state.depth++;
+  try {
+    const { rest } = skipPrefixes(tokensIn);
+    if (rest.length === 0) return cwd;
+    const head = basenameLower(rest[0]);
+    const args = rest.slice(1);
+
+    // cd / Set-Location / Push-Location / chdir — track cwd for following segments.
+    if (["cd", "chdir", "set-location", "push-location", "sl", "ch"].includes(head)) {
+      const dirArgs = args.filter((a) => !a.startsWith("-") && !/^\/d$/i.test(a));
+      if (dirArgs.length === 0) return state.home;
+      const expanded = expandTarget(dirArgs[0], state.home);
+      if (expanded.unresolved || !expanded.path) return null;
+      if (isAbsolute(expanded.path)) return expanded.path;
+      return cwd ? resolve(cwd, expanded.path) : null;
+    }
+
+    // Wrappers: analyze the inner command (and keep write intent).
+    if ((head === "cmd" || head === "cmd.exe") && args.some((a) => /^\/[ck]$/i.test(a))) {
+      const idx = args.findIndex((a) => /^\/[ck]$/i.test(a));
+      const inner = args.slice(idx + 1).join(" ");
+      analyzeString(inner, cwd, state);
+      return cwd;
+    }
+    if ((head === "powershell" || head === "pwsh") && args.some((a) => /^-(?:command|cmd|c)$/i.test(a) || /^-(?:command|cmd)$/i.test(a))) {
+      const idx = args.findIndex((a) => /^-(?:command|cmd|c)$/i.test(a));
+      analyzeString(args.slice(idx + 1).join(" "), cwd, state);
+      return cwd;
+    }
+    if (["bash", "sh", "zsh", "dash", "ksh", "fish"].includes(head)) {
+      const ci = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
+      if (ci >= 0 && args[ci + 1] !== undefined) {
+        analyzeString(args[ci + 1], cwd, state);
+        return cwd;
+      }
+    }
+    if (head === "xargs") {
+      let i = 0;
+      while (i < args.length && args[i].startsWith("-")) {
+        const o = args[i++];
+        if (["-I", "-n", "-P", "-d", "-L", "-s", "-E", "--max-args", "--max-procs", "--delimiter", "--replace"].includes(o) && i < args.length) i++;
+      }
+      const inner = args.slice(i);
+      if (inner.length === 0) return cwd;
+      // stdin-derived targets are unknown: recursive deletes via xargs fail closed.
+      const innerHead = basenameLower(inner[0]);
+      const innerSpec = deleteSpecFor(innerHead, inner.slice(1), inner);
+      if (innerSpec) { analyzeDelete({ ...innerSpec, unresolvedOperands: true }, cwd, state); return cwd; }
+      analyzeTokens(inner, cwd, state, { unresolvedOperands: true });
+      return cwd;
+    }
+
+    // File write intent for this command.
+    if (state.intent !== "write") {
+      const wi = writeIntentForSimpleVerb(head, args);
+      if (wi) bumpIntent(state, wi);
+      else if (["grep", "rg", "find", "curl", "wget"].includes(head)) bumpIntent(state, "none");
+      else if (head === "find") bumpIntent(state, "none");
+    }
+
+    // Recursive deletes and path risk.
+    const spec = deleteSpecFor(head, args, rest);
+    if (spec) {
+      if (opts.unresolvedOperands) spec.unresolvedOperands = true;
+      analyzeDelete(spec, cwd, state);
+    }
+    return cwd;
+  } finally {
+    state.depth--;
+  }
+}
+
+function analyzeString(command: string, cwd: string | null, state: AnalyzeState): void {
+  if (!command || state.depth > 6) return;
+  const split = splitTopLevel(command);
+  if (!split.balanced || split.hasSubshell) state.hasSubshell = true;
+  let cur = cwd;
+  for (const seg of split.segments) {
+    const t = tokenizeSegment(seg);
+    if (t.hasSubshell) state.hasSubshell = true;
+    if (t.redirects.length > 0 && state.intent !== "write") bumpIntent(state, "write");
+    cur = analyzeTokens(t.tokens, cur, state);
+  }
+}
+
+/** Analyze a shell command string for recursive-delete path risk and write intent. */
+export function analyzeCommandActions(command: string, ctx: ActionContext = {}): ActionAnalysis {
+  const workspaceRoot = ctx.workspaceRoot ?? getSelectedWorkspace() ?? getWorkspaceRoot();
+  const home = ctx.home ?? homedir();
+  // Paths passed to spawn() resolve relative cwd against process.cwd(); mirror
+  // that here so classification matches the directory bash actually runs in.
+  const startCwd = ctx.cwd
+    ? (isAbsolute(ctx.cwd) ? ctx.cwd : resolve(process.cwd(), ctx.cwd))
+    : workspaceRoot;
+  const state: AnalyzeState = { intent: "none", depth: 0, ctx: { workspaceRoot, home }, home, hasSubshell: false };
+  analyzeString(command, startCwd, state);
+  if (state.hasSubshell && state.intent === "none") state.intent = "opaque";
+  return {
+    ...(state.dangerous ? { dangerous: state.dangerous } : {}),
+    ...(state.caution ? { caution: state.caution } : {}),
+    writeIntent: state.intent,
+  };
+}
+
+/** Precise "may write files" answer used to gate directory snapshots. */
+export function commandWriteIntent(command: string): WriteIntent {
+  if (!command || !command.trim()) return "none";
+  return analyzeCommandActions(command).writeIntent;
+}

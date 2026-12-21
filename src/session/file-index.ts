@@ -31,12 +31,18 @@ import {
   lstatSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
-import { resolve, basename, join } from "node:path";
+import { resolve, basename, join, relative } from "node:path";
 import {
   isInsideWorkspace,
   isAllowedOutsideWrite,
   isSystemWriteBlocked,
+  canonicalPath,
+  normalizeCanonicalPath,
+  isSystemWriteBlockedNormalized,
+  getAllowedWriteRoots,
+  getWorkspaceRoot,
 } from "../security/paths.js";
+import { commandWriteIntent } from "../security/command-actions.js";
 
 // ---- public types ------------------------------------------------------------
 
@@ -519,30 +525,11 @@ const TREE_SKIP_DIRS = new Set<string>([
   ".rbenv", ".bundle", "Pods", ".gradle", "releases",
 ]);
 
-/** First words of a command that plausibly write files (interpreter / producing
- *  verbs plus package-manager & build drivers) → the diff gate. */
-const WRITE_VERB_WORDS = new Set<string>([
-  ...FILE_PRODUCING_VERBS, ...INTERPRETER_VERBS,
-  "npm", "yarn", "pnpm", "cargo", "go", "gradle", "mvn", "make", "cmake",
-  "mix", "rails", "bundle", "pip", "pip3", "uv", "conda", "docker", "podman",
-  "latex", "pdflatex", "xelatex", "pandoc", "groff",
-]);
-
-/** Cheap gate — is `command` plausibly writing files? Pure introspection
- *  (ls / echo / cat / git status / …) skips the (cheap but real) tree walk. */
+/** Semantic gate: does this command likely write files? Built on the shared
+ *  command action parser, so `npm test` / `tsc --noEmit` / `git status` skip
+ *  snapshots while opaque interpreters, build scripts and git checkouts scan. */
 export function commandMayWrite(command: string): boolean {
-  if (!command) return false;
-  if (command.includes(">")) return true;
-  const words = shellWords(command);
-  for (let i = 0; i < words.length && i < 8; i++) {
-    let w = words[i].toLowerCase();
-    // Windows interpreters arrive as absolute paths (…/python.exe) — match the
-    // basename and drop the .exe before checking the verb tables.
-    const base = w.replace(/^.*[\\/]/, "").replace(/\.exe$/, "");
-    if (WRITE_VERB_WORDS.has(base)) return true;
-    if (base === w && (WRITE_VERB_WORDS.has(w) || /^(python|node)\d/.test(w))) return true;
-  }
-  return false;
+  return commandWriteIntent(command) !== "none";
 }
 
 export interface DirTreeEntry { abs: string; size: number; mtimeMs: number }
@@ -555,9 +542,16 @@ export interface DirTreeChange { abs: string; op: "write" | "edit"; size: number
 export function snapshotDirTree(root: string): Map<string, DirTreeEntry> {
   const out = new Map<string, DirTreeEntry>();
   const absRoot = resolve(root);
+  let realRoot: string;
   try {
     if (!statSync(absRoot).isDirectory()) return out;
+    realRoot = canonicalPath(absRoot);
   } catch { return out; }
+  // Hoist canonicalization: the walk never follows symlinks, so every file
+  // below absRoot has the canonical form join(realRoot, relative(absRoot, abs)).
+  // Per-file realpathSync (×3-4 via the path guards) was ~95% of the scan cost.
+  const wsNorm = normalizeCanonicalPath(getWorkspaceRoot());
+  const allowedNorm = getAllowedWriteRoots().map((p) => normalizeCanonicalPath(p));
   const stack: Array<{ dir: string; depth: number }> = [{ dir: absRoot, depth: 0 }];
   while (stack.length > 0) {
     const { dir, depth } = stack.pop()!;
@@ -577,8 +571,13 @@ export function snapshotDirTree(root: string): Map<string, DirTreeEntry> {
         continue;
       }
       if (!st.isFile()) continue;
-      if (isSystemWriteBlocked(abs)) continue;
-      if (!(isInsideWorkspace(abs) || isAllowedOutsideWrite(abs))) continue;
+      const rel = relative(absRoot, abs);
+      const canonFile = rel ? join(realRoot, rel) : realRoot;
+      const targetNorm = canonFile.replace(/[\\/]+/g, "/").toLowerCase();
+      if (isSystemWriteBlockedNormalized(targetNorm)) continue;
+      const insideWs = targetNorm === wsNorm || targetNorm.startsWith(wsNorm + "/");
+      const allowed = allowedNorm.some((a) => targetNorm === a || targetNorm.startsWith(a + "/"));
+      if (!insideWs && !allowed) continue;
       out.set(canon(abs), { abs, size: st.size, mtimeMs: st.mtimeMs });
     }
   }

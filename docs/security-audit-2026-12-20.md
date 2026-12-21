@@ -314,3 +314,21 @@ third-party penetration test.
 
 - `tests2`: 481 tests / 481 pass / 0 skip / 0 fail (includes real-bootstrap WeChat E2E); `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass.
 - Coverage: 79.57% lines / 75.51% branches / 76.47% functions; **38** module gates; mutation 11/11.
+
+## Batch 15 (v1.18.0) — path-aware command actions + snapshot performance
+
+| Severity | Seam | Fix / evidence |
+|---|---|---|
+| P1 | Recursive delete risk was purely textual: `rm -rf ./build` and `rm -rf ~/foo` both caution; outside/home targets not escalated | New `security/command-actions.ts` action table: tokenizer + segment chains + wrappers (`bash -c`, `cmd /c`, `powershell -Command`, sudo/env/nice/timeout, xargs, find -delete/-exec rm), `cd` tracking, `~`/`$HOME`/`%USERPROFILE%`/`$env:USERPROFILE`, glob base. Recursive delete inside workspace/explicit allowed root = caution; home/outside/system/sensitive/unresolved = dangerous. Regex remains monotonic floor; generic PowerShell-force/`rd /s`/absolute-path rm patterns refined so inside deletes stay caution while system/root remains hard-dangerous. cwd threaded from bash tool → classifier → tool-batch. Tests cover cwd-sensitive, wrappers, unresolved fail-closed, write-intent. |
+| P1 perf | SnapshotDirTree ~220ms per scan (user 1.4s), two scans blocking per bash; gate coarse (`npm test`, `node -e`, any `>` snapshot) | Hoisted canonical root + workspace/allowed roots; per-file lexical prefix vs system blocks instead of 3–4 realpath calls. Local 475 entries: 216–235ms → 16–22ms/scan. Fixed snapshot/classifier cwd mismatch (bashCwd = selected workspace, not process.cwd). `commandMayWrite` now uses shared semantic write-intent: skips npm test/lint/typecheck, tsc --noEmit, git status, echo, quoted `>`, mkdir, rm, ffprobe, versions; scans builds/unknown scripts/installs/git checkout/interpreters/producers/redirects. Single post-scan (mtime) deferred pending re-measure. |
+
+## Still open after v1.18.0 (deferred; no pending P0/P1 known)
+
+- Post-scan by mtime only if hoisted two-scan remains too slow on target machines; known blind spots: mtime-preserving `mv`/`cp -p`/tar/unzip/rsync, timestamp granularity/skew, concurrent writers.
+- Classifier is still denylist + focused action table; full shell/PowerShell grammar and OS sandbox remain a separate project.
+- RuntimeState per-instance DI; TLS custom CA/pinning; 59 repl optional catches; WeChat write opt-in.
+
+## Verification (v1.18.0)
+
+- `tests2`: 485 tests / 485 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass.
+- Coverage: 79.85% lines / 75.74% branches / 76.88% functions; **39** module gates; mutation 11/11.

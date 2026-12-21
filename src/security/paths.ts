@@ -81,7 +81,7 @@ export function getWorkspaceRoot(): string {
  *  exist yet, resolve the nearest existing ancestor and append the tail, so a
  *  junction/symlink parent cannot make a lexical "inside workspace" path point
  *  outside. */
-function canonicalPath(p: string): string {
+export function canonicalPath(p: string): string {
   let expanded = p.trim();
   if (expanded === "~") expanded = homedir();
   else if (expanded.startsWith("~/") || expanded.startsWith("~\\")) {
@@ -103,8 +103,12 @@ function canonicalPath(p: string): string {
 }
 
 /** Normalize for comparison: canonical absolute, forward slashes, case-folded (Windows-safe). */
-function norm(p: string): string {
+export function normalizeCanonicalPath(p: string): string {
   return canonicalPath(p).replace(/[\\/]+/g, "/").toLowerCase();
+}
+
+function norm(p: string): string {
+  return normalizeCanonicalPath(p);
 }
 
 /** True if `path` equals the workspace root or lives underneath it. */
@@ -124,6 +128,11 @@ export function isAllowedOutsideWrite(path: string): boolean {
   return false;
 }
 
+/** Raw configured write-allow roots (for hot loops that canonicalize once). */
+export function getAllowedWriteRoots(): string[] {
+  return [...(config.allowedWritePaths ?? [])];
+}
+
 // System paths that are never writable by the agent regardless of workspace config.
 const SYSTEM_WRITE_BLOCKS: Array<{ prefix: string; reason: string }> = [
   { prefix: "/windows/system32", reason: "system directory" },
@@ -141,9 +150,8 @@ const SYSTEM_WRITE_BLOCKS: Array<{ prefix: string; reason: string }> = [
   { prefix: "/var", reason: "system directory" },
 ];
 
-/** Hard system-path block: returns a reason string, or null if the path is not system-protected. */
-export function isSystemWriteBlocked(path: string): string | null {
-  const target = norm(path);
+/** Hot-path variant: `target` must already be canonical, lowercased, with `/`. */
+export function isSystemWriteBlockedNormalized(target: string): string | null {
   // Windows: "c:/windows/system32/..." → "/windows/system32/..." so the
   // drive-agnostic prefixes below match. No false positives: only paths at the
   // drive root (real system dirs) drop their drive letter this way.
@@ -157,6 +165,11 @@ export function isSystemWriteBlocked(path: string): string | null {
     }
   }
   return null;
+}
+
+/** Hard system-path block: returns a reason string, or null if the path is not system-protected. */
+export function isSystemWriteBlocked(path: string): string | null {
+  return isSystemWriteBlockedNormalized(norm(path));
 }
 
 // Workspace metadata / agent-control files that write/edit/rm may never touch

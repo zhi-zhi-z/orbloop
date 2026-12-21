@@ -164,10 +164,10 @@ export function maxTextFileBytes(): number {
 }
 
 // ---- P1-D: bash classifier + workspace write gate (wired from repl.ts) ----
-let bashClassifier: ((cmd: string) => { class: string; reason?: string }) | null = null;
+let bashClassifier: ((cmd: string, cwd?: string) => { class: string; reason?: string }) | null = null;
 let bashDefaultTimeoutMs = 120_000;
 let bashEnabled = true;
-export function setBashClassifier(fn: ((cmd: string) => { class: string; reason?: string }) | null): void {
+export function setBashClassifier(fn: ((cmd: string, cwd?: string) => { class: string; reason?: string }) | null): void {
   bashClassifier = fn;
 }
 /** Central fail-closed gate: ToolExecutor refuses bash when no classifier is wired. */
@@ -180,8 +180,8 @@ export function configureBashRuntime(opts: { enabled?: boolean; timeoutMs?: numb
   if (typeof opts.timeoutMs === "number" && Number.isFinite(opts.timeoutMs) && opts.timeoutMs >= 1000) bashDefaultTimeoutMs = opts.timeoutMs;
 }
 /** Current bash classifier result for a command (used by tool-batch caution surfacing). */
-export function classifyBashCommand(cmd: string): { class: string; reason?: string } | null {
-  return bashClassifier ? bashClassifier(cmd) : null;
+export function classifyBashCommand(cmd: string, cwd?: string): { class: string; reason?: string } | null {
+  return bashClassifier ? bashClassifier(cmd, cwd) : null;
 }
 
 /** Returns a deny message, or null if the write is allowed (permission-gated via ctx). */
@@ -475,7 +475,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
 
       // Safety: classify via BashSandbox (rules merged with config permissions.dangerousCommands)
       if (bashClassifier) {
-        const cls = bashClassifier(cmd);
+        const cls = bashClassifier(cmd, cwd);
         if (cls?.class === "dangerous") {
           return { success: false, output: "", error: `BLOCKED by sandbox: ${cls.reason || "dangerous command pattern"}` };
         }

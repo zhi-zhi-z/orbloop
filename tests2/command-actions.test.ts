@@ -1,0 +1,73 @@
+// Semantic command action table: path-aware recursive-delete risk + precise
+// write-intent gate for snapshots.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { analyzeCommandActions, commandWriteIntent } from "../src/security/command-actions.js";
+import { BashSandbox } from "../src/virtualization/bash-sandbox.js";
+import { commandMayWrite } from "../src/session/file-index.js";
+import { _resetSecurityPathsConfigForTest, setSecurityPathsConfig } from "../src/security/paths.js";
+
+const base = mkdtempSync(join(tmpdir(), "ouro-actions-"));
+const ws = join(base, "ws");
+const home = join(base, "home");
+const allowed = join(base, "allowed");
+const outside = join(base, "outside");
+for (const d of [ws, home, allowed, outside, join(ws, "src")]) mkdirSync(d, { recursive: true });
+_resetSecurityPathsConfigForTest();
+setSecurityPathsConfig({ workspaceRoot: ws, allowedWritePaths: [allowed] });
+const ctx = { workspaceRoot: ws, cwd: ws, home };
+const cls = (cmd: string, cwd = ws) => analyzeCommandActions(cmd, { ...ctx, cwd });
+
+test("recursive delete path risk: inside workspace/allowed = caution; home/outside/system/sensitive = dangerous", () => {
+  for (const cmd of ["rm -rf build", "rm -rf ./build", "rm -rf .", "Remove-Item -Recurse -Force .\\tmp", "ri -r -fo .\\tmp", "rd /s /q .\\tmp", "del /f /s /q .\\tmp", "find . -name x -delete"]) {
+    const r = cls(cmd);
+    assert.equal(r.dangerous, undefined, `should not be dangerous: ${cmd} (${r.dangerous})`);
+    assert.ok(r.caution, `should be caution: ${cmd}`);
+  }
+  for (const cmd of [
+    "rm -rf ~/foo", `rm -rf "${home}/foo"`, "rm -rf ../outside/x", `rm -rf "${outside}/x"`,
+    'rm -rf "$UNKNOWN/x"', "Remove-Item -Recurse -Force $env:USERPROFILE", "find ~ -delete",
+    "echo x | xargs rm -rf", "bash -c 'rm -rf ~/foo'", "powershell -Command \"Remove-Item -Recurse -Force C:\\Users\"",
+    "rm -rf /", "rm -rf /etc/foo",
+  ]) {
+    assert.ok(cls(cmd).dangerous, `should be dangerous: ${cmd}`);
+  }
+  // Explicit allowed write root keeps caution semantics.
+  const allowedRisk = cls(`rm -rf "${allowed}/cache"`);
+  assert.equal(allowedRisk.dangerous, undefined);
+  assert.ok(allowedRisk.caution);
+});
+
+test("recursive delete follows cd/cwd and wrapper chains; benign commands stay safe", () => {
+  assert.ok(cls("cd .. && rm -rf outside/x").dangerous, "cd to parent then relative delete escapes workspace");
+  assert.equal(cls("cd src && rm -rf build").dangerous, undefined, "cd inside workspace stays inside");
+  assert.ok(cls("cd src && rm -rf build").caution);
+  const sb = new BashSandbox(ws);
+  assert.equal(sb.classifyCommand("rm -rf target", ws).class, "caution");
+  assert.equal(sb.classifyCommand("rm -rf target", join(base, "outside")).class, "dangerous", "cwd outside workspace must escalate");
+  for (const cmd of ["echo hi", 'echo "a > b"', "ls 2>&1", "git status", "npm test", "Remove-Item .\\tmp.txt"]) {
+    assert.equal(cls(cmd).dangerous, undefined, cmd);
+    assert.equal(cls(cmd).caution, undefined, cmd);
+  }
+});
+
+test("write-intent gate: read-only scripts/tests skip snapshots; builds/interpreters/git writes scan", () => {
+  const skip = ["npm test", "npm run test", "npm run lint", "npm run typecheck", "tsc --noEmit", "git status", "git diff", "ls -la", "echo hi", 'echo "a > b"', "cat a.txt", "mkdir tmp", "rm -rf build", "ffprobe x.mp4", "node --version", "python --version", "sed -n 1p f.txt"];
+  for (const cmd of skip) {
+    assert.equal(commandWriteIntent(cmd), "none", cmd);
+    assert.equal(commandMayWrite(cmd), false, cmd);
+  }
+  const scan = ["echo hi > out.txt", "npm run build", "npm install", "npm ci", "git checkout main", "git restore .", 'node -e "console.log(1)"', "python gen.py out.png", "ffmpeg -i in.png out.webp", "cp a b", "touch x", "tsc", "curl -o x https://example.invalid", "npm run custom-script"];
+  for (const cmd of scan) {
+    assert.notEqual(commandWriteIntent(cmd), "none", cmd);
+    assert.equal(commandMayWrite(cmd), true, cmd);
+  }
+});
+
+test.after(() => {
+  _resetSecurityPathsConfigForTest();
+  try { rmSync(base, { recursive: true, force: true }); } catch {}
+});

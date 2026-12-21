@@ -2,6 +2,31 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.18.0] — 2026-12-21
+
+### Semantic command-action table + path-aware recursive delete + snapshot performance
+
+- **Snapshot path-guard hoist (lossless, A)**:
+  - Root cause of slow scans: `snapshotDirTree` called canonical path guards (~3–4 `realpathSync.native` per file). It now canonicalizes the root + workspace/allowed roots once and compares the already-canonical relative path; symlinks/junctions are still never followed.
+  - Local benchmark (same repo, 475 entries): **216–235ms → 16–22ms per scan** (~13×); two scans ~440ms → ~35ms. On the reported 1.4s/scan machine expect a proportional drop; re-measure before considering post-scan.
+  - Fixed adjacent bug: snapshot/classification now use the active bash cwd (selected workspace) via `bashCwd`, not `process.cwd()`.
+  - Tests: workspace filter, skip dirs, allowed write roots, symlink/junction exclusion, diff semantics.
+- **Precise write-intent gate (B)**:
+  - `commandMayWrite` now uses the shared parser (`commandWriteIntent`) instead of first-8-words/any-`>` heuristics.
+  - Skips snapshots for `npm test`, `npm run test|lint|typecheck`, `tsc --noEmit`, `git status|diff`, `ls`, `echo hi`, `echo "a > b"`, `mkdir`, `rm` (deletions not tracked), `ffprobe`, `--version`, etc.
+  - Still scans for `npm run build`/unknown scripts, installs, `git checkout|restore`, interpreters (`node/python/...`), `ffmpeg`, producers (`cp/mv/touch/...`), `tsc`, redirects, etc.
+- **Argv/action table + paths.ts risk (Q1)**:
+  - New `security/command-actions.ts`: quote-aware tokenizer, `; && || |` splitting, wrapper unwrapping (`bash/sh -c`, `cmd /c`, `powershell -Command`, `sudo/env/nice/timeout`, `xargs`, `find -delete/-exec rm`), `cd` tracking, `~`/`$HOME`/`%USERPROFILE%`/`$env:USERPROFILE` expansion, glob base.
+  - **Recursive delete is now path-classified**: inside workspace or explicitly allowed write root = caution; home / outside workspace / system / credentials / unresolved operands = **dangerous**. Regex denylist stays as a floor (never downgraded); generic PowerShell-force/`rd /s`/absolute-path `rm` patterns were refined so inside-workspace deletes remain caution while system/root targets stay hard-dangerous.
+  - cwd threaded from bash tool → classifier → tool-batch caution prepass.
+  - Tests (`command-actions.test.ts`): inside/allowed vs home/outside/system/unresolved; wrappers/cd/find/xargs; cwd-sensitive classification; write-intent skip/scan table.
+- **Not done (deferred)**: single post-scan by mtime remains unnecessary unless measurements on the target machine still show a problem; it would lose mtime-preserving (`mv`, `cp -p`, tar/unzip) and skew cases. Re-measure after the hoist first.
+
+### Verification
+
+- `tests2`: 485 tests / 485 pass / 0 skip / 0 fail; `tests/`: 15/15; `npm run typecheck` clean; `npm run dead:check` = 0; `npm run audit:catches` = 0 (baseline 66); soak 120+20 pass.
+- Coverage: **79.85% lines / 75.74% branches / 76.88% functions**; **39** module gates (added `security/command-actions.ts`); mutation 11/11 killed.
+
 ## [1.17.0] — 2026-12-21
 
 ### First-priority verification & closure: real WeChat E2E, permission audit, rewind recovery
