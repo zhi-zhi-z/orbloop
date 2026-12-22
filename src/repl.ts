@@ -6,12 +6,12 @@ import { reportError } from "./util/error-report.js";
 // =============================================================================
 
 import * as readline from "node:readline";
-import { writeFileSync, readFileSync, existsSync as fexists, mkdirSync as mkdirSyncFS, statSync, readdirSync, unlinkSync, openSync, readSync, closeSync, renameSync } from "node:fs";
-import { execSync, exec, spawn } from "node:child_process";
+import { writeFileSync, readFileSync, existsSync as fexists, mkdirSync as mkdirSyncFS, statSync, readdirSync } from "node:fs";
+import { execSync, spawn } from "node:child_process";
 import { join, resolve as resolvePath } from "node:path";
 import { hostname } from "node:os";
-import { dataHome, dataPath } from "./data-home.js";
-import { randomUUID, createHash } from "node:crypto";
+import { dataPath } from "./data-home.js";
+import { randomUUID } from "node:crypto";
 import { loadConfig } from "./config/loader.js";
 import { createProviders, resolveModel } from "./llm/factory.js";
 import { initSession } from "./session/lifecycle.js";
@@ -33,18 +33,13 @@ import { SkillInstaller } from "./cli/skill-installer.js";
 import { sliceSkillContent, SKILL_CHUNK_CHARS, SKILL_TOOL_MAX_OUTPUT } from "./skills/skill-content.js";
 import { WorkflowEngine } from "./orchestration/workflow-engine.js";
 import { SubtaskRegistry } from "./orchestration/subtasks.js";
-import { saveRecipeFromTrace, writeRecipeTemplate, saveUserWorkflow, slugify } from "./recipes/recipe-save.js";
-import { isAutoLearned } from "./recipes/auto-learn.js";
 import { buildSessionTranscript, learnFromSession, SESSION_SUMMARY_SYSTEM } from "./recipes/session-learn.js";
 import { builtinTools, toolCount, setBashClassifier, classifyBashCommand, configureBashRuntime } from "./tools/builtin-tools.js";
 import { resolveToolAlias } from "./tools/namespaces.js";
-import type { AgentContract } from "./types/agents.js";
-import type { MemoryCategory } from "./types/memory.js";
 import { createWechatServer } from "./wechat/server.js";
-import { startConfigServer, openBrowser } from "./web/config-server.js";
 import { McpClient } from "./mcp/client.js";
 import { mcpToolDangerous, mcpServerTrustLabel } from "./mcp/policy.js";
-import { startConfigWatching, stopConfigWatching } from "./config/watcher.js";
+import { startConfigWatching } from "./config/watcher.js";
 // ---- Previously dead modules, now wired in ----
 import { HookRegistry } from "./hooks/registry.js";
 import { PluginLoader } from "./hooks/plugin-loader.js";
@@ -55,17 +50,10 @@ import { setSecurityPathsConfig, setSelectedWorkspace, getSelectedWorkspace, get
 import { setInjectionMode } from "./security/injection-guard.js";
 import { isHeadlessToolAllowed } from "./security/headless-policy.js";
 import { getCautionPolicy } from "./security/caution-policy.js";
-import { forkSession } from "./session/fork.js";
-import { rewindTo } from "./session/rewind.js";
-import { writeForkTranscript, archiveSessionData, stampOwnerMeta as persistStampOwnerMeta, loadPersistentRole as loadPersistentRoleFrom, stampRoleMeta as persistStampRoleMeta, loadPersistentUsage as loadPersistentUsageFrom, persistUsageMeta as persistUsageMetaToDisk, saveSessionState as persistSessionState, applyRunState as applyRunStatePersist } from "./session/persist.js";
+import { writeForkTranscript, stampOwnerMeta as persistStampOwnerMeta, loadPersistentRole as loadPersistentRoleFrom, stampRoleMeta as persistStampRoleMeta, loadPersistentUsage as loadPersistentUsageFrom, persistUsageMeta as persistUsageMetaToDisk, saveSessionState as persistSessionState, applyRunState as applyRunStatePersist } from "./session/persist.js";
 import { TaskRegistry } from "./orchestration/task-registry.js";
 import {
-  rebuildTaskTreeFromTranscript,
-  overlayLive,
   subtaskToNode,
-  type TaskTreeData,
-  type PlanItem,
-  type SubtaskNode,
 } from "./orchestration/task-tree.js";
 import { PromptHistory } from "./tui/history.js";
 import { BashSandbox } from "./virtualization/bash-sandbox.js";
@@ -73,18 +61,15 @@ import { createAutonomyController, AUTONOMOUS_TOOL_FQNS, AUTONOMOUS_TOOL_NAMES, 
 import type { EngineHandle } from "./engine/api.js";
 import { VirtualFileSystem } from "./virtualization/filesystem.js";
 import { CompactionCache } from "./context/compaction-cache.js";
-import { compressContextPipeline, type CompressionEvent } from "./context/compressor.js";
+import { compressContextPipeline } from "./context/compressor.js";
 import { trimHistoryByTokens } from "./session/history-budget.js";
-import { classifyError } from "./llm/retry.js";
 import type { ThinkingMode } from "./llm/types.js";
 import { estimateTokenCount, shouldCompress } from "./llm/token-counter.js";
 import { slicePairSafe } from "./llm/sanitize.js";
-import { textOf } from "./llm/content-text.js";
-import { convertTools, desanitizeToolName } from "./llm/tool-converter.js";
+import { convertTools } from "./llm/tool-converter.js";
 import { autoVerify } from "./verify/auto-verify.js";
 import { resumeSession } from "./session/resume.js";
 import { resolveContinueTarget } from "./session/continue-target.js";
-import { readRunState } from "./session/run-state.js";
 import { sanitizeMessages } from "./session/message-sanitize.js";
 import { runSessionGc } from "./session/session-gc.js";
 import { prepareTurnPrompt } from "./runtime/prompt.js";
@@ -97,29 +82,17 @@ import { getCostLimits, costLimitReason, estimateCostUsd, rollCostDay } from "./
 import { createRuntimeState, createTurnState, type ReadyRuntimeState } from "./runtime/state.js";
 import { dispatchSlash } from "./cli/slash/index.js";
 import {
-  registerSessionFile,
-  registerBashCommand,
   scanSessionTranscript,
-  listSessionFiles,
-  resetSessionFileIndex,
-  classifyKind,
-  commandMayWrite,
-  snapshotDirTree,
-  diffDirTree,
-  type SessionFileDTO,
 } from "./session/file-index.js";
 import { readTranscriptSummary } from "./session/transcript-summary.js";
 import { GitIntegration } from "./project/git.js";
-import { DebugServer } from "./observability/debug-server.js";
 import { TelemetryCollector } from "./observability/telemetry.js";
 import { makeMetricsSnapshot, pruneStaleMetrics, writeMetricsSnapshot } from "./observability/metrics-registry.js";
-import { Blackboard, type InstanceInfo } from "./coordination/blackboard.js";
-import { Inbox, noteKind, noteWakes, noteSurfaced, type InboxKind } from "./coordination/inbox.js";
+import { Blackboard } from "./coordination/blackboard.js";
+import { Inbox, noteKind, type InboxKind } from "./coordination/inbox.js";
 import { Responder } from "./coordination/responder.js";
 import * as groups from "./coordination/groups.js";
-import { cycleDue, canWakeOnMessage, pruneHour } from "./coordination/autonomy-gate.js";
-import type { WakePeer } from "./coordination/auto-receipt.js";
-import { recordGroupSpend, groupSpendLastHour, compactGroupLedger } from "./coordination/group-budget.js";
+import { recordGroupSpend, compactGroupLedger } from "./coordination/group-budget.js";
 import {
   askKey,
   shouldSuppressAsk,
@@ -130,7 +103,6 @@ import {
   MAX_ASKS_PER_TURN,
   MAX_ASKS_PER_TARGET_PER_TURN,
 } from "./coordination/ask-dedupe.js";
-import { withConcurrency } from "./util/concurrency.js";
 
 const A={R:"\x1b[0m",B:"\x1b[1m",D:"\x1b[2m",r:"\x1b[31m",g:"\x1b[32m",y:"\x1b[33m",bl:"\x1b[34m",m:"\x1b[35m",c:"\x1b[36m",w:"\x1b[37m",dim:"\x1b[90m"};
 

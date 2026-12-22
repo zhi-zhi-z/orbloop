@@ -73,10 +73,6 @@ export async function sendText(toUser: string, content: string): Promise<void> {
   await sendMsg({ touser: toUser, msgtype: "text", agentid: getAgentId(), text: { content: content.slice(0, 2048) }, safe: 0 });
 }
 
-export async function sendMarkdown(toUser: string, content: string): Promise<void> {
-  await sendMsg({ touser: toUser, msgtype: "markdown", agentid: getAgentId(), markdown: { content: content.slice(0, 4096) }, safe: 0 });
-}
-
 export async function sendImage(toUser: string, mediaId: string): Promise<void> {
   await sendMsg({ touser: toUser, msgtype: "image", agentid: getAgentId(), image: { media_id: mediaId }, safe: 0 });
 }

@@ -26,7 +26,7 @@ import { buildArchive } from "./archive/archive.js";
 import { listKnowledge, createKnowledge, readKnowledgeFile, writeKnowledgeFile, deleteKnowledge } from "./knowledge/knowledge.js";
 import { SKILL_CATALOG } from "./knowledge/skill-catalog.js";
 import { SkillInstaller } from "./cli/skill-installer.js";
-import { readdirSync, readFileSync, existsSync, writeFileSync, statSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync, existsSync, statSync, rmSync } from "node:fs";
 import { readTranscriptSummary } from "./session/transcript-summary.js";
 import { fetchBalance } from "./project/balance.js";
 import { pathToFileURL } from "node:url";
@@ -66,7 +66,7 @@ import {
   type EngineHandle,
 } from "./engine/api.js";
 import { rebuildTaskTreeFromTranscript } from "./orchestration/task-tree.js";
-import type { EngineEvent, PermissionDecision, AskUserQuestion, AskUserAnswer, AskOutcome } from "./repl.js";
+import type { EngineEvent, PermissionDecision, AskUserAnswer, AskOutcome } from "./repl.js";
 
 // ---- protocol types ---------------------------------------------------------
 

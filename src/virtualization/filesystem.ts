@@ -4,7 +4,7 @@
 
 import { readFile, writeFile, mkdir, readdir, stat, access } from "node:fs/promises";
 import { constants } from "node:fs";
-import { join, resolve, normalize } from "node:path";
+import { resolve, normalize } from "node:path";
 
 interface FsVirtualization {
   readFile(path: string): Promise<string>;

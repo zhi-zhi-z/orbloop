@@ -123,7 +123,7 @@ interface ParsedToolCall {
 
 // ---- Error Classification ---------------------------------------------------
 
-export type LlmErrorKind =
+type LlmErrorKind =
   | "transient"      // retryable: 429, 5xx, network
   | "context"        // 413, context too long → trigger compression
   | "content"        // 400, content filter → log + display

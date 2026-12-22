@@ -14,7 +14,7 @@ import { reportError } from "../util/error-report.js";
 //  - Bounded (maxRounds tool calls), at-most-once per ask, and never throws.
 // =============================================================================
 
-import type { LlmChunk, LlmMessage, LlmTool } from "../llm/types.js";
+import type { LlmMessage, LlmTool } from "../llm/types.js";
 import type { LlmProvider } from "../llm/provider.js";
 import type { ToolDefinition } from "../types/tools.js";
 import type { Inbox } from "./inbox.js";

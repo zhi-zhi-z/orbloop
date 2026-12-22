@@ -4,7 +4,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { EventBus } from "../bus/event-bus.js";
-import type { AgentContract, AgentInstance, AgentType } from "../types/agents.js";
+import type { AgentContract, AgentInstance } from "../types/agents.js";
 import type { BudgetSpec } from "../types/budget.js";
 import type { TranscriptWriter } from "../session/transcript.js";
 import { AgentLifecycleManager } from "./lifecycle.js";

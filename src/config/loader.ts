@@ -12,7 +12,6 @@ import type {
   OuroborosConfig,
   PartialOuroborosConfig,
   PermissionMode,
-  ColorLevel,
 } from "../types/config.js";
 import { getDefaults } from "./defaults.js";
 

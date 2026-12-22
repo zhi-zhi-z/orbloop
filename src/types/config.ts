@@ -15,7 +15,7 @@ type ThemeVariant = "dark" | "light";
 
 type ProviderType = "openai" | "anthropic" | "ollama" | "deepseek";
 
-export interface ProviderConfig {
+interface ProviderConfig {
   name: string;            // "deepseek"
   type: ProviderType;      // "openai" (DeepSeek uses OpenAI-compatible API)
   apiKey: string;          // "${DEEPSEEK_API_KEY}" — resolved at load time

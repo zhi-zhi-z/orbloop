@@ -2,7 +2,7 @@
 // Tool Registry — FQN-enforced tool registration, resolution, visibility
 // =============================================================================
 
-import type { ToolFQN, ToolDefinition, ToolVisibilityMatrix, ToolOverride, ToolResult } from "../types/tools.js";
+import type { ToolFQN, ToolDefinition, ToolVisibilityMatrix, ToolResult } from "../types/tools.js";
 import type { AgentContract } from "../types/agents.js";
 import { validateFQN } from "./namespaces.js";
 

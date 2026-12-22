@@ -9,7 +9,6 @@ import type { BudgetTracker } from "../budget/tracker.js";
 import { ToolRegistry } from "./registry.js";
 import { isBashClassifierConfigured } from "./builtin-tools.js";
 import { isHeadlessToolAllowed } from "../security/headless-policy.js";
-import { randomUUID } from "node:crypto";
 
 export class ToolExecutor {
   private registry: ToolRegistry;

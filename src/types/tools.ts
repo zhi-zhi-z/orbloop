@@ -63,17 +63,6 @@ export interface ToolVisibilityMatrix {
   blockedTools: ToolFQN[];
 }
 
-// ---- Tool Override ----------------------------------------------------------
-
-export interface ToolOverride {
-  /** The FQN being overridden */
-  original: ToolFQN;
-  /** The FQN to use instead */
-  replacement: ToolFQN;
-  /** Reason for the override */
-  reason: string;
-}
-
 // ---- Tool Alias Map ---------------------------------------------------------
 
 type ToolAliasMap = Record<string, ToolFQN>;

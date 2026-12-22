@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { analyzeCommandActions, commandWriteIntent, commandSnapshotMode } from "../src/security/command-actions.js";
 import { BashSandbox } from "../src/virtualization/bash-sandbox.js";
 import { commandMayWrite } from "../src/session/file-index.js";

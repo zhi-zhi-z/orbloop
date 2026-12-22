@@ -2,6 +2,24 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.20.1] — 2026-12-22
+
+### Cleanup: unused imports + dead exports exposed by them, new blocking gate
+
+- Removed **58 unused import declarations/specifiers across 24 files** (pre-existing + post-refactor leftovers); test files included (3). `tsc --noUnusedLocals` reports 0 unused imports in src + tests.
+- Removing unused imports exposed 5 dead exports that were only "used" by those imports; cleaned:
+  - removed `stopConfigWatching` (config/watcher.ts; never called) and `sendMarkdown` (wechat/api-client.ts; never called);
+  - un-exported internal types `LlmErrorKind` (llm/types.ts) and `ProviderConfig` (types/config.ts);
+  - removed unused `ToolOverride` interface (types/tools.ts).
+- Removed dead local `recentConversation` in persist.saveSessionState.
+- New blocking gate: `npm run audit:imports` (`scripts/check-unused-imports.mjs`, TypeScript AST, src + tests) runs in both Windows and Linux CI jobs after typecheck. Prevents unused imports from creeping back; `knip` alone did not flag unused imports.
+- Note: `tsc --noUnusedLocals` still reports 68 unused locals/parameters/functions (dead code hygiene); intentionally not enabled repo-wide yet.
+
+### Verification
+
+- `tests2`: 492/492 pass / 0 skip; `tests/`: 15/15; typecheck / dead:check / audit:catches (66) / **audit:imports (0)** clean; soak 120+20; mutation 11/11.
+- Coverage: 80.36% lines / 75.89% branches / 78.27% functions; 44 module gates.
+
 ## [1.20.0] — 2026-12-22
 
 ### Structural refactors (autonomy / engine API / session persistence) — behavior-preserving

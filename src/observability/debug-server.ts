@@ -7,7 +7,6 @@ import { reportError } from "../util/error-report.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
 import { dataPath } from "../data-home.js";
 import { listenFallback } from "../coordination/listen-fallback.js";
 import { VERSION } from "../version.js";

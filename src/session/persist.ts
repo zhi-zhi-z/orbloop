@@ -125,7 +125,6 @@ export function saveSessionState(state: ReadyRuntimeState): void {
   const dir = dataPath("sessions", state.sessionId);
   if (!fexists(dir)) { try { mkdirSync(dir, { recursive: true }); } catch { return; } }
   const statePath = join(dir, "session-state.json");
-  const recentConversation = state.userInputs.slice(-10).map((inp: string) => ({ role: "user", content: inp }));
   const tasks = (state.services.taskRegistry as any)?.getAllTasks?.() ?? [];
   const snapshot = { savedAt: new Date().toISOString(), sessionId: state.sessionId, model: state.model, conversationHistory: state.conversationHistory.slice(-40), userInputs: state.userInputs.slice(-20), memoryCounts: state.services.memoryStorage?.counts(), activeAgentCount: state.activeAgents, ctxUsage: state.ctxUsage, tokenRate: state.tokenRate, goal: state.activeGoal, todos: state.todoList, tasks };
   try { writeFileSync(statePath, JSON.stringify(snapshot, null, 2), "utf-8"); } catch (e) { reportError("session.persist", e); /* best-effort */ }

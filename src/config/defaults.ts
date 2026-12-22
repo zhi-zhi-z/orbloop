@@ -4,7 +4,6 @@
 
 import type { OuroborosConfig } from "../types/config.js";
 import { dataPath } from "../data-home.js";
-import { join } from "node:path";
 import { DEFAULT_WORKER_BUDGET, DEFAULT_COORDINATOR_BUDGET } from "../types/budget.js";
 
 export function getDefaults(): OuroborosConfig {

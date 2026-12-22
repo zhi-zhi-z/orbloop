@@ -4,7 +4,7 @@
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { initSession, generateSessionId } from "./lifecycle.js";
+import { initSession } from "./lifecycle.js";
 import type { FormattedMessage } from "../types/messages.js";
 import type { OuroborosConfig } from "../types/config.js";
 import type { TerminalCapabilities } from "../terminal/detector.js";

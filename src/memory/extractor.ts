@@ -3,9 +3,8 @@
 // Triggered on RESULT_REPORT events. Uses heuristics + optional LLM.
 // =============================================================================
 
-import { randomUUID } from "node:crypto";
 import type { MemoryStorage } from "./storage.js";
-import type { MemoryCategory, ConfidenceLevel } from "../types/memory.js";
+import type { MemoryCategory } from "../types/memory.js";
 
 export interface ExtractionContext {
   taskDescription: string;

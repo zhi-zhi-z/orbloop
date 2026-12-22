@@ -2,7 +2,7 @@
 // Slash Parser — /command parsing, validation, help, Tab completion (Phase 6+)
 // =============================================================================
 
-import type { WorkflowDefinition, WorkflowManifest } from "../types/workflow.js";
+import type { WorkflowDefinition } from "../types/workflow.js";
 import type { WorkflowRegistry } from "../workflows/registry.js";
 
 export interface ParsedSlashCommand {

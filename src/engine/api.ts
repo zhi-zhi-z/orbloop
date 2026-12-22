@@ -6,9 +6,8 @@
 // effectiveCoordCtxWin from ../repl.js (one-way); repl imports only the
 // EngineHandle TYPE from here, so there is no runtime cycle.
 // =============================================================================
-import { randomUUID } from "node:crypto";
-import { openSync, readSync, closeSync, readFileSync, statSync, existsSync as fexists, writeFileSync, mkdirSync as mkdirSyncFS, readdirSync, unlinkSync, renameSync } from "node:fs";
-import { join, resolve as resolvePath } from "node:path";
+import { openSync, readSync, closeSync, readFileSync, statSync, existsSync as fexists } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 import { dataPath } from "../data-home.js";
 import { reportError } from "../util/error-report.js";
 import * as groups from "../coordination/groups.js";
@@ -21,8 +20,7 @@ import { detectCapabilities } from "../terminal/detector.js";
 import { estimateTokenCount } from "../llm/token-counter.js";
 import { GitIntegration } from "../project/git.js";
 import type { loadConfig } from "../config/loader.js";
-import { BashSandbox } from "../virtualization/bash-sandbox.js";
-import { getWorkspaceRoot, getSelectedWorkspace, setSelectedWorkspace, setSecurityPathsConfig } from "../security/paths.js";
+import { getWorkspaceRoot, setSelectedWorkspace, setSecurityPathsConfig } from "../security/paths.js";
 import { listSessionFiles, resetSessionFileIndex, type SessionFileDTO } from "../session/file-index.js";
 import type { MemoryCategory } from "../types/memory.js";
 import { runtimeState, saveSessionState, effectiveCoordCtxWin, createBashSandbox } from "../repl.js";

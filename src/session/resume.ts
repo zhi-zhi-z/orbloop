@@ -8,7 +8,6 @@ import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
 import type { FormattedMessage } from "../types/messages.js";
-import type { SessionState } from "../types/session.js";
 import { TranscriptReader } from "./transcript-reader.js";
 import { sanitizeMessages } from "./message-sanitize.js";
 

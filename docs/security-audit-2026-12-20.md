@@ -359,3 +359,17 @@ third-party penetration test.
 
 - `tests2`: 492 tests / 492 pass / 0 skip / 0 fail; `tests/`: 15/15; typecheck / dead:check / audit:catches (66) clean; soak 120+20 pass; mutation 11/11.
 - Coverage: 80.35% lines / 75.89% branches / 78.14% functions; 44 module gates; CI Windows (coverage) + Linux jobs.
+
+## Batch 18 (v1.20.1) — unused imports / dead exports / import gate
+
+| Item | Resolution |
+|---|---|
+| Unused imports left by refactors + pre-existing | AST-assisted removal: 58 import declarations/specifiers across 24 files (incl. 3 test files). `tsc --noUnusedLocals` now reports 0 unused imports in src + tests. |
+| Dead exports only kept alive by unused imports | Removed `stopConfigWatching` (never called), `sendMarkdown` (never called), unused `ToolOverride`; un-exported `LlmErrorKind` / `ProviderConfig` (still used internally as types). Removed dead `recentConversation` local in persist. |
+| Regression prevention | New blocking `npm run audit:imports` (`scripts/check-unused-imports.mjs`) — TypeScript AST, src + tests, wired into Windows and Linux CI after typecheck. |
+| Residual | `noUnusedLocals` still reports ~68 unused locals/parameters/dead functions; not enabled repo-wide (separate cleanup). |
+
+## Verification (v1.20.1)
+
+- `tests2`: 492 / 492 pass / 0 skip; `tests/`: 15/15; typecheck / dead:check / audit:catches (66) / audit:imports (0) clean; soak 120+20; mutation 11/11.
+- Coverage: 80.36% lines / 75.88% branches / 78.27% functions; 44 module gates.

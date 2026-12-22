@@ -2,7 +2,7 @@
 // LLM Retry Logic — Exponential backoff + error classification
 // =============================================================================
 
-import type { LlmError, LlmErrorKind } from "./types.js";
+import type { LlmError } from "./types.js";
 
 /**
  * Classify an error from an LLM provider into a standardized LlmError.

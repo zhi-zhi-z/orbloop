@@ -28,6 +28,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - name: Unused-import check
+        run: npm run audit:imports
       # Clean baseline: any new unused file/export/type/binary fails CI.
       - name: Dead-code check
         run: npm run dead:check
@@ -76,6 +78,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - name: Unused-import check
+        run: npm run audit:imports
       - name: Dead-code check
         run: npm run dead:check
       - name: Empty-catch ratchet

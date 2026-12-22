@@ -2,9 +2,8 @@
 // McpAdapter — Dynamically discovers MCP tools via McpClient (Phase 5)
 // =============================================================================
 
-import { existsSync } from "node:fs";
 import { watch } from "node:fs";
-import { join, basename } from "node:path";
+import { basename } from "node:path";
 import type { SkillAdapter } from "../adapter.js";
 import type { AgentContract } from "../../types/agents.js";
 import type { McpServerConfig } from "../../types/mcp.js";

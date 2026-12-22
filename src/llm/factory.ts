@@ -2,7 +2,7 @@
 // LLM Provider Factory — Creates providers from config
 // =============================================================================
 
-import type { OuroborosConfig, ProviderConfig } from "../types/config.js";
+import type { OuroborosConfig } from "../types/config.js";
 import type { LlmProvider } from "./provider.js";
 import type { ThinkingMode } from "./types.js";
 import { OpenAiProvider } from "./openai-provider.js"; // We'll create this next

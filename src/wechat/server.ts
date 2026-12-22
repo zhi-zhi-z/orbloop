@@ -7,8 +7,8 @@ import { reportError } from "../util/error-report.js";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { createHash, createDecipheriv, createCipheriv, randomBytes, randomUUID } from "node:crypto";
-import { existsSync as fexists, statSync, readdirSync, readFileSync } from "node:fs";
-import { uploadMedia, sendText, sendMarkdown, sendImage, sendFile } from "./api-client.js";
+import { existsSync as fexists, statSync, readdirSync } from "node:fs";
+import { uploadMedia, sendText, sendImage, sendFile } from "./api-client.js";
 import { sanitizeExternal } from "../security/injection-guard.js";
 import { listenFallback } from "../coordination/listen-fallback.js";
 

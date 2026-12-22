@@ -122,7 +122,7 @@ test("SubtaskRegistry: worker failure sets failed state", async () => {
 //   故障报成代码有错"。）
 
 // ---- 3. Prompt-injection guard ----
-import { sanitizeExternal, detectInjection, setInjectionMode } from "../src/security/injection-guard.js";
+import { sanitizeExternal, detectInjection } from "../src/security/injection-guard.js";
 
 test("sanitizeExternal: wraps clean content in UNTRUSTED boundary", () => {
   const out = sanitizeExternal("hello world", "web");

@@ -8,7 +8,6 @@ import { reportError } from "../util/error-report.js";
 
 import { readdirSync, statSync, readFileSync, existsSync, writeFileSync, unlinkSync, mkdirSync } from "node:fs";
 import { join, relative, extname, dirname, normalize } from "node:path";
-import { randomUUID } from "node:crypto";
 import { execSync } from "node:child_process";
 
 export interface IndexedFile {

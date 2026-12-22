@@ -6,7 +6,7 @@ import { redactSecrets as redact } from "../security/redact.js";
 // Each tool has: fqn, description, parameters, risk, permissions, result budget
 // =============================================================================
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync, unlinkSync, rmdirSync, chmodSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { execSync, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { buildShellEnv, cmdExe, gitBashPath, gitExePath } from "./shell-harness.js";
