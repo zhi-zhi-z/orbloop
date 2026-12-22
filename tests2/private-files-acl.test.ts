@@ -17,7 +17,7 @@ function currentUserSid(): string {
   const out = execFileSync("whoami", ["/user", "/fo", "csv", "/nh"], { encoding: "utf-8", windowsHide: true, timeout: 5000 });
   const m = out.match(/"(S-1-[0-9-]+)"/);
   assert.ok(m, "whoami returned current user SID");
-  return m![1];
+  return m![1].toUpperCase();
 }
 function aclOf(file: string): Array<{ sid: string; inherited: boolean }> {
   // Locale-independent: icacls /save writes UTF-16LE SDDL with account SIDs
@@ -33,7 +33,7 @@ function aclOf(file: string): Array<{ sid: string; inherited: boolean }> {
     return [...sddl.matchAll(/\(([^()]*)\)/g)].map((m) => {
       const parts = m[1].split(";");
       const raw = parts[5] || "";
-      return { sid: alias[raw] || raw, inherited: (parts[1] || "").includes("ID") };
+      return { sid: (alias[raw] || raw).toUpperCase(), inherited: (parts[1] || "").includes("ID") };
     });
   } finally {
     try { rmSync(join(save, ".."), { recursive: true, force: true }); } catch {}
@@ -46,6 +46,8 @@ test("Windows: writePrivateFile/appendPrivateFile reset ACL to user + SYSTEM + A
   try {
     const f = join(dir, "secret.txt");
     const user = currentUserSid();
+    // SDDL may abbreviate the built-in local Administrator account as LA.
+    const isCurrentUser = (a: { sid: string }): boolean => a.sid === user || (a.sid === "LA" && /-500$/.test(user));
     // Make the parent grant Users full control so a new file would inherit it,
     // and add an explicit Users ACE on the file itself.
     execFileSync("icacls", [dir, "/grant", `*${USERS}:(OI)(CI)F`, "/Q"], { windowsHide: true });
@@ -55,12 +57,13 @@ test("Windows: writePrivateFile/appendPrivateFile reset ACL to user + SYSTEM + A
 
     writePrivateFile(f, "after");
     let acl = aclOf(f);
-    assert.ok(acl.some((a) => a.sid === user), "current user retains full control");
+    assert.ok(acl.some(isCurrentUser), `current user retains full control (user=${user}, acl=${JSON.stringify(acl)})`);
     assert.ok(acl.some((a) => a.sid === SYSTEM), "SYSTEM retained");
     assert.ok(acl.some((a) => a.sid === ADMINS), "Administrators retained");
     assert.ok(!acl.some((a) => a.sid === USERS), "Users ACE removed (explicit and inherited)");
     assert.ok(acl.every((a) => !a.inherited), "no inherited ACEs remain");
-    assert.deepEqual(new Set(acl.map((a) => a.sid)), new Set([user, SYSTEM, ADMINS]));
+    assert.equal(acl.length, 3, `exactly 3 ACEs after hardening (acl=${JSON.stringify(acl)})`);
+    assert.ok(acl.some(isCurrentUser) && acl.some((a) => a.sid === SYSTEM) && acl.some((a) => a.sid === ADMINS), `ACL principal set (user=${user}, acl=${JSON.stringify(acl)})`);
     assert.equal(readFileSync(f, "utf-8"), "after");
 
     // Broad acl re-applied (e.g. by another tool) → next append re-hardens.
