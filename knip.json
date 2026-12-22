@@ -12,6 +12,7 @@
     "tests/**/*.ts"
   ],
   "ignoreBinaries": [
-    "cloudflared"
+    "cloudflared",
+    "icacls"
   ]
 }

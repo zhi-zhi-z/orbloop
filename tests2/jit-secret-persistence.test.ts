@@ -1,8 +1,8 @@
 // JIT secret persistence (tokens survive restart) + private file modes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { JitPermissionManager } from "../src/security/jit-permissions.js";
 import { writePrivateFile, appendPrivateFile } from "../src/util/private-files.js";
@@ -65,6 +65,40 @@ test("writePrivateFile/appendPrivateFile create or tighten existing files to 0o6
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("live managers share issuance/revocation without restart; one-shot tokens stay process-local", () => {
+  const a = new JitPermissionManager();
+  const b = new JitPermissionManager();
+  const tok = a.request("a", "ouroboros_write", "issued while B is live", "session");
+  assert.equal(b.validate(tok.tokenId, "ouroboros_write").valid, true, "B refreshes and accepts a token issued by A after B started");
+  assert.ok(b.listActive().some((t) => t.tokenId === tok.tokenId), "B lists A's new token");
+  assert.equal(a.revoke(tok.tokenId), true);
+  assert.equal(b.validate(tok.tokenId, "ouroboros_write").valid, false, "B sees A's revoke without restart");
+  assert.ok(!b.listActive().some((t) => t.tokenId === tok.tokenId));
+
+  const one = a.request("a", "ouroboros_read", "one-shot local", "one-shot");
+  assert.equal(a.validate(one.tokenId, "ouroboros_read").valid, true);
+  assert.equal(a.validate(one.tokenId, "ouroboros_read").valid, false, "one-shot consumed in its process");
+  const c = new JitPermissionManager();
+  assert.equal(c.validate(one.tokenId, "ouroboros_read").valid, false, "one-shot is never shared/reloaded");
+});
+
+test("revoke is fail-closed while another live process holds the token-store lock", () => {
+  const m = new JitPermissionManager();
+  const tok = m.request("a", "ouroboros_write", "lock test", "session");
+  const lockPath = join(home, "permissions", "tokens.jsonl.lock");
+  writeFileSync(lockPath, JSON.stringify({ pid: process.pid, host: hostname(), token: "held", acquiredAt: Date.now() }));
+  try {
+    const t0 = Date.now();
+    assert.equal(m.revoke(tok.tokenId), false, "busy lock must not report a successful revoke");
+    assert.ok(Date.now() - t0 >= 100, "retried the lock before failing");
+    assert.equal(m.validate(tok.tokenId, "ouroboros_write").valid, true, "unpersisted revoke must leave the token valid");
+  } finally {
+    rmSync(lockPath, { force: true });
+  }
+  assert.equal(m.revoke(tok.tokenId), true, "revoke succeeds after the lock is released");
+  assert.equal(m.validate(tok.tokenId, "ouroboros_write").valid, false);
 });
 
 test.after(() => {

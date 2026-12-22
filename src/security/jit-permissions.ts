@@ -12,6 +12,7 @@ import { readFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { dataPath } from "../data-home.js";
 import { writePrivateFile, appendPrivateFile } from "../util/private-files.js";
+import { withFileLock } from "../coordination/file-lock.js";
 
 export type PermissionScope = "one-shot" | "session" | "persistent";
 
@@ -40,7 +41,7 @@ export class JitPermissionManager {
     this.tokensPath = join(permDir, "tokens.jsonl");
     this.secretPath = join(permDir, "jit-secret");
     this.secret = this.loadOrCreateSecret();
-    this.loadTokens();
+    this.refreshTokens();
   }
 
   /** Env override wins; otherwise reuse the persisted 0o600 secret so tokens
@@ -101,6 +102,10 @@ export class JitPermissionManager {
 
   /** Validate a JIT token */
   validate(tokenId: string, tool: string): { valid: boolean; reason?: string } {
+    // Multi-process: another manager may have issued or revoked tokens since our
+    // last call. Reload the shared store first (one-shot tokens remain process-
+    // local and are kept separately by refreshTokens).
+    this.refreshTokens();
     const token = this.tokens.get(tokenId);
     if (!token) return { valid: false, reason: "Token not found" };
 
@@ -131,15 +136,27 @@ export class JitPermissionManager {
     return { valid: true };
   }
 
-  /** Revoke a token (persisted as an audit record so restart can't revive it). */
+  /** Revoke a token (persisted as an audit record so restart can't revive it).
+   *  Serialized via a file lock + refresh so a revoke in one engine is seen by
+   *  other live engines and can't interleave with concurrent audit appends. */
   revoke(tokenId: string): boolean {
-    const had = this.tokens.delete(tokenId);
-    if (had) this.persistAudit({ revokedId: tokenId });
-    return had;
+    try {
+      return withFileLock(this.tokensPath, () => {
+        this.refreshTokens();
+        if (!this.tokens.has(tokenId)) return false;
+        if (!this.persistAudit({ revokedId: tokenId })) return false;
+        this.tokens.delete(tokenId);
+        return true;
+      }, { retries: 10, retryDelayMs: 20 });
+    } catch (e) {
+      reportError("security.jit-permissions", e); // busy lock → fail closed (not revoked)
+      return false;
+    }
   }
 
-  /** List active tokens */
+  /** List active tokens (re-reads the shared store so other engines' tokens show). */
   listActive(): JitToken[] {
+    this.refreshTokens();
     const now = Date.now();
     return [...this.tokens.values()].filter((t) => t.expiresAt > now);
   }
@@ -155,35 +172,54 @@ export class JitPermissionManager {
     } catch (e) { reportError("security.jit-permissions", e); /* non-critical */ }
   }
 
-  private persistAudit(record: TokenAuditRecord): void {
+  private persistAudit(record: TokenAuditRecord): boolean {
     try {
       appendPrivateFile(this.tokensPath, JSON.stringify(record) + "\n");
-    } catch (e) { reportError("security.jit-permissions", e); /* non-critical */ }
+      return true;
+    } catch (e) { reportError("security.jit-permissions", e); return false; }
   }
 
-  private loadTokens(): void {
-    if (!existsSync(this.tokensPath)) return;
+  /** Reload the shared token store; keep in-process one-shot tokens (never
+   *  loaded from disk, so a restart can't replay one). Revoked/consumed audit
+   *  records from any process are applied. */
+  private refreshTokens(): void {
+    const keptOneShots = new Map([...this.tokens].filter(([, t]) => t.scope === "one-shot"));
+    let store: { tokens: Map<string, JitToken>; revoked: Set<string>; consumed: Set<string> } | null;
     try {
-      const raw = readFileSync(this.tokensPath, "utf-8");
-      const lines = raw.split("\n").filter((l) => l.trim());
-      const revoked = new Set<string>();
-      const consumed = new Set<string>();
-      const loaded: JitToken[] = [];
-      for (const line of lines) {
-        try {
-          const obj = JSON.parse(line) as any;
-          if (obj?.revokedId) { revoked.add(String(obj.revokedId)); continue; }
-          if (obj?.consumedId) { consumed.add(String(obj.consumedId)); continue; }
-          loaded.push(obj as JitToken);
-        } catch (e) { reportError("security.jit-permissions", e); /* skip invalid line */ }
-      }
-      for (const token of loaded) {
-        if (!token || typeof token.tokenId !== "string" || typeof token.expiresAt !== "number") continue;
-        if (token.expiresAt <= Date.now()) continue;
-        if (token.scope === "one-shot") continue; // never replay a one-shot across restart
-        if (revoked.has(token.tokenId) || consumed.has(token.tokenId)) continue;
-        this.tokens.set(token.tokenId, token);
-      }
-    } catch (e) { reportError("security.jit-permissions", e); }
+      store = this.readTokenStore();
+    } catch (e) {
+      reportError("security.jit-permissions", e);
+      return; // unreadable store: keep last known in-memory state
+    }
+    for (const id of keptOneShots.keys()) {
+      if (store.revoked.has(id) || store.consumed.has(id)) keptOneShots.delete(id);
+    }
+    this.tokens = new Map([...store.tokens, ...keptOneShots]);
+  }
+
+  private readTokenStore(): { tokens: Map<string, JitToken>; revoked: Set<string>; consumed: Set<string> } {
+    const tokens = new Map<string, JitToken>();
+    const revoked = new Set<string>();
+    const consumed = new Set<string>();
+    if (!existsSync(this.tokensPath)) return { tokens, revoked, consumed };
+    const raw = readFileSync(this.tokensPath, "utf-8");
+    const lines = raw.split("\n").filter((l) => l.trim());
+    const loaded: JitToken[] = [];
+    for (const line of lines) {
+      try {
+        const obj = JSON.parse(line) as any;
+        if (obj?.revokedId) { revoked.add(String(obj.revokedId)); continue; }
+        if (obj?.consumedId) { consumed.add(String(obj.consumedId)); continue; }
+        loaded.push(obj as JitToken);
+      } catch (e) { reportError("security.jit-permissions", e); /* skip invalid line */ }
+    }
+    for (const token of loaded) {
+      if (!token || typeof token.tokenId !== "string" || typeof token.expiresAt !== "number") continue;
+      if (token.expiresAt <= Date.now()) continue;
+      if (token.scope === "one-shot") continue; // never replay a one-shot across restart
+      if (revoked.has(token.tokenId) || consumed.has(token.tokenId)) continue;
+      tokens.set(token.tokenId, token);
+    }
+    return { tokens, revoked, consumed };
   }
 }
