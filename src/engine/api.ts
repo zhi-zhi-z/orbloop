@@ -233,8 +233,9 @@ export function engineGetWorkspace(): { root: string } {
 
 export function engineSetWorkspace(dir: string): { ok: boolean; root: string; error?: string } {
   try {
-    const abs = resolvePath(dir || "");
-    if (!abs) return { ok: false, root: getWorkspaceRoot(), error: "empty path" };
+    const raw = (dir || "").trim();
+    if (!raw) return { ok: false, root: getWorkspaceRoot(), error: "empty path" };
+    const abs = resolvePath(raw);
     if (!fexists(abs) || !statSync(abs).isDirectory()) return { ok: false, root: getWorkspaceRoot(), error: "directory does not exist" };
     setSecurityPathsConfig({ ...(runtimeState.services.config.security ?? {}), workspaceRoot: abs });
     setSelectedWorkspace(abs);
@@ -415,4 +416,3 @@ export interface EngineHandle {
   /** `git init` in the working dir (panel's "not a repo" state). */
   gitInit: () => { ok: boolean; error?: string };
 }
-
