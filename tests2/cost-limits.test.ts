@@ -3,10 +3,11 @@ process.env.OUROBOROS_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getCostLimits, estimateCostUsd, rollCostDay, costLimitReason, localDayKey } from "../src/runtime/cost.js";
+import { addDailyCost } from "../src/runtime/daily-cost.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-cost-"));
 process.env.OUROBOROS_DATA_HOME = HOME;
@@ -105,5 +106,31 @@ test("hard per-turn cost cap stops before tool execution (fallback pricing)", as
     if (old.tokens === undefined) delete process.env.OUROBOROS_TURN_MAX_TOKENS; else process.env.OUROBOROS_TURN_MAX_TOKENS = old.tokens;
     if (old.wall === undefined) delete process.env.OUROBOROS_TURN_TIMEOUT_MS; else process.env.OUROBOROS_TURN_TIMEOUT_MS = old.wall;
     if (old.llm === undefined) delete process.env.OUROBOROS_LLM_TIMEOUT_MS; else process.env.OUROBOROS_LLM_TIMEOUT_MS = old.llm;
+  }
+});
+
+test("daily cap is enforced from the shared global bucket across sessions", async () => {
+  const oldHome = process.env.OUROBOROS_DATA_HOME;
+  const oldCost = { ...runtimeState.persistentUsage.cost };
+  const dayHome = mkdtempSync(join(tmpdir(), "ouro-cost-global-"));
+  process.env.OUROBOROS_DATA_HOME = dayHome;
+  try {
+    addDailyCost(25);
+    // This session's own meta bucket is empty — only the shared store knows.
+    runtimeState.persistentUsage.cost = { dayKey: "", dayUsd: 0, sessionUsd: 0 };
+    let calls = 0;
+    const provider = {
+      call: () => { calls++; return (async function* () { yield { type: "text_delta", delta: "should not run" }; })(); },
+    };
+    const executed = { n: 0 };
+    setupLoop(provider, executed);
+    await seam.queryLoop("spend money");
+    assert.equal(calls, 0, "global daily bucket must stop the turn before any LLM call");
+    assert.equal(executed.n, 0);
+    assert.ok(runtimeState.persistentUsage.cost.dayUsd >= 25, "dashboard mirror reflects the shared daily total");
+  } finally {
+    runtimeState.persistentUsage.cost = oldCost;
+    if (oldHome === undefined) delete process.env.OUROBOROS_DATA_HOME; else process.env.OUROBOROS_DATA_HOME = oldHome;
+    rmSync(dayHome, { recursive: true, force: true });
   }
 });

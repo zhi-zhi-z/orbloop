@@ -33,6 +33,15 @@ function killTree(c: ChildProcess | null): void {
   }
 }
 
+/** Let the engine flush transcript + V8 coverage on a clean exit; kill only if stuck. */
+async function stopChild(c: ChildProcess | null): Promise<void> {
+  if (!c || c.exitCode !== null) return;
+  const exited = new Promise<void>((resolve) => c.once("exit", () => resolve()));
+  try { c.stdin?.write(JSON.stringify({ cmd: "exit" }) + "\n"); } catch { /* already closed */ }
+  await Promise.race([exited, sleep(4000)]);
+  killTree(c);
+}
+
 test("⭐ group_set_workspace：group.yaml + 每个成员会话 meta 都写入（停着的成员也生效）", { timeout: 180_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "ouro-gw-"));
   const home = join(root, "data");
@@ -94,7 +103,7 @@ test("⭐ group_set_workspace：group.yaml + 每个成员会话 meta 都写入�
       assert.equal(meta.workspaceRoot, undefined, `${sid} 清除后不该再有 workspaceRoot`);
     }
   } finally {
-    killTree(child);
+    await stopChild(child);
     if (prevHome === undefined) delete process.env.OUROBOROS_DATA_HOME;
     else process.env.OUROBOROS_DATA_HOME = prevHome;
     rmSync(root, { recursive: true, force: true });

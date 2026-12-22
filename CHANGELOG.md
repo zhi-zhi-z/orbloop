@@ -2,6 +2,25 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.23.0] — 2026-12-22
+
+### Security/accounting/coverage fixes from review (6 findings)
+
+1. **MCP output + peer inbox prompt-injection boundary**:
+   - MCP tool results now go through `formatMcpToolOutput` → `sanitizeExternal(..., "mcp:<server>")`; MCP **tool descriptions** (also server-controlled, enter the model's tool schema) through `sanitizeMcpDescription`; thrown MCP errors through the same boundary. Replaces raw `JSON.stringify(r)` in the MCP registration wrapper.
+   - Peer inbox in `runtime/prompt.ts` is wrapped once as `[UNTRUSTED (peer inbox)]…[/UNTRUSTED]` before entering the dynamic context; injection fingerprints raise the normal warning/strip behavior. Peer messages still emit raw text to the desktop UI.
+   - Tests: `mcp-output-sanitize.test.ts` (clean/injection/undefined/circular + static repl guard) and prompt-budget inbox-injection case; existing budget test still passes (newest task survives).
+2. **`repl.ts` coverage ratchet**: the debt-heavy file (53 optional catches) is now gated instead of excluded — `src/repl.ts`: lines floor **60**, branches 65, functions 70; actual 66.30/74.32/86.23. Raise floors only upward. `coverage-gates.test.ts` updated; header comment no longer says "trend only".
+3. **Global daily USD bucket**: new `runtime/daily-cost.ts` (`readDailyCost` / `addDailyCost`, `dataPath("cost","daily-usd.json")`). Read-modify-write under `withFileLock` + atomic temp/rename; `queryLoop` syncs before every limit check and adds spend after each LLM step, so `maxDailyUsd` is one shared budget across sessions/engines, not N×25. Session meta `dayUsd` remains as a dashboard mirror (legacy value overwritten on first sync); lock/read failure falls back to the stricter in-memory total. Corrupt file → caller falls back (no silent reset to zero). Tests: rollover, corruption, 4 concurrent worker processes × 3 adds (no lost update), and a queryLoop test proving another session's global spend stops the turn before any LLM call. **Upgrade note**: today's pre-existing per-session `dayUsd` is not migrated into the new global file.
+4. **`engine.ts` subprocess coverage**: `isolatedProcessEnv` now pins relative `NODE_V8_COVERAGE` absolute (child temp cwd was writing coverage into a temp dir that got deleted); engine E2Es exit cleanly (`exit` command) so V8 flushes coverage; new `engine-protocol-e2e.test.ts` drives the JSONL protocol (config/session/workspace/file preview/files/memory/completions/groups/kb/skills/instances/permissions/workflows/query/checkpoint/rewind/fork/translate/git/set_instance_name/archive/config_set/session_delete/clear_history/error cases + clean exit) with a fake provider module. `engine.ts` now reports **77.88% lines / 42.17% branches / 70.58% functions**; gate 70/35/60. `group-workspace.test.ts` exits engine gracefully.
+5. **Delete/chmod/mkdir write-intent + deletion diffs**: removed `mkdir/chmod/chown/rmdir/rm/rimraf/unlink/del/erase/rd/remove-item/ri` from `READ_ONLY_VERBS`; added delete/chmod/chown/xcopy verbs to `WRITE_VERBS`; any delete command (`rm x`, PowerShell deletes, `find -delete` / `find -exec rm …`) sets `deletes=true` → write intent + **before-after** snapshot. `diffDirTree` now emits `{op:"delete"}` for removed files; `FileOp`/tool-batch/file-index support `delete`; bash diffs and direct `ouroboros:rm` emit `file_written`/`FILE_WRITTEN` with `op:"delete"`; transcript `FILE_WRITTEN`/`:rm` replay handles tombstones (current file list still drops missing files by design). Tests: write-intent/snapshot updates, diffDirTree delete, tool-batch bash-rm + direct-rm events. `chmod`/`mkdir` are write-intent but remain post-only (mode bits aren't part of the tree snapshot).
+6. **Docs drift**: README CI section now describes Windows **and Linux** jobs + PR coverage gates; per-module coverage refreshed from `coverage-summary.json` (e.g. `openai-provider.ts` 91.05%, `coordination/file-lock.ts` 84.44%, `runtime/tool-batch.ts` 97.31% etc.); `docs/repl-refactor-plan.md` updated beyond v1.5.0 with v1.20–v1.23 modules, current line/coverage baseline, and the new module-level state/singletons table (`EngineApiContext` in engine/api.ts, `cachedUserSid` in private-files, repl-owned controller/runtimeState, engine.ts subprocess state, file-index maps).
+
+### Verification
+
+- `tests2`: **522 / 522 pass / 0 skip**; `tests/`: 15/15; typecheck / dead:check / audit:catches (66) / audit:imports (0) clean; soak 120+20; mutation 11/11.
+- Coverage: **82.34% lines / 75.20% branches / 82.65% functions**; **49** module gates (added engine.ts, repl.ts, runtime/daily-cost.ts); engine.ts 77.88/42.17/70.58; repl 66.30/74.32/86.23.
+
 ## [1.22.0] — 2026-12-22
 
 ### Engine API context injection: remove `engine/api → repl` runtime dependency

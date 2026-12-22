@@ -47,7 +47,7 @@ import { commandWriteIntent } from "../security/command-actions.js";
 
 // ---- public types ------------------------------------------------------------
 
-export type FileOp = "write" | "edit" | "read" | "attach";
+export type FileOp = "write" | "edit" | "read" | "attach" | "delete";
 export type FileKind = "image" | "text" | "binary";
 
 /** One file entry handed to the desktop (`files` snapshot / `file_written` event). */
@@ -95,7 +95,7 @@ function readRange(path: string, start: number, length: number): Buffer {
  *  anchor so the chip always points at the LATEST version), which the UI relies
  *  on to show the newest copy only. */
 function isProducer(op: FileOp): boolean {
-  return op === "write" || op === "edit";
+  return op === "write" || op === "edit" || op === "delete";
 }
 
 interface Entry {
@@ -534,7 +534,7 @@ export function commandMayWrite(command: string): boolean {
 }
 
 export interface DirTreeEntry { abs: string; size: number; mtimeMs: number; birthtimeMs?: number }
-export interface DirTreeChange { abs: string; op: "write" | "edit"; size: number; mtimeMs: number }
+export interface DirTreeChange { abs: string; op: "write" | "edit" | "delete"; size: number; mtimeMs: number }
 
 /** Bounded, scope-filtered snapshot of the files under `root` (canonical-path →
  *  abs + stat). Symlinks are never followed, heavy dirs are skipped, and only
@@ -657,6 +657,12 @@ export function diffDirTree(before: Map<string, DirTreeEntry>, after: Map<string
       out.push({ abs: cur.abs, op: "edit", size: cur.size, mtimeMs: cur.mtimeMs });
     }
   }
+  // Deletions are only observable via a before/after diff (mtime post-scan
+  // cannot see a missing file). Record them so file chips / FILE_WRITTEN show them.
+  for (const [key, prev] of before) {
+    if (out.length >= BASH_FILES_CAP) break;
+    if (!after.has(key)) out.push({ abs: prev.abs, op: "delete", size: prev.size, mtimeMs: prev.mtimeMs });
+  }
   return out;
 }
 
@@ -684,6 +690,7 @@ function parseToolPath(name: string | undefined, args: unknown): string | null {
   if (typeof name !== "string") return null;
   const op: FileOp | null = name.endsWith(":write") ? "write"
     : name.endsWith(":edit") ? "edit"
+    : name.endsWith(":rm") ? "delete"
     : name.endsWith(":read") ? "read" : null;
   if (!op) return null;
   const a = args as Record<string, unknown> | null | undefined;
@@ -748,7 +755,15 @@ export function scanSessionTranscript(sessionId: string, transcriptPath: string)
       const tcId = typeof p.toolCallId === "string" && p.toolCallId ? p.toolCallId : undefined;
       const opRaw = p.op;
       const pth = typeof p.path === "string" && p.path.trim() ? p.path.trim() : null;
-      if (pth && (opRaw === "write" || opRaw === "edit")) {
+      if (pth && opRaw === "delete") {
+        try {
+          const abs = resolve(pth);
+          if (!isSystemWriteBlocked(abs) && (isInsideWorkspace(abs) || isAllowedOutsideWrite(abs))) {
+            mergeEntry(map, canon(abs), abs, "delete", tcId, false);
+            added++;
+          }
+        } catch  (__ouroborosErr) { reportError("session.file-index", __ouroborosErr); /* malformed delete path — skip */ }
+      } else if (pth && (opRaw === "write" || opRaw === "edit")) {
         try {
           const abs = resolve(pth);
           const st = statSync(abs);
@@ -767,7 +782,8 @@ export function scanSessionTranscript(sessionId: string, transcriptPath: string)
       const abs = resolve(path);
       const key = canon(abs);
       const op = (p.name as string).endsWith(":write") ? "write"
-        : (p.name as string).endsWith(":edit") ? "edit" : "read";
+        : (p.name as string).endsWith(":edit") ? "edit"
+        : (p.name as string).endsWith(":rm") ? "delete" : "read";
       mergeEntry(map, key, abs, op, typeof p.id === "string" ? p.id : undefined, false);
       added++;
       continue;

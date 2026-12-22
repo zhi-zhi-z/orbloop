@@ -73,11 +73,14 @@ test("hardened module set stays covered by gates", () => {
     "src/security/jit-permissions.ts",
     "src/util/private-files.ts",
     "src/runtime/cost.ts",
+    "src/runtime/daily-cost.ts",
     "src/runtime/autonomy.ts",
     "src/runtime/coord-window.ts",
     "src/runtime/bash-sandbox-factory.ts",
     "src/session/persist.ts",
     "src/engine/api.ts",
+    "src/engine.ts",
+    "src/repl.ts",
     "src/coordination/file-lock.ts",
     "src/session/rewind.ts",
     "src/session/transcript.ts",
@@ -87,5 +90,5 @@ test("hardened module set stays covered by gates", () => {
   ]) {
     assert.ok(required in THRESHOLDS, `${required} must have a coverage gate`);
   }
-  assert.ok(!("src/repl.ts" in THRESHOLDS), "repl.ts is tracked as a trend, not a hard gate");
+  assert.ok("src/repl.ts" in THRESHOLDS, "repl.ts (53 optional catches) is now gated with a ratchet floor");
 });

@@ -159,13 +159,13 @@ const READ_ONLY_VERBS = new Set([
   "ls", "dir", "cat", "type", "echo", "printf", "pwd", "cd", "set-location", "push-location", "pop-location",
   "grep", "egrep", "fgrep", "findstr", "rg", "head", "tail", "less", "more", "stat", "file", "which", "where", "whereis",
   "whoami", "hostname", "uname", "date", "sleep", "true", "false", "test", "[", "diff", "cmp", "sort", "uniq", "wc", "cut", "tr",
-  "mkdir", "chmod", "chown", "rmdir", "rm", "unlink", "del", "erase", "rd", "remove-item", "ri",
-  "sleep", "clear", "cls", "watch",
+  "clear", "cls", "watch",
 ]);
 
 const WRITE_VERBS = new Set([
   "cp", "copy", "copy-item", "mv", "move", "move-item", "ln", "touch", "tee", "dd", "install", "rsync", "scp", "robocopy",
-  "mkdir", "tar", "zip", "unzip", "7z", "7za", "gzip", "gunzip", "xz", "bzip2", "bunzip2", "rar", "unrar",
+  "xcopy", "mkdir", "rmdir", "rm", "unlink", "del", "erase", "rd", "remove-item", "ri", "rimraf", "chmod", "chown",
+  "tar", "zip", "unzip", "7z", "7za", "gzip", "gunzip", "xz", "bzip2", "bunzip2", "rar", "unrar",
   "convert", "magick", "mogrify", "composite", "ffmpeg", "cwebp", "dwebp", "gifski", "pngquant", "optipng", "jpegoptim", "pngcrush",
   "sox", "lame", "gs", "dot", "pdftoppm", "pdftocairo", "openssl",
   "wget", "curl", "aria2c", "pandoc", "latex", "pdflatex", "xelatex", "groff",
@@ -183,6 +183,22 @@ const MTIME_PRESERVING_VERBS = new Set([
   "mv", "move", "move-item", "copy-item", "tar", "zip", "unzip", "7z", "7za", "rar", "unrar",
   "rsync", "robocopy", "xcopy", "install",
 ]);
+
+/** Deletion verbs: write intent + BEFORE/AFTER snapshot (mtime-only post-scan
+ *  can never see a removed file). */
+const DELETE_VERBS = new Set(["rm", "unlink", "rmdir", "rimraf", "del", "erase", "rd", "remove-item", "ri"]);
+
+function isFindDelete(args: string[]): boolean {
+  if (args.includes("-delete")) return true;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] !== "-exec" && args[i] !== "-execdir") continue;
+    const after = args.slice(i + 1);
+    const end = after.findIndex((a) => a === ";" || a === "+");
+    const inner = skipPrefixes(end >= 0 ? after.slice(0, end) : after).rest;
+    if (inner.length && DELETE_VERBS.has(basenameLower(inner[0]))) return true;
+  }
+  return false;
+}
 
 const INTERPRETERS = new Set(["python", "python3", "python2", "py", "node", "nodejs", "deno", "bun", "ruby", "perl", "php", "tsx", "ts-node", "Rscript", "julia"]);
 
@@ -467,6 +483,7 @@ interface AnalyzeState {
   hasChain: boolean;
   unknownOutput: boolean;
   mtimePreserving: boolean;
+  deletes: boolean;
 }
 
 function bumpIntent(state: AnalyzeState, intent: WriteIntent): void {
@@ -583,6 +600,11 @@ function analyzeTokens(tokensIn: string[], cwd: string | null, state: AnalyzeSta
       if (opts.unresolvedOperands) spec.unresolvedOperands = true;
       analyzeDelete(spec, cwd, state);
     }
+    if (DELETE_VERBS.has(head.toLowerCase()) || (head.toLowerCase() === "find" && isFindDelete(args))) {
+      bumpIntent(state, "write");
+      state.deletes = true;
+      state.unknownOutput = true;
+    }
     return cwd;
   } finally {
     state.depth--;
@@ -618,13 +640,13 @@ export function analyzeCommandActions(command: string, ctx: ActionContext = {}):
     : workspaceRoot;
   const state: AnalyzeState = {
     intent: "none", depth: 0, ctx: { workspaceRoot, home }, home,
-    hasSubshell: false, balanced: true, hasChain: false, unknownOutput: false, mtimePreserving: false,
+    hasSubshell: false, balanced: true, hasChain: false, unknownOutput: false, mtimePreserving: false, deletes: false,
   };
   analyzeString(command, startCwd, state);
   if (state.hasSubshell && state.intent === "none") state.intent = "opaque";
   let snapshotMode: SnapshotMode;
   if (state.intent === "none") snapshotMode = "none";
-  else if (state.hasSubshell || !state.balanced) snapshotMode = "before-after";
+  else if (state.deletes || state.hasSubshell || !state.balanced) snapshotMode = "before-after";
   else if (!state.hasChain && !state.unknownOutput) snapshotMode = "none";
   else if (state.mtimePreserving) snapshotMode = "before-after";
   else snapshotMode = "post-only";

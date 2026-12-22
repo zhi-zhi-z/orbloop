@@ -18,7 +18,7 @@
 
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 let sharedHome: string | null = null;
 
@@ -62,6 +62,10 @@ export function isolatedProcessEnv(
     if (v === undefined) delete env[k];
     else env[k] = v;
   }
+  // c8 sets NODE_V8_COVERAGE relative to the parent cwd; engine/child tests run
+  // with a temp cwd, which would make Node write coverage into that temp dir
+  // (and get deleted). Pin it absolute so subprocess coverage reaches c8.
+  if (env.NODE_V8_COVERAGE) env.NODE_V8_COVERAGE = resolve(env.NODE_V8_COVERAGE);
   return env;
 }
 

@@ -45,6 +45,15 @@ test("snapshotDirTree: workspace filter, skip dirs, allowed root, symlink/juncti
     assert.ok(!("b.txt" in byBase), "unchanged file not reported");
     assert.ok(!("skip.txt" in byBase));
     assert.ok(!("out.txt" in byBase));
+
+    // Deletions are visible only in a before/after diff (mtime post-scan can't).
+    const beforeDelete = snapshotDirTree(ws);
+    rmSync(join(ws, "src", "b.txt"));
+    const delDiff = diffDirTree(beforeDelete, snapshotDirTree(ws));
+    const deleted = delDiff.find((d) => d.abs.endsWith("b.txt"));
+    assert.ok(deleted, "removed file must be reported by diffDirTree");
+    assert.equal(deleted!.op, "delete");
+    assert.equal(delDiff.filter((d) => d.op === "delete").length, 1);
   } finally {
     _resetSecurityPathsConfigForTest();
     try { rmSync(base, { recursive: true, force: true }); } catch {}

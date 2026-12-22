@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import { slicePairSafe } from "../llm/sanitize.js";
 import { textOf } from "../llm/content-text.js";
 import { noteKind, noteSurfaced } from "../coordination/inbox.js";
+import { sanitizeExternal } from "../security/injection-guard.js";
 import { packSections } from "../session/prompt-budget.js";
 import { sanitizeMessages } from "../session/message-sanitize.js";
 
@@ -155,11 +156,15 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
     }
     // Newest-first so a budget truncation drops the OLDEST messages, never the
     // latest task/result that actually woke this turn.
-    const inSection = inMsgs.length > 0
+    const rawInSection = inMsgs.length > 0
       ? "\n## Incoming Messages (from other instances; newest first)\n" +
         (omitted > 0 ? `- [... ${omitted} earlier message(s) omitted; ask peers to resend if needed]\n` : "") +
         inMsgs.slice().reverse().map((m: any) => `- [${noteKind(m)}] [${m.from.name}@${m.from.device}] ${slicePairSafe(m.text, 0, 200)}`).join("\n")
       : "";
+    // Peer inbox text is third-party content — never inject it as trusted
+    // instructions. Wrap the whole block once so the [UNTRUSTED] boundary is
+    // present even for clean messages and injection fingerprints are flagged.
+    const inSection = rawInSection ? sanitizeExternal(rawInSection, "peer inbox") : "";
     // Agent-group context: the LEAD learns who its members are (this is how it
     // knows which session ids to delegate to) and its own job definition; a
     // MEMBER learns who its lead is. Empty when ungrouped → byte-identical prompt.

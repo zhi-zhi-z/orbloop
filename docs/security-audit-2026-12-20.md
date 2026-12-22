@@ -401,3 +401,19 @@ third-party penetration test.
 
 - `tests2`: 511 / 511 pass / 0 skip; `tests/`: 15/15; typecheck / dead:check / audit:catches (66) / audit:imports (0) clean; soak 120+20; mutation 11/11.
 - Coverage: 81.94% lines / 75.94% branches / 80.53% functions; 46 gates; engine/api 99.08/71.42/100; repl 64.51% lines.
+
+## Batch 21 (v1.23.0) — six review findings: MCP/inbox boundary, repl gate, global daily USD, engine.ts coverage, delete intent/diffs, docs drift
+
+| Finding | Resolution |
+|---|---|
+| MCP output + peer inbox not sanitized | MCP results → `formatMcpToolOutput` (`sanitizeExternal("mcp:<server>")`); descriptions → `sanitizeMcpDescription`; thrown MCP errors also wrapped. Peer inbox wrapped once in `[UNTRUSTED (peer inbox)]…[/UNTRUSTED]` in prompt.ts; injection fingerprints flagged/stripped per mode. Tests: clean/injection/undefined/circular + static repl guard; inbox injection + budget regression. |
+| repl.ts excluded while 53/65 silent catches live there | Added ratchet gate `src/repl.ts`: lines **60** / branches 65 / functions 70 (actual 66.30/74.32/86.23), raise-only. `coverage-gates.test.ts` asserts it is gated. |
+| maxDailyUsd per-session → N×25 | New `runtime/daily-cost.ts` global `dataPath("cost","daily-usd.json")` with `withFileLock` + atomic rename; queryLoop syncs before checks, adds spend after each step, session meta dayUsd mirrors global; corrupt/lock failure falls back to stricter in-memory total. Tests: rollover, corruption, 4-process concurrency (no lost updates), cross-session queryLoop pre-call stop. Upgrade note: prior per-session dayUsd not migrated. |
+| engine.ts absent from coverage (subprocess) | `isolatedProcessEnv` pins `NODE_V8_COVERAGE` absolute; engine E2Es exit cleanly (`exit`); new `engine-protocol-e2e.test.ts` drives the JSONL protocol (config/session/workspace/preview/files/memory/groups/kb/skills/workflows/query/checkpoint/rewind/fork/translate/git/config_set/clear/errors/exit). engine.ts = 77.88/42.17/70.58; gate 70/35/60. |
+| rm/chmod/mkdir in READ_ONLY → rm writeIntent none | Removed deletes/chmod/chown from READ_ONLY; added delete/chmod/chown/xcopy verbs to WRITE_VERBS; delete commands (incl. find -delete / find -exec rm) set deletes → before-after snapshot. diffDirTree emits delete; FileOp/tool-batch/file-index/transcript handle `op:"delete"`; bash rm + direct ouroboros:rm emit delete file_written/FILE_WRITTEN. Tests added. chmod/mkdir now write-intent (post-only; mode bits not in snapshot). |
+| Docs drift | README CI = Windows+Linux + PR coverage; per-module numbers refreshed from coverage-summary (openai-provider 91.05, file-lock 84.44, tool-batch 97.31, etc.); repl-refactor-plan updated to v1.23 with new modules, baseline, and module-level state/singletons table. |
+
+## Verification (v1.23.0)
+
+- `tests2`: 522 / 522 pass / 0 skip; `tests/`: 15/15; typecheck / dead:check / audit:catches (66) / audit:imports (0) clean; soak 120+20; mutation 11/11.
+- Coverage: 82.34% lines / 75.20% branches / 82.65% functions; **49** gates (engine.ts, repl.ts, daily-cost added); engine.ts 77.88/42.17/70.58; repl 66.30/74.32/86.23.

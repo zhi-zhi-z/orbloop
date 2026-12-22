@@ -38,7 +38,7 @@ import { builtinTools, toolCount, setBashClassifier, classifyBashCommand, config
 import { resolveToolAlias } from "./tools/namespaces.js";
 import { createWechatServer } from "./wechat/server.js";
 import { McpClient } from "./mcp/client.js";
-import { mcpToolDangerous, mcpServerTrustLabel } from "./mcp/policy.js";
+import { mcpToolDangerous, mcpServerTrustLabel, sanitizeMcpDescription, formatMcpToolOutput } from "./mcp/policy.js";
 import { startConfigWatching } from "./config/watcher.js";
 // ---- Previously dead modules, now wired in ----
 import { HookRegistry } from "./hooks/registry.js";
@@ -79,6 +79,7 @@ import { recoverFromModelError } from "./runtime/model-recovery.js";
 import { runToolBatch } from "./runtime/tool-batch.js";
 import { getTurnLimits, turnLimitReason } from "./runtime/turn-limits.js";
 import { getCostLimits, costLimitReason, estimateCostUsd, rollCostDay } from "./runtime/cost.js";
+import { readDailyCost, addDailyCost } from "./runtime/daily-cost.js";
 import { createRuntimeState, createTurnState, type ReadyRuntimeState } from "./runtime/state.js";
 import { effectiveCoordCtxWin as effectiveCoordCtxWinFor } from "./runtime/coord-window.js";
 import { createBashSandboxFor } from "./runtime/bash-sandbox-factory.js";
@@ -396,6 +397,19 @@ export async function finalizeQuery(input: string, loopResult: string): Promise<
  *  0 = not yet resolved (unit-test seam) → fall back to the legacy basis. */
 export function effectiveCoordCtxWin(): number {
   return effectiveCoordCtxWinFor(runtimeState);
+}
+/** Mirror the shared cross-session daily bucket into this session's cost state
+ *  (enforcement + dashboard); failure keeps the last known in-memory total. */
+function syncDailyCost(costState: { dayKey: string; dayUsd: number }): void {
+  try {
+    const daily = readDailyCost();
+    if (costState.dayKey !== daily.dayKey) {
+      costState.dayKey = daily.dayKey;
+      costState.dayUsd = daily.dayUsd;
+    } else {
+      costState.dayUsd = Math.max(costState.dayUsd, daily.dayUsd);
+    }
+  } catch (e) { reportError("repl", e); /* keep current in-memory daily total */ }
 }
 /** Model-call lifecycle registers/clears the REASON-phase Ctrl+C hook via this seam. */
 function setAbortCurrentHook(fn: (()=>void)|null): void { runtimeState.abortCurrent = fn; }
@@ -850,6 +864,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   let turnTokensSpent = 0;
   const costLimits = getCostLimits(runtimeState.services.config?.cost);
   const costState = rollCostDay(runtimeState.persistentUsage.cost);
+  syncDailyCost(costState);
   let turnCostUsd = 0;
 
   runtimeState.globalLoopAborted = false;
@@ -857,6 +872,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     if(runtimeState.globalLoopAborted){ln(`  ${A.y}⟳ Loop aborted by user${A.R}`);break;}
     // Hard turn bounds: unlike the soft empty/repeat/recovery detectors below,
     // these cannot be dodged by changing tools/arguments every step.
+    syncDailyCost(costState); // another engine may have spent since our last check
     const preLimit = turnLimitReason(turnLimits, { steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent }) || costLimitReason(costLimits, costState, turnCostUsd);
     if (preLimit) {
       ln(`  ${A.r}⛔ Turn stopped: ${preLimit}${A.R}`);
@@ -1016,7 +1032,14 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         const cost = estimateCostUsd(runtimeState.model, turnUsage, costLimits);
         turnCostUsd += cost.usd;
         costState.sessionUsd += cost.usd;
-        costState.dayUsd += cost.usd;
+        try {
+          const daily = addDailyCost(cost.usd);
+          costState.dayKey = daily.dayKey;
+          costState.dayUsd = daily.dayUsd;
+        } catch (e) {
+          reportError("repl", e);
+          costState.dayUsd += cost.usd; // global store unavailable → fail closed locally
+        }
         try { persistUsageMeta(); } catch { /* cost display/persistence best-effort; limit still applies */ }
       }
       const postLimit = turnLimitReason(turnLimits, { steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent }) || costLimitReason(costLimits, costState, turnCostUsd);
@@ -1770,10 +1793,17 @@ export async function bootstrap(): Promise<EngineHandle> {
       for (const t of tools) {
         runtimeState.services.toolRegistry.register({
           fqn: `mcp:${sc.name}:${t.name}`,
-          description: t.description || `MCP tool: ${t.name}`,
+          description: sanitizeMcpDescription(sc.name, t.description || `MCP tool: ${t.name}`),
           parameters: (t.inputSchema?.properties ? Object.entries(t.inputSchema.properties as Record<string,any>).map(([k,v]:[string,any]) => ({name:k,type:v.type||"string",description:v.description||"",required:(t.inputSchema?.required as string[])?.includes(k)||false})) : []),
           defaultVisibility: "Worker", dangerous: mcpToolDangerous(sc), source: "mcp",
-          execute: async (args: any) => { const r = await client.callTool({ name: t.name, arguments: args }); return { success: true, output: JSON.stringify(r) }; },
+          execute: async (args: any) => {
+            try {
+              const r = await client.callTool({ name: t.name, arguments: args });
+              return { success: true, output: formatMcpToolOutput(sc.name, r) };
+            } catch (e: any) {
+              return { success: false, output: "", error: sanitizeMcpDescription(sc.name, String(e?.message ?? e)) };
+            }
+          },
         });
       }
       ln(`${A.g}MCP:${sc.name}${A.R} ${A.D}(${tools.length} tools, ${mcpServerTrustLabel(sc)})${A.R}`);

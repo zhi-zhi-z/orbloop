@@ -6,7 +6,8 @@
 //   npm run test:coverage
 //
 // These are risk-based minimums, not a global percentage target. `repl.ts` is
-// deliberately not gated here (tracked as a refactor trend instead).
+// now gated too (lines floor 60, only ratchet upward) — the 53 optional catches
+// live there, so a gate must cover the debt-heavy file instead of the clean ones.
 // =============================================================================
 
 import { readFileSync, appendFileSync, existsSync } from "node:fs";
@@ -53,11 +54,17 @@ export const THRESHOLDS = {
   // Cross-platform module: each runner necessarily misses the other OS's branch.
   "src/util/private-files.ts": { lines: 85, branches: 50, functions: 90 },
   "src/runtime/cost.ts": { lines: 95, branches: 80, functions: 95 },
+  "src/runtime/daily-cost.ts": { lines: 90, branches: 85, functions: 95 },
   "src/runtime/autonomy.ts": { lines: 80, branches: 65, functions: 80 },
   "src/runtime/coord-window.ts": { lines: 95, branches: 90, functions: 95 },
   "src/runtime/bash-sandbox-factory.ts": { lines: 85, branches: 60, functions: 90 },
   "src/session/persist.ts": { lines: 90, branches: 70, functions: 95 },
   "src/engine/api.ts": { lines: 90, branches: 65, functions: 95 },
+  // Desktop protocol child: coverage comes from real subprocess E2Es (c8 temp
+  // dir is pinned absolute + engines exit cleanly); floor starts at 70/35/60.
+  "src/engine.ts": { lines: 70, branches: 35, functions: 60 },
+  // Ratchet: current ~66/74/86; floor 60 lines, only raise from here.
+  "src/repl.ts": { lines: 60, branches: 65, functions: 70 },
   // Child-process lock tests are instrumented less completely under CI's c8
   // collection than locally; thresholds cover the lock paths without flaking.
   "src/coordination/file-lock.ts": { lines: 60, branches: 55, functions: 70 },

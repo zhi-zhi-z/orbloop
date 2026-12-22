@@ -55,12 +55,12 @@ test("recursive delete follows cd/cwd and wrapper chains; benign commands stay s
 });
 
 test("write-intent gate: read-only scripts/tests skip snapshots; builds/interpreters/git writes scan", () => {
-  const skip = ["npm test", "npm run test", "npm run lint", "npm run typecheck", "tsc --noEmit", "git status", "git diff", "ls -la", "echo hi", 'echo "a > b"', "cat a.txt", "mkdir tmp", "rm -rf build", "ffprobe x.mp4", "node --version", "python --version", "sed -n 1p f.txt"];
+  const skip = ["npm test", "npm run test", "npm run lint", "npm run typecheck", "tsc --noEmit", "git status", "git diff", "ls -la", "echo hi", 'echo "a > b"', "cat a.txt", "ffprobe x.mp4", "node --version", "python --version", "sed -n 1p f.txt"];
   for (const cmd of skip) {
     assert.equal(commandWriteIntent(cmd), "none", cmd);
     assert.equal(commandMayWrite(cmd), false, cmd);
   }
-  const scan = ["echo hi > out.txt", "npm run build", "npm install", "npm ci", "git checkout main", "git restore .", 'node -e "console.log(1)"', "python gen.py out.png", "ffmpeg -i in.png out.webp", "cp a b", "touch x", "tsc", "curl -o x https://example.invalid", "npm run custom-script"];
+  const scan = ["echo hi > out.txt", "npm run build", "npm install", "npm ci", "git checkout main", "git restore .", 'node -e "console.log(1)"', "python gen.py out.png", "ffmpeg -i in.png out.webp", "cp a b", "touch x", "tsc", "curl -o x https://example.invalid", "npm run custom-script", "mkdir tmp", "rm x", "rm -rf build", "chmod 600 f", "find . -name x -delete"];
   for (const cmd of scan) {
     assert.notEqual(commandWriteIntent(cmd), "none", cmd);
     assert.equal(commandMayWrite(cmd), true, cmd);
@@ -74,7 +74,11 @@ test("snapshot mode: known outputs skip scan, opaque writers post-only, mtime-pr
   assert.equal(commandSnapshotMode("touch x"), "none");
   assert.equal(commandSnapshotMode("ffmpeg -i in.png out.webp"), "none");
   assert.equal(commandSnapshotMode("npm test"), "none");
-  assert.equal(commandSnapshotMode("rm -rf build"), "none");
+  assert.equal(commandSnapshotMode("rm -rf build"), "before-after", "deletes need a pre-snapshot to see removed files");
+  assert.equal(commandSnapshotMode("rm x"), "before-after");
+  assert.equal(commandSnapshotMode("chmod 600 f"), "post-only");
+  assert.equal(commandSnapshotMode("mkdir tmp"), "post-only");
+  assert.equal(commandSnapshotMode("find . -name x -delete"), "before-after");
   assert.equal(commandSnapshotMode("node gen.js"), "post-only");
   assert.equal(commandSnapshotMode("python gen.py"), "post-only");
   assert.equal(commandSnapshotMode("npm run build"), "post-only");

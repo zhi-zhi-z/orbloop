@@ -6,8 +6,12 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runToolBatch } from "../src/runtime/tool-batch.js";
 import { createTurnState } from "../src/runtime/state.js";
+import { _resetSecurityPathsConfigForTest, setSecurityPathsConfig } from "../src/security/paths.js";
 
 function baseInput(overrides: Record<string, any> = {}): any {
   const state: any = {
@@ -306,4 +310,42 @@ test("auto-verify: first failure only counts; pass resets the counter", async ()
   assert.equal(pass.state.verifyPass.length, 1);
   assert.equal(pass.state.verifyFail.length, 0);
   assert.equal(pass.state.messages.some((m: any) => m.role === "system"), false);
+});
+
+test("rm commands take a before/after snapshot and emit delete file_written + FILE_WRITTEN", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "ouro-batch-del-"));
+  mkdirSync(join(ws, "src"), { recursive: true });
+  writeFileSync(join(ws, "keep.txt"), "keep");
+  writeFileSync(join(ws, "src", "gone.txt"), "goodbye");
+  setSecurityPathsConfig({ workspaceRoot: ws });
+  try {
+    const gone = join(ws, "src", "gone.txt");
+    const bash = baseInput({
+      allowDangerous: true,
+      bashCwd: ws,
+      toolCalls: [{ id: "rm-bash", name: "ouroboros:bash", args: { command: "rm src/gone.txt", cwd: ws } }],
+      toolExecutor: { execute: async () => { rmSync(gone); return { success: true, output: "removed" }; } },
+    });
+    await runToolBatch(bash.input);
+    const fw = bash.state.emitted.filter((e: any) => e.type === "file_written");
+    const del = fw.find((e: any) => e.path === gone && e.op === "delete");
+    assert.ok(del, `bash rm must emit delete file_written: ${JSON.stringify(fw)}`);
+    assert.ok(bash.state.events.some(([t, p]: any) => t === "FILE_WRITTEN" && p.path === gone && p.op === "delete"), "delete persisted in FILE_WRITTEN");
+    assert.ok(!fw.some((e: any) => e.path === join(ws, "keep.txt")), "untouched file not reported");
+
+    // Direct ouroboros:rm tool (file is already gone when the result is indexed).
+    const directPath = join(ws, "direct.txt");
+    writeFileSync(directPath, "x");
+    const direct = baseInput({
+      toolCalls: [{ id: "rm-tool", name: "ouroboros:rm", args: { path: directPath } }],
+      toolExecutor: { execute: async () => { rmSync(directPath); return { success: true, output: "removed" }; } },
+    });
+    await runToolBatch(direct.input);
+    const dfw = direct.state.emitted.filter((e: any) => e.type === "file_written");
+    assert.ok(dfw.some((e: any) => e.path === directPath && e.op === "delete"), `direct rm must emit delete: ${JSON.stringify(dfw)}`);
+    assert.ok(direct.state.events.some(([t, p]: any) => t === "FILE_WRITTEN" && p.path === directPath && p.op === "delete"));
+  } finally {
+    _resetSecurityPathsConfigForTest();
+    rmSync(ws, { recursive: true, force: true });
+  }
 });

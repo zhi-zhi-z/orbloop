@@ -1,8 +1,49 @@
 # `repl.ts` / `queryLoop` refactor plan (incremental)
 
-Status: **Phases 1–6 + 5c complete** (v1.3.0, then v1.4.0 security audit, v1.5.0 tests typecheck + RuntimeState 5c). `repl.ts` is bootstrap/wiring + queryLoop + dispatch; prompt, post-turn, model-call, tool-batch, runtime state/services and slash commands live in dedicated modules. Treating raw line count as the only target would still be the wrong metric.
+Status: **Phases 1–8 + v1.20–v1.23 extractions complete** (current v1.23.0). `repl.ts` is bootstrap/wiring + queryLoop + dispatch; prompt, post-turn, model-call, tool-batch, runtime state/services, slash commands, autonomy, engine API, session persistence and daily-cost accounting live in dedicated modules. Historical baseline below is v1.5.0; current baseline is at the top of the next section.
 
-## Baseline (2026-12-20, v1.5.0 after security audit + RuntimeState 5c)
+
+## Current baseline (2026-12-22, v1.23.0)
+
+| Metric | Value |
+|---|---|
+| `src/repl.ts` lines | **2217** (was 2904 at v1.5.0; 2931 before v1.20) |
+| `queryLoop` span | L793–L1209 (**~417 lines**) |
+| top-level `let` lines | **0** (state/services in `RuntimeState`; turn control in `TurnState`) |
+| repl.ts coverage | **66.30% lines / 74.32% branches / 86.23% functions** — **gated** (floor 60/65/70; ratchet upward) |
+| `runtime/autonomy.ts` | 236 lines; 88.79% / 71.73% / 88.88% |
+| `engine/api.ts` | 437 lines; 99.08% / 73.75% / 100% |
+| `session/persist.ts` | 145 lines; 100% / 74.28% / 100% |
+| `engine.ts` (child protocol) | 918 lines; 77.88% / 42.17% / 70.58% (subprocess coverage) |
+| `runtime/daily-cost.ts` | 67 lines; 95.52% / 96.15% / 100% |
+| `runtime/coord-window.ts` / `runtime/bash-sandbox-factory.ts` | 6 / 13 lines; 100% / 92.3% lines |
+| total `tests2` coverage | **82.34% lines / 75.20% branches / 82.65% functions**; 522 tests; **49** gates |
+
+## v1.20–v1.23 extractions
+
+- `src/runtime/autonomy.ts` — autonomy seams, read-only tool whitelist, poll/fingerprint/directive/tick; `createAutonomyController({state, engineMode, groups, gate?, budget?, pollMs?})`; repl keeps the 3 exported shims. `recentAsks`/`askBudget` stay in repl (ask guard, not autonomy).
+- `src/engine/api.ts` — all `engine*` desktop API + `FilePreviewResult` + `readRangeFs` + `IMAGE_MIME/caps` + `EngineHandle`; no runtime import of repl. Repl injects `configureEngineApi({state, saveSessionState, effectiveCoordCtxWin, createBashSandbox})`; `EngineApiContext` lives in api.ts. `engine.ts` imports engine* from api and protocol types from repl.
+- `src/session/persist.ts` — leaves (`writeForkTranscript`, `archiveSessionData`), meta/usage (`stampOwnerMeta`, role/usage load/stamp/persist), stateful (`saveSessionState(state)`, `applyRunState(state, sid)`); state injected, no repl import/rendering; repl keeps same-signature wrappers and prints "Saved"/todos.
+- `src/runtime/coord-window.ts`, `src/runtime/bash-sandbox-factory.ts` — pure helpers behind the injected EngineApiContext closures (repl keeps no-arg wrappers).
+- `src/runtime/daily-cost.ts` — global `cost/daily-usd.json` bucket with `withFileLock` + atomic rename; `readDailyCost`/`addDailyCost`.
+- `src/mcp/policy.ts` — added `sanitizeMcpDescription`/`formatMcpToolOutput` (MCP output/description/error crosses sanitizeExternal); peer inbox wrapped in prompt.ts.
+- `src/security/command-actions.ts` — delete/chmod/mkdir write-intent + `deletes` → before/after snapshots; `diffDirTree`/tool-batch/file-index support `op:"delete"`.
+
+## Module-level state / singletons (explicit inventory, v1.23.0)
+
+| Module | Mutable module state | Ownership / note |
+|---|---|---|
+| `src/repl.ts` | `runtimeState` (composition root), `autonomy` controller, `telemetry`, `recentAsks`/`askBudget` maps | Process singleton by design (Phase 8). Per-instance DI not done. |
+| `src/engine/api.ts` | `let apiContext: EngineApiContext \| null` | Injected by repl at module init; single context. A per-instance factory is the future replacement; do not import repl from api again. |
+| `src/util/private-files.ts` | `cachedUserSid` | Process cache of current Windows user SID for icacls; safe to reset on process restart. |
+| `src/engine.ts` | `queryQueue`, `pendingPermissions`, `pendingAsks`, `cancelled`, `liveConfig` | Single desktop child process; not shared across engines. |
+| `src/session/file-index.ts` | `sessions`, `bindings`, hash caches/maps | Pre-existing process-local file-index caches; list() existence-checks entries. |
+| `src/coordination/*` | file-backed registries/maps (groups, inbox, blackboard, file locks) | Shared via dataHome file protocol; not in-memory cross-process state. |
+| `src/runtime/daily-cost.ts` | none | File-backed global daily bucket; lock serializes read-modify-write. |
+| `src/session/persist.ts`, `coord-window.ts`, `bash-sandbox-factory.ts`, `mcp/policy.ts` | none | Stateless functions; state passed or file-backed. |
+| `src/runtime/autonomy.ts` | none module-level mutable (controller closure is constructed in repl; immutable tool set) | Explicit deps; no repl import. |
+
+## Historical baseline (v1.5.0, 2026-12-20; kept for comparison)
 
 | Metric | Value |
 |---|---|
@@ -38,6 +79,7 @@ Coverage baseline command: `npm run test:coverage` (c8; output in `coverage/`, n
 - `src/session/transcript-io.ts` — bounded transcript reads
 - `src/session/session-gc.ts`, `src/observability/metrics-registry.ts` — separate maintenance/observability modules
 - `src/session/prompt-budget.ts` — dynamic prompt section packer (called from loop)
+- `src/runtime/autonomy.ts`, `src/engine/api.ts`, `src/session/persist.ts`, `src/runtime/coord-window.ts`, `src/runtime/bash-sandbox-factory.ts`, `src/runtime/daily-cost.ts` — v1.20–v1.23 extractions (see current section above)
 
 ## Target shape
 
@@ -115,10 +157,19 @@ src/runtime/state.ts     # explicit session/turn state object (replaces module g
 - Removed the final 5 N/A `test.skip` cases (scout/pitfalls); `tests2` 453/453 with 0 skip.
 - Residual: repl still owns one process-level instance closed over by its helpers; full per-instance DI threading and removal of seam reset helpers are not done yet.
 
+### Phase 9+ — v1.20–v1.23 structural / security / coverage (done)
+
+- v1.20: autonomy controller, engine API pure move, session persistence (state-injected); repl 2931 → 2211.
+- v1.21: engine API/persist test nets (bug: engineSetWorkspace("") resolved to cwd — fixed); JIT cross-process refresh/revoke lock; Windows ACL via icacls.
+- v1.22: EngineApiContext injection — api.ts no longer imports repl; helpers `coord-window`/`bash-sandbox-factory`; tests 511.
+- v1.23: MCP/peer-inbox `sanitizeExternal` boundaries; `src/repl.ts` gated (lines 60 ratchet, actual 66.30); global daily USD file + lock; `engine.ts` subprocess coverage + protocol E2E; delete write-intent + deletion diffs; README/refactor-plan drift fixed.
+- Decision: do **not** create a `runtime/instance.ts` module singleton (would undo Phase 8). `runtimeState` stays repl-owned; `engine/api.ts` uses the injected `EngineApiContext`; per-instance context/factory remains future work.
+- Residual: single composition-root context (not per-instance); 53 optional catches in repl (ratchet gate now); full OS sandbox / shell parser is a separate milestone; 68 unused locals/params remain.
+
 ## Guardrails
 
 - Never combine a mechanical move with a behavior change; move first, test byte/semantic equality, then change behavior separately.
 - Keep `prefix-stability`, `prompt-budget-wire`, `group-loop-guards`, `group-autonomy-wake`, `transcript-boundary-adversarial`, `session-gc-adversarial`, `abort-signal`, `file-tool-limits`, `permission-mode` green.
 - Track: file/function size, top-level mutable count, coverage of extracted modules, mutation checks for security/loop gates.
-- Do not set a global coverage gate on `repl.ts`; set per-module thresholds after extraction.
+- `repl.ts` is now gated too (lines floor 60, branches 65, functions 70; actual 66.30/74.32/86.23); raise floors only upward. Do not let the debt-heavy file fall outside the gate again.
 - Out of scope for this plan: full thread depth, desktop UI, transcript segment rotation, GC CLI restore/global lock.

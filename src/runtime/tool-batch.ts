@@ -253,14 +253,19 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
       // overrides ("Written NNB to ...") and which is truncated to 500 chars on disk.
       if (r.success && tc.args && typeof tc.args.path === "string") {
         const _fqn = plan[i].fqn;
-        const _op = _fqn.endsWith(":write") ? "write" as const : _fqn.endsWith(":edit") ? "edit" as const : _fqn.endsWith(":read") ? "read" as const : null;
+        const _op = _fqn.endsWith(":write") ? "write" as const : _fqn.endsWith(":edit") ? "edit" as const : _fqn.endsWith(":rm") ? "delete" as const : _fqn.endsWith(":read") ? "read" as const : null;
         if (_op) {
           try {
             const abs = resolvePath(tc.args.path);
             registerSessionFile(input.sessionId, _op, abs, tc.id);
-            const st = statSync(abs);
-            if (st.isFile()) {
+            if (_op === "delete") {
+              input.logEvent("FILE_WRITTEN", { toolCallId: tc.id, op: "delete", path: abs });
+              input.emitEngine({ type: "file_written", sessionId: input.sessionId, path: abs, name: abs.split(/[\\/]/).pop() || abs, size: 0, mtimeMs: Date.now(), op: "delete", kind: classifyKind(abs), toolCallId: tc.id });
+            } else {
+              const st = statSync(abs);
+              if (st.isFile()) {
               input.emitEngine({ type: "file_written", sessionId: input.sessionId, path: abs, name: abs.split(/[\\/]/).pop() || abs, size: st.size, mtimeMs: st.mtimeMs, op: _op, kind: classifyKind(abs), toolCallId: tc.id });
+              }
             }
           } catch  (__ouroborosErr) { reportError("runtime.tool-batch", __ouroborosErr);  /* file vanished between write and record — nothing to index */ }
         }
