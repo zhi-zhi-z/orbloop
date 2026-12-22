@@ -1,23 +1,27 @@
 # `repl.ts` / `queryLoop` refactor plan (incremental)
 
-Status: **Phases 1–8 + v1.20–v1.23 extractions complete** (current v1.23.0). `repl.ts` is bootstrap/wiring + queryLoop + dispatch; prompt, post-turn, model-call, tool-batch, runtime state/services, slash commands, autonomy, engine API, session persistence and daily-cost accounting live in dedicated modules. Historical baseline below is v1.5.0; current baseline is at the top of the next section.
+Status: **Phases 1–8 + v1.20–v1.24 extractions complete** (current v1.24.0). `repl.ts` is bootstrap/wiring + queryLoop + dispatch; prompt, post-turn, model-call, tool-batch, runtime state/services, slash commands, autonomy, engine API, session persistence, daily-cost accounting, rendering, permission asking, tool handlers and session control live in dedicated modules. Historical baseline below is v1.5.0; current baseline is at the top of the next section.
 
 
-## Current baseline (2026-12-22, v1.23.0)
+## Current baseline (2026-12-23, v1.24.0)
 
 | Metric | Value |
 |---|---|
-| `src/repl.ts` lines | **2217** (was 2904 at v1.5.0; 2931 before v1.20) |
-| `queryLoop` span | L793–L1209 (**~417 lines**) |
+| `src/repl.ts` lines | **1906** (was 2217 at v1.23; 2904 at v1.5.0; 2931 before v1.20) |
+| `queryLoop` span | L538–L954 (**~417 lines**) |
 | top-level `let` lines | **0** (state/services in `RuntimeState`; turn control in `TurnState`) |
-| repl.ts coverage | **66.30% lines / 74.32% branches / 86.23% functions** — **gated** (floor 60/65/70; ratchet upward) |
+| repl.ts coverage | **66.15% lines / 77.05% branches / 87.25% functions** — **gated** (floor 60/65/70; ratchet upward) |
 | `runtime/autonomy.ts` | 236 lines; 88.79% / 71.73% / 88.88% |
 | `engine/api.ts` | 437 lines; 99.08% / 73.75% / 100% |
+| `tui/render.ts` / `tools/output.ts` | 81 / 20 lines; 77.5/70.73/85.71 and 89.47/93.33/100 |
+| `security/permission-ask.ts` / `runtime/tool-handlers.ts` | 163 / 99 lines; 72.22/89.09/100 and 96.93/63.41/100 |
+| `session/control.ts` | 110 lines; 84.4/55.55/100 |
 | `session/persist.ts` | 145 lines; 100% / 74.28% / 100% |
 | `engine.ts` (child protocol) | 918 lines; 77.88% / 42.17% / 70.58% (subprocess coverage) |
 | `runtime/daily-cost.ts` | 67 lines; 95.52% / 96.15% / 100% |
 | `runtime/coord-window.ts` / `runtime/bash-sandbox-factory.ts` | 6 / 13 lines; 100% / 92.3% lines |
-| total `tests2` coverage | **82.34% lines / 75.20% branches / 82.65% functions**; 522 tests; **49** gates |
+| total `tests2` coverage | **83.01% lines / 75.32% branches / 83.75% functions**; 531 tests; **64** gates |
+| empty catches / `: any` | **1** (reportError self-guard; 65 at v1.23) / **314** src `: any` (362 at v1.23; prompt 33→3, tool-batch 29→3, repl 73→68) |
 
 ## v1.20–v1.23 extractions
 
@@ -29,7 +33,18 @@ Status: **Phases 1–8 + v1.20–v1.23 extractions complete** (current v1.23.0).
 - `src/mcp/policy.ts` — added `sanitizeMcpDescription`/`formatMcpToolOutput` (MCP output/description/error crosses sanitizeExternal); peer inbox wrapped in prompt.ts.
 - `src/security/command-actions.ts` — delete/chmod/mkdir write-intent + `deletes` → before/after snapshots; `diffDirTree`/tool-batch/file-index support `op:"delete"`.
 
-## Module-level state / singletons (explicit inventory, v1.23.0)
+## v1.24.0 extractions (stabilization cycle)
+
+- `src/tui/render.ts` — pure terminal renderers: colors `A`, agent badge/panel, tool IN/OUT boxes, todo panel, status bar; repl wrappers call `ln(line)`.
+- `src/tools/output.ts` — `sanitizeToolOutput` binary sniff + size caps (8KB / load_skill cap).
+- `src/security/permission-ask.ts` — permission mode/cache/desktop delegate/caution/JIT grants/TTY prompt; state + jitTokens + write/stdin/stdout injected (`createPermissionAsker`).
+- `src/runtime/tool-handlers.ts` — `load_skill` paging, `ask` dedupe/budget/reply wait, `group_report`; state + askBudget + recentAsks + emitEngine injected.
+- `src/session/control.ts` — `setInstanceName`, `writeCurrentMetrics`, `sessionGcTick`, `finalizeQuery`; telemetry + callbacks injected.
+- `src/security/headless-policy.ts` — canonical `READ_ONLY_TOOL_FQNS` + `enableReadOnlyToolset`; WeChat allowlist now aliases it; `OUROBOROS_READ_ONLY=1` installs it at repl module init.
+- Empty catches: all 65 except `util/error-report.ts` self-guard converted to `reportError(scope, err)`; ratchet baseline 66→1.
+- any reduction (priority files): prompt 33→3, tool-batch 29→3, repl 73→68; src total 362→314. New modules use injected interfaces.
+
+## Module-level state / singletons (explicit inventory, v1.24.0)
 
 | Module | Mutable module state | Ownership / note |
 |---|---|---|
@@ -40,6 +55,8 @@ Status: **Phases 1–8 + v1.20–v1.23 extractions complete** (current v1.23.0).
 | `src/session/file-index.ts` | `sessions`, `bindings`, hash caches/maps | Pre-existing process-local file-index caches; list() existence-checks entries. |
 | `src/coordination/*` | file-backed registries/maps (groups, inbox, blackboard, file locks) | Shared via dataHome file protocol; not in-memory cross-process state. |
 | `src/runtime/daily-cost.ts` | none | File-backed global daily bucket; lock serializes read-modify-write. |
+| `src/security/headless-policy.ts` | `allowlist` (Set or null) | Set at repl init for `OUROBOROS_READ_ONLY=1` or by WeChat shared runtime; central ToolExecutor gate. |
+| `src/tui/render.ts`, `tools/output.ts`, `permission-ask.ts`, `tool-handlers.ts`, `session/control.ts` | none module-level (instances/closures created by repl) | Explicit-deps factories; no repl imports. |
 | `src/session/persist.ts`, `coord-window.ts`, `bash-sandbox-factory.ts`, `mcp/policy.ts` | none | Stateless functions; state passed or file-backed. |
 | `src/runtime/autonomy.ts` | none module-level mutable (controller closure is constructed in repl; immutable tool set) | Explicit deps; no repl import. |
 
@@ -164,12 +181,12 @@ src/runtime/state.ts     # explicit session/turn state object (replaces module g
 - v1.22: EngineApiContext injection — api.ts no longer imports repl; helpers `coord-window`/`bash-sandbox-factory`; tests 511.
 - v1.23: MCP/peer-inbox `sanitizeExternal` boundaries; `src/repl.ts` gated (lines 60 ratchet, actual 66.30); global daily USD file + lock; `engine.ts` subprocess coverage + protocol E2E; delete write-intent + deletion diffs; README/refactor-plan drift fixed.
 - Decision: do **not** create a `runtime/instance.ts` module singleton (would undo Phase 8). `runtimeState` stays repl-owned; `engine/api.ts` uses the injected `EngineApiContext`; per-instance context/factory remains future work.
-- Residual: single composition-root context (not per-instance); 53 optional catches in repl (ratchet gate now); full OS sandbox / shell parser is a separate milestone; 68 unused locals/params remain.
+- v1.24: rendering/permission/tool-handlers/session-control extracted; empty catches 65→1; any 362→314; README security boundary + read-only hard path; experimental gates; docs polish. Residual: single composition-root context (not per-instance); full OS sandbox / shell parser is a separate milestone; unused locals/params remain; repl is 1906 lines (queryLoop still largest block).
 
 ## Guardrails
 
 - Never combine a mechanical move with a behavior change; move first, test byte/semantic equality, then change behavior separately.
 - Keep `prefix-stability`, `prompt-budget-wire`, `group-loop-guards`, `group-autonomy-wake`, `transcript-boundary-adversarial`, `session-gc-adversarial`, `abort-signal`, `file-tool-limits`, `permission-mode` green.
 - Track: file/function size, top-level mutable count, coverage of extracted modules, mutation checks for security/loop gates.
-- `repl.ts` is now gated too (lines floor 60, branches 65, functions 70; actual 66.30/74.32/86.23); raise floors only upward. Do not let the debt-heavy file fall outside the gate again.
+- `repl.ts` is now gated too (lines floor 60, branches 65, functions 70; v1.24 actual 66.15/77.05/87.25); raise floors only upward. Do not let the debt-heavy file fall outside the gate again.
 - Out of scope for this plan: full thread depth, desktop UI, transcript segment rotation, GC CLI restore/global lock.

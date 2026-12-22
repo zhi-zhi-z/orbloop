@@ -18,6 +18,7 @@ import type { WakePeer } from "../coordination/auto-receipt.js";
 import { noteKind, noteWakes } from "../coordination/inbox.js";
 import { canWakeOnMessage, cycleDue, pruneHour } from "../coordination/autonomy-gate.js";
 import { groupSpendLastHour } from "../coordination/group-budget.js";
+import { reportError } from "../util/error-report.js";
 
 export type AutonomyRunner = (input: string, opts?: { source?: "user" | "autonomous" }) => void;
 
@@ -101,7 +102,7 @@ export function createAutonomyController(deps: AutonomyDeps): AutonomyController
         }
       }
       if ((state.services.subtaskRegistry?.listRunning().length ?? 0) > 0) parts.push("subtasks");
-    } catch { /* best-effort */ }
+    } catch  (e){ /* best-effort */  reportError("runtime.autonomy", e); }
     return parts.join("|");
   }
 
@@ -165,7 +166,7 @@ ${protocolRule}
         state.groupReportCalledThisTurn = false;
         state.services.lastAutoAt = now;
         state.services.autonomyTurnTimes = gate.pruneHour([...state.services.autonomyTurnTimes, now], now);
-        try { state.services.autonomyRunner("[FINALIZE] 组员都已空闲，但你还没有收口。调用 ouroboros:group_report 一次，用一段话汇报结果与交付物路径；不要发进度消息。", { source: "autonomous" }); } catch { /* never break */ }
+        try { state.services.autonomyRunner("[FINALIZE] 组员都已空闲，但你还没有收口。调用 ouroboros:group_report 一次，用一段话汇报结果与交付物路径；不要发进度消息。", { source: "autonomous" }); } catch  (e){ /* never break */  reportError("runtime.autonomy", e); }
         return;
       }
     }
@@ -220,13 +221,13 @@ ${protocolRule}
     if (source === "patrol") state.services.lastPatrolAt = now;
     if (fp) state.services.lastChangeFp = fp;
     state.services.autonomyTurnTimes = gate.pruneHour([...state.services.autonomyTurnTimes, now], now);
-    try { state.services.autonomyRunner(buildAutonomyDirective(source, notes), { source: "autonomous" }); } catch { /* never break */ }
+    try { state.services.autonomyRunner(buildAutonomyDirective(source, notes), { source: "autonomous" }); } catch  (e){ /* never break */  reportError("runtime.autonomy", e); }
   }
 
   /** Start the autonomy poller. Inert in CLI mode (no runner) and on re-entry. */
   function start(): void {
     if (state.services.autonomyTimer || !engineMode) return;
-    state.services.autonomyTimer = setInterval(() => { try { autonomyTick(); } catch { /* never break the loop */ } }, pollMs);
+    state.services.autonomyTimer = setInterval(() => { try { autonomyTick(); } catch  (e){ /* never break the loop */  reportError("runtime.autonomy", e); } }, pollMs);
     state.services.autonomyTimer.unref?.();
   }
 

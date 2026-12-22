@@ -8,7 +8,10 @@ import { join, relative } from "node:path";
 
 const ROOT = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
 const SRC = join(ROOT, "src");
-const BASELINE = 66;
+// v1.24: 65 → 1. The only remaining empty catch is reportError's own
+// "reporting must never throw" guard in util/error-report.ts; everything else
+// now surfaces via reportError(scope, err).
+const BASELINE = 1;
 
 function walk(dir) {
   const out = [];

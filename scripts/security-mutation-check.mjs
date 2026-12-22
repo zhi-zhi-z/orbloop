@@ -84,8 +84,8 @@ const MUTATIONS = [
   },
   {
     name: "runtime-state permission mode disconnected",
-    file: "src/repl.ts",
-    from: "permissionModeAutoAllow(runtimeState.permissionMode, toolName)",
+    file: "src/security/permission-ask.ts",
+    from: "permissionModeAutoAllow(state.permissionMode, toolName)",
     to: 'permissionModeAutoAllow("ask", toolName)',
     test: "tests2/permission-mode.test.ts",
   },

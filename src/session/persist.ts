@@ -83,7 +83,7 @@ export function loadPersistentRole(state: ReadyRuntimeState): void {
     const mPath = dataPath("sessions", state.sessionId, "meta.json");
     const meta = JSON.parse(readFileSync(mPath, "utf-8")) as { role?: unknown };
     if (typeof meta?.role === "string") state.persistentRole = meta.role;
-  } catch { /* meta.json may not exist yet */ }
+  } catch  (e){ /* meta.json may not exist yet */  reportError("session.persist", e); }
 }
 
 /** Stamp the desktop-passed role into meta.json (writes even ""). */

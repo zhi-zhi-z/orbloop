@@ -20,6 +20,7 @@
 import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { reportError } from "../util/error-report.js";
 
 let _cached: {
   unixToolsPath: string | null | undefined;
@@ -105,9 +106,9 @@ function registryGitRoots(): string[] {
             const r = m[1].trim();
             if (r && !roots.includes(r)) roots.push(r);
           }
-        } catch { 
-          // Key absent or reg.exe unavailable — not an error, keep scanning.
-        }
+        } catch (e) {
+          // Key absent or reg.exe unavailable — keep scanning; surface for diagnostics (ENOENT is filtered).
+          reportError("tools.shell-harness", e); }
       }
     }
   }

@@ -8,12 +8,13 @@
 import { openSync, closeSync, unlinkSync, statSync, writeSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
+import { reportError } from "../util/error-report.js";
 
 /** Synchronous sleep (Node has no sync sleep — Atomics.wait blocks the thread). */
 function syncSleep(ms: number): void {
   try {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  } catch {  /* Atomics unavailable — fall through */ }
+  } catch  (e){  /* Atomics unavailable — fall through */  reportError("coordination.file-lock", e); }
 }
 
 export interface FileLockOptions {
@@ -55,7 +56,7 @@ function readOwner(lockPath: string): LockOwner | null {
   try {
     const o = JSON.parse(readFileSync(lockPath, "utf-8"));
     if (o && typeof o === "object" && typeof o.token === "string" && typeof o.pid === "number") return o as LockOwner;
-  } catch {  /* legacy plain-text/unreadable lock */ }
+  } catch  (e){  /* legacy plain-text/unreadable lock */  reportError("coordination.file-lock", e); }
   return null;
 }
 
@@ -78,7 +79,7 @@ export function withFileLock<T>(path: string, fn: () => T, opts: FileLockOptions
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const fd = openSync(lockPath, "wx");
-      try { writeSync(fd, JSON.stringify(owner)); } finally { try { closeSync(fd); } catch {  /* closed */ } }
+      try { writeSync(fd, JSON.stringify(owner)); } finally { try { closeSync(fd); } catch  (e){  /* closed */  reportError("coordination.file-lock", e); } }
       acquired = true;
       break;
     } catch (err: any) {
@@ -108,7 +109,7 @@ export function withFileLock<T>(path: string, fn: () => T, opts: FileLockOptions
           const again = readOwner(lockPath);
           const sameLock = existing ? (!again || again.token === existing.token) : !again;
           if (sameLock) {
-            try { unlinkSync(lockPath); } catch {  /* vanished */ }
+            try { unlinkSync(lockPath); } catch  (e){  /* vanished */  reportError("coordination.file-lock", e); }
             continue;
           }
         }
@@ -130,6 +131,6 @@ export function withFileLock<T>(path: string, fn: () => T, opts: FileLockOptions
     try {
       const cur = readOwner(lockPath);
       if (cur?.token === owner.token) unlinkSync(lockPath);
-    } catch {  /* lock already gone or unreadable */ }
+    } catch  (e){  /* lock already gone or unreadable */  reportError("coordination.file-lock", e); }
   }
 }

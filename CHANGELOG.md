@@ -2,6 +2,35 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+> **How to read / 怎么读**: start with **Highlights** and **Upgrade / 升级注意** in each release. Internal refactors, coverage baselines and test counts are in the indented "内部实现 / Verification" details. For current security boundaries read [README 安全边界](README.md#安全边界先读--security-boundary--read-first).
+
+> **v1.24.0 — 打磨 / 停止新增周期 (stabilization, no new features)**: this cycle adds no product features. It closes security-boundary documentation, coverage gates for experimental surfaces, repl extraction, empty-catch/`any` debt, and user-facing docs. Until the next feature release, prefer bug/security/docs fixes over new surface area.
+
+## [1.24.0] — 2026-12-23
+
+### Highlights（用户可见）
+
+- **安全边界写在 README 最顶部**：这是可信本地工具，**不是沙箱**；`permissionMode=bypass` 等于把本机交给模型/工具链。无人值守或接收外部输入时，明确两条硬路径：
+  1. **容器 / VM**：把 Ouroboros、shell、工作区放进一次性容器/VM（不挂 Docker socket/凭据/完整 home，限制网络），OS 边界由容器/VM 提供；
+  2. **只读工具集**：新增 `OUROBOROS_READ_ONLY=1` —— 模型 schema + `ToolExecutor` 双重 allowlist，只允许 read/ls/search/grep/find/view/time/memory/load_skill/webfetch/websearch；bash/write/edit/rm/mkdir/delegate 等不可见也不可执行，`bypass` 也不能放行。
+- **非生产推荐 / Experimental 清单**：README 明示 WeChat 全链路、第三方 MCP server、Skills 适配器、Recipes 自动学习适合容器 + 只读模式、仅接可信来源；并给这些模块加了**低基线覆盖率门禁**（总门禁 **49 → 64**），同时新增 MCP stdio 真实子进程接线测试（`mcp/client.ts` 27.77% → **93.43%** lines）。
+- **诚实的默认值**：README 不再写 "No hard step limit"；实际默认 **40 steps / 15 分钟 / 300k tokens / 180s LLM timeout**，对应 `OUROBOROS_MAX_STEPS` / `OUROBOROS_TURN_TIMEOUT_MS` / `OUROBOROS_TURN_MAX_TOKENS` / `OUROBOROS_LLM_TIMEOUT_MS`，设为 `0` 即关闭该项。
+- **仓库与工具配置对齐**：`package.json` repository 改为 `zhi-zhi-z/ouroboros-agent`；Windows ACL 测试与生产实现都用绝对路径 `%SystemRoot%\System32\whoami.exe` / `icacls.exe`，不依赖 PATH。
+- **更可读的文档**：README 顶部加入安全边界、硬路径与实验清单；本 CHANGELOG 增加阅读说明；详细 lint/覆盖率分解从 README 移到 [tests2/README.md](tests2/README.md) 与 [docs/security-audit-2026-12-20.md](docs/security-audit-2026-12-20.md)。
+
+### 内部实现 / Verification（折叠）
+
+- **repl.ts 继续拆分**（2217 → **1906 行**，本轮 -311；累计 2931 → 1906）：
+  - `src/tui/render.ts` — 颜色、agent badge/panel、tool IN/OUT box、todos、status bar（纯渲染）；
+  - `src/tools/output.ts` — `sanitizeToolOutput` 截断/二进制嗅探；
+  - `src/security/permission-ask.ts` — 权限询问/缓存/模式/desktop delegate/JIT 授权/TTY prompt（state + JIT map 注入）；
+  - `src/runtime/tool-handlers.ts` — `load_skill` / `ask` / `group_report`（state + askBudget + emit 注入）；
+  - `src/session/control.ts` — `setInstanceName` / `writeCurrentMetrics` / `sessionGcTick` / `finalizeQuery`（telemetry + 回调注入）。
+- **空 catch：65 → 1**（repl 53 → 0）：全仓非 `error-report.ts` 自保 catch 全部改为 `reportError(scope, err)`；`check-empty-catches.mjs` baseline 66 → **1**（唯一保留：`reportError` 写 stderr 自保，避免报告自身抛错递归）。
+- **`any` 注解收敛**：src `: any` **362 → 314**（低于本轮前的 323 基线口径）；优先文件：`runtime/prompt.ts` **33 → 3**、`runtime/tool-batch.ts` **29 → 3**、`repl.ts` 73 → 68（其余随渲染/权限/处理器抬出，并新增显式 deps 类型）。`as any` 131 → 130。新增/抽取模块用注入类型替代隐式 any。
+- **覆盖率**：`tests2` **531 / 531 pass / 0 skip**；总覆盖 **83.01% lines / 75.32% branches / 83.75% functions**；**64** module gates（repl ratchet 60/65/70，实际 66.15/77.05/87.25；engine.ts 70/35/60；新模块 gates；wechat/mcp/skills/recipes 低基线 gates）。`mcp/client.ts` 新增真实 stdio 子进程测试；`permission-ask.test.ts`、`read-only-toolset.test.ts` 覆盖新路径。
+- **验证**：typecheck / dead:check / audit:imports / audit:catches（1）clean；`tests/` 15/15；soak 120+20；mutation 11/11（permission-mode mutation 重定向到 `security/permission-ask.ts`）；CI Windows（coverage）+ Linux 双 job 绿。
+
 ## [1.23.0] — 2026-12-22
 
 ### Security/accounting/coverage fixes from review (6 findings)

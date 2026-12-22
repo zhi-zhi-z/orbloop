@@ -6,14 +6,21 @@
 // access.) ACL failures are reported, not silently ignored.
 import { writeFileSync, appendFileSync, chmodSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 import { reportError } from "./error-report.js";
 
 let cachedUserSid: string | null | undefined;
 
+/** Resolve a Windows system binary absolutely (never trust PATH for ACL tools). */
+function systemExe(name: string): string {
+  if (process.platform !== "win32") return name;
+  return join(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", name);
+}
+
 function currentUserSid(): string | null {
   if (cachedUserSid !== undefined) return cachedUserSid;
   try {
-    const out = execFileSync("whoami", ["/user", "/fo", "csv", "/nh"], {
+    const out = execFileSync(systemExe("whoami.exe"), ["/user", "/fo", "csv", "/nh"], {
       encoding: "utf-8", windowsHide: true, timeout: 5000, stdio: ["ignore", "pipe", "pipe"],
     });
     const m = String(out).match(/"(S-1-[0-9-]+)"/);
@@ -35,8 +42,8 @@ function hardenWindowsAcl(path: string): void {
     const opts = { windowsHide: true, timeout: 5000, stdio: ["ignore", "pipe", "pipe"] as any };
     // /reset replaces explicit+inherited ACEs with the parent's inherited set;
     // /inheritance:r then strips inheritance; grants leave the three trusted principals.
-    execFileSync("icacls", [path, "/reset", "/Q"], opts);
-    execFileSync("icacls", [
+    execFileSync(systemExe("icacls.exe"), [path, "/reset", "/Q"], opts);
+    execFileSync(systemExe("icacls.exe"), [
       path, "/inheritance:r",
       "/grant:r", `*${sid}:F`,
       "/grant:r", "*S-1-5-18:F",

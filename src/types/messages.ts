@@ -16,4 +16,6 @@ export interface FormattedMessage {
    *  carried through resume → history so the desktop's per-message token footer
    *  survives renames / role changes / app restarts. */
   usage?: { promptTokens: number; completionTokens: number; totalTokens: number };
+  /** Goal-anchor marker used by prompt assembly / history trimming. */
+  pin?: boolean;
 }

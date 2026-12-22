@@ -417,3 +417,18 @@ third-party penetration test.
 
 - `tests2`: 522 / 522 pass / 0 skip; `tests/`: 15/15; typecheck / dead:check / audit:catches (66) / audit:imports (0) clean; soak 120+20; mutation 11/11.
 - Coverage: 82.34% lines / 75.20% branches / 82.65% functions; **49** gates (engine.ts, repl.ts, daily-cost added); engine.ts 77.88/42.17/70.58; repl 66.30/74.32/86.23.
+
+## Batch 22 (v1.24.0) — stabilization/polish: boundary docs, read-only hard path, experimental gates, repl split, debt cleanup
+
+| Item | Resolution |
+|---|---|
+| Three small fixes | ACL test + `util/private-files.ts` use absolute `%SystemRoot%\System32\whoami.exe` / `icacls.exe`; README "No hard step limit" → actual defaults 40 steps / 15 min / 300k tokens / 180s LLM call + env switches (0 disables); `package.json` repository → `zhi-zhi-z/ouroboros-agent`. |
+| Security boundary at README top | "可信本地工具，不是沙箱" warning; bypass = hand machine over; two hard paths: container/VM (OS boundary; recipe, not CI-verified) and **`OUROBOROS_READ_ONLY=1`** (new: `READ_ONLY_TOOL_FQNS` + `enableReadOnlyToolset`; mkTools schema + ToolExecutor central gate; bypass cannot execute non-allowlisted tools; WeChat uses same set; only constrains model tool calls — runtime still persists session data). |
+| Coverage gaps: wechat / mcp / skills adapters / recipes | README "非生产推荐 / Experimental" list. Gates 49 → 64: mcp/client 85/60/90, wechat/api-client 30/90/5, wechat/server 15/90/5, recipes/auto-learn 55/60/50, recipe-save 45/60/55, session-learn 30/90/10, skills adapters builtin 85/90/50, claude-code 75/40/85, mcp 30/90/50, openclaw 25/90/50 (low baseline ratchets, not endorsements). New real stdio MCP client wiring test → mcp/client 27.77% → 93.43% lines. |
+| Continue repl.ts split + catches + any | New modules: `tui/render.ts` (pure terminal render), `tools/output.ts` (sanitizeToolOutput), `security/permission-ask.ts` (modes/cache/delegate/JIT/TTY prompt), `runtime/tool-handlers.ts` (load_skill/ask/group_report), `session/control.ts` (rename/metrics/GC/finalizeQuery); repl 2217 → 1906 lines, queryLoop L538–L954 (~417 lines), top-level let 0. Empty catches **65 → 1** (only reportError self-guard; baseline 66 → 1). src `: any` **362 → 314** (prompt 33→3, tool-batch 29→3, repl 73→68), `as any` 131→130. |
+| Polish / stop-new-features | README: security/TOC/start-here/quickstart, concise CI+coverage bullet (detailed per-module in tests2/README), user-facing Experimental list; CHANGELOG reading guide + v1.24 Highlights/Upgrade/Internal split; tests2 README refreshed; repl-refactor-plan updated; no product features added this cycle. |
+
+## Verification (v1.24.0)
+
+- `tests2`: 531 / 531 pass / 0 skip; `tests/`: 15/15; typecheck / dead:check / audit:imports (0) / audit:catches (1 ≤ baseline 1) clean; soak 120+20; mutation 11/11 (permission-mode mutation retargeted to security/permission-ask.ts).
+- Coverage: **83.01% lines / 75.32% branches / 83.75% functions**; **64** gates; repl 66.15/77.05/87.25; engine.ts 77.88/42.17/70.58.

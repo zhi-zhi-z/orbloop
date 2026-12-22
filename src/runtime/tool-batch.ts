@@ -27,9 +27,19 @@ import {
 } from "../session/file-index.js";
 import { commandSnapshotMode } from "../security/command-actions.js";
 import type { TurnState } from "./state.js";
+import type { AgentGroup, Membership } from "../coordination/groups.js";
+import type { PlanItem } from "../orchestration/task-tree.js";
+import type { FormattedMessage } from "../types/messages.js";
+import type { TaskStatus } from "../types/orchestration.js";
+
+type ToolArgs = Record<string, unknown>;
+interface ToolCallLike { id: string; name: string; args: ToolArgs }
+interface ToolResultLike { success: boolean; output: string; error?: string; modifiedFiles?: string[] }
+interface ToolVerifyResult { ran?: boolean; pass?: boolean; summary?: string; errors?: string[] }
+interface BatchGroupPolicy { allowViewOthers?: boolean; allowMessageOthers?: boolean }
 
 interface ToolBatchPlanItem {
-  tc: any;
+  tc: ToolCallLike;
   fqn: string;
   finish: boolean;
   dangerous: boolean;
@@ -43,46 +53,51 @@ interface ToolBatchPlanItem {
 }
 
 export interface ToolBatchInput {
-  toolCalls: any[];
+  toolCalls: ToolCallLike[];
   isAutonomous: boolean;
   sessionId: string;
-  myGroupContext: any;
-  groups: any;
-  toolRegistry: any;
-  toolExecutor: any;
+  myGroupContext: Membership | null;
+  groups: {
+    isCrossGroupToolCall: (fqn: string, args: ToolArgs, ctx: Membership | null) => boolean;
+    getGroup: (id: string) => AgentGroup | null;
+    groupPolicy: (g: AgentGroup) => BatchGroupPolicy;
+    groupAllowsAutoDangerous: (member: { groupId?: string; role?: string } | null | undefined) => boolean;
+  };
+  toolRegistry: { resolve: (fqn: string) => { dangerous?: boolean } | null | undefined };
+  toolExecutor: { execute: (fqn: string, args: ToolArgs, ctx: any) => Promise<ToolResultLike> };
   autonomousToolFqns: ReadonlySet<string>;
   resolveToolFqn: (name: string) => string;
-  askPermission: (toolName: string, args: any, caution?: string) => Promise<boolean>;
-  askPermissionLocked: (toolName: string, args: any, caution?: string) => Promise<boolean>;
+  askPermission: (toolName: string, args: ToolArgs, caution?: string) => Promise<boolean>;
+  askPermissionLocked: (toolName: string, args: ToolArgs, caution?: string) => Promise<boolean>;
   /** Injected bash classifier; returns caution/dangerous classification for a command. */
   classifyBash?: (cmd: string, cwd?: string) => { class: string; reason?: string } | null;
   /** Called once per caution command, before permission/execution (log + audit). */
-  onCaution?: (reason: string, args: any) => void;
-  printInBox: (fqn: string, args: any) => void;
-  printOutBox: (fqn: string, r: any) => void;
+  onCaution?: (reason: string, args: ToolArgs) => void;
+  printInBox: (fqn: string, args: ToolArgs) => void;
+  printOutBox: (fqn: string, r: { success?: boolean; output?: string; error?: string }) => void;
   sanitizeToolOutput: (output: string, fqn?: string) => string;
   startSpinner: () => () => void;
   onBatchDone: () => void;
   setToolAbortGlobal: (fn: (() => void) | null) => void;
   isGlobalAborted: () => boolean;
-  autoVerify: (cwd: string, modifiedFiles: string[]) => Promise<any>;
-  onVerifyFail: (vres: any) => void;
-  onVerifyPass: (vres: any) => void;
-  logEvent: (type: string, payload: any) => void;
+  autoVerify: (cwd: string, modifiedFiles: string[]) => Promise<ToolVerifyResult>;
+  onVerifyFail: (vres: ToolVerifyResult) => void;
+  onVerifyPass: (vres: ToolVerifyResult) => void;
+  logEvent: (type: string, payload: Record<string, unknown>) => void;
   emitEngine: (event: any) => void;
-  telemetry: any;
-  messages: any[];
+  telemetry: { recordTool: (x: { name: string; success: boolean; durationMs: number }) => void };
+  messages: unknown[];
   cwd?: string;
   /** Actual bash default cwd (selected workspace, not necessarily process.cwd()). */
   bashCwd?: string;
   maxConcurrentTools?: number;
-  taskRegistry: any;
+  taskRegistry?: { updateStatus: (id: string, status: TaskStatus, resultSummary?: string, errorMessage?: string) => void };
   /** Live state accessors: patched toolExecutor (plan_tasks/update_todo) can
    *  replace todoList during the batch, so never hold a stale copy. */
-  getTodoList: () => any[];
-  setTodoList: (list: any[]) => void;
+  getTodoList: () => PlanItem[];
+  setTodoList: (list: PlanItem[]) => void;
   setActiveGoal: (goal: string) => void;
-  setGoalRow: (row: any) => void;
+  setGoalRow: (row: FormattedMessage | null) => void;
   /** Per-turn control/verify state shared with queryLoop. */
   turn: TurnState;
   saveSessionState: (quiet?: boolean) => void;
@@ -90,7 +105,7 @@ export interface ToolBatchInput {
 
 export interface ToolBatchResult {
   modifiedFiles: string[];
-  results: any[];
+  results: ToolResultLike[];
 }
 
 export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResult> {
@@ -100,7 +115,7 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
   const turn = input.turn;
 
   // ---- permission pre-pass (serial) → concurrent execution ----
-  const plan: ToolBatchPlanItem[] = input.toolCalls.map((tc: any) => {
+  const plan: ToolBatchPlanItem[] = input.toolCalls.map((tc) => {
     const fqn = input.resolveToolFqn(tc.name);
     // Static danger + dynamic cross-group gate: a grouped instance sending an
     // ask/send_message to a DIFFERENT group (or an ungrouped target) is treated
@@ -158,9 +173,9 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
 
   try {
     const modifiedFiles: string[] = [];
-    const results: any[] = new Array(plan.length);
+    const results: ToolResultLike[] = new Array(plan.length);
     await withConcurrency(plan, maxConcurrent, async (item, index) => {
-      let r: any;
+      let r: ToolResultLike;
       if (input.isGlobalAborted()) {
         r = { success: false, output: "", error: "Interrupted by user" };
       } else if (item.autonomyBlocked) {
@@ -217,7 +232,7 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
                 onWriteOutsideWorkspace: async (path: string) => input.askPermissionLocked("write_outside_workspace", { path }),
               } as any)
             : { success: false, output: "", error: "no executor" };
-        } catch (e: any) { r = { success: false, output: "", error: e.message }; }
+        } catch (e: unknown) { r = { success: false, output: "", error: (e as Error)?.message ?? String(e) }; }
         finally { for (const cb of taskAborts) abortSet.delete(cb); }
         input.telemetry.recordTool({ name: item.fqn, success: !!r?.success, durationMs: Date.now() - toolStart });
         if (_bashCmd && _bashMode !== "none" && r?.success) {
@@ -292,7 +307,7 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
         if (vres.ran && !vres.pass) {
           input.onVerifyFail(vres);
           const liveTodos = input.getTodoList();
-          const currentStep = liveTodos.find((t: any) => t.status === "in_progress") ?? liveTodos.find((t: any) => t.status === "pending");
+        const currentStep = liveTodos.find((t) => t.status === "in_progress") ?? liveTodos.find((t) => t.status === "pending");
           let blocked = false;
           if (currentStep) {
             const key = String(currentStep.id);
@@ -306,7 +321,7 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
               input.logEvent("AUTO_VERIFY_BLOCKED", { step: currentStep.id, content: currentStep.content, summary: vres.summary });
               blocked = true;
               try { input.saveSessionState(true); } catch  (__ouroborosErr) { reportError("runtime.tool-batch", __ouroborosErr);  /* best-effort */ }
-              try { input.emitEngine({ type: "todo", todos: liveTodos.map((t: any) => ({ id: t.id, content: t.content, status: t.status })) }); } catch  (__ouroborosErr) { reportError("runtime.tool-batch", __ouroborosErr);  /* best-effort */ }
+      try { input.emitEngine({ type: "todo", todos: liveTodos.map((t) => ({ id: t.id, content: t.content, status: t.status })) }); } catch  (__ouroborosErr) { reportError("runtime.tool-batch", __ouroborosErr);  /* best-effort */ }
             }
           }
           const stepNote = blocked
@@ -314,7 +329,7 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
             : currentStep
               ? ` This is step ${currentStep.id}: ${currentStep.content}. Fix it, or mark that step cancelled and return to the plan.`
               : " Fix these errors, then continue the current task (do not replace the goal).";
-          input.messages.push({ role: "system", content: `${vres.summary}\n${vres.errors.join("\n")}\nThis step failed verification.${stepNote}` });
+          input.messages.push({ role: "system", content: `${vres.summary}\n${(vres.errors ?? []).join("\n")}\nThis step failed verification.${stepNote}` });
         } else if (vres.ran) {
           turn.verifyFailures = 0;
           turn.verifyStepKey = "";

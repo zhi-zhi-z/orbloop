@@ -30,7 +30,6 @@ import { ProjectIndexer } from "./project/indexer.js";
 import { CheckpointManager } from "./session/checkpoint.js";
 import { SlashParser } from "./cli/slash-parser.js";
 import { SkillInstaller } from "./cli/skill-installer.js";
-import { sliceSkillContent, SKILL_CHUNK_CHARS, SKILL_TOOL_MAX_OUTPUT } from "./skills/skill-content.js";
 import { WorkflowEngine } from "./orchestration/workflow-engine.js";
 import { SubtaskRegistry } from "./orchestration/subtasks.js";
 import { buildSessionTranscript, learnFromSession, SESSION_SUMMARY_SYSTEM } from "./recipes/session-learn.js";
@@ -44,12 +43,17 @@ import { startConfigWatching } from "./config/watcher.js";
 import { HookRegistry } from "./hooks/registry.js";
 import { PluginLoader } from "./hooks/plugin-loader.js";
 import { JitPermissionManager } from "./security/jit-permissions.js";
-import { normalizePermissionMode, permissionModeAutoAllow } from "./security/permission-mode.js";
+import { normalizePermissionMode } from "./security/permission-mode.js";
 import { VERSION } from "./version.js";
 import { setSecurityPathsConfig, setSelectedWorkspace, getSelectedWorkspace, getWorkspaceRoot, isInsideWorkspace, isAllowedOutsideWrite, isSystemWriteBlocked } from "./security/paths.js";
 import { setInjectionMode } from "./security/injection-guard.js";
-import { isHeadlessToolAllowed } from "./security/headless-policy.js";
-import { getCautionPolicy } from "./security/caution-policy.js";
+import { isHeadlessToolAllowed, enableReadOnlyToolset } from "./security/headless-policy.js";
+import { A, agentBadge, renderAgentPanel as renderAgentPanelFor, renderToolInBox, renderToolOutBox, renderTodoPanel, renderStatusBar } from "./tui/render.js";
+import { sanitizeToolOutput } from "./tools/output.js";
+import { createPermissionAsker, type PermissionDecision } from "./security/permission-ask.js";
+import { createToolHandlers } from "./runtime/tool-handlers.js";
+import { createSessionControl } from "./session/control.js";
+export type { PermissionDecision };
 import { writeForkTranscript, stampOwnerMeta as persistStampOwnerMeta, loadPersistentRole as loadPersistentRoleFrom, stampRoleMeta as persistStampRoleMeta, loadPersistentUsage as loadPersistentUsageFrom, persistUsageMeta as persistUsageMetaToDisk, saveSessionState as persistSessionState, applyRunState as applyRunStatePersist } from "./session/persist.js";
 import { TaskRegistry } from "./orchestration/task-registry.js";
 import {
@@ -71,7 +75,6 @@ import { autoVerify } from "./verify/auto-verify.js";
 import { resumeSession } from "./session/resume.js";
 import { resolveContinueTarget } from "./session/continue-target.js";
 import { sanitizeMessages } from "./session/message-sanitize.js";
-import { runSessionGc } from "./session/session-gc.js";
 import { prepareTurnPrompt } from "./runtime/prompt.js";
 import { runPostTurn } from "./runtime/post-turn.js";
 import { runModelCall } from "./runtime/model-call.js";
@@ -90,28 +93,27 @@ import {
 import { readTranscriptSummary } from "./session/transcript-summary.js";
 import { GitIntegration } from "./project/git.js";
 import { TelemetryCollector } from "./observability/telemetry.js";
-import { makeMetricsSnapshot, pruneStaleMetrics, writeMetricsSnapshot } from "./observability/metrics-registry.js";
+import { pruneStaleMetrics } from "./observability/metrics-registry.js";
 import { Blackboard } from "./coordination/blackboard.js";
 import { Inbox, noteKind, type InboxKind } from "./coordination/inbox.js";
 import { Responder } from "./coordination/responder.js";
 import * as groups from "./coordination/groups.js";
 import { recordGroupSpend, compactGroupLedger } from "./coordination/group-budget.js";
 import {
-  askKey,
-  shouldSuppressAsk,
   createAskTurnBudget,
   resetAskTurnBudget,
-  askBudgetBlock,
-  recordAskSent,
   MAX_ASKS_PER_TURN,
   MAX_ASKS_PER_TARGET_PER_TURN,
 } from "./coordination/ask-dedupe.js";
 
-const A={R:"\x1b[0m",B:"\x1b[1m",D:"\x1b[2m",r:"\x1b[31m",g:"\x1b[32m",y:"\x1b[33m",bl:"\x1b[34m",m:"\x1b[35m",c:"\x1b[36m",w:"\x1b[37m",dim:"\x1b[90m"};
 
 /** Engine mode (OUROBOROS_ENGINE=1): stdout is reserved for the JSONL engine
  *  protocol (see src/engine.ts); all human/CLI rendering goes to stderr. */
 export const ENGINE_MODE = process.env.OUROBOROS_ENGINE === "1";
+// Hard path for unattended / untrusted-input runs: schema + central executor
+// allowlist only (no bash/write/edit/rm/mkdir/docker/delegation). Even bypass
+// permission mode cannot execute a non-allowlisted tool.
+if (process.env.OUROBOROS_READ_ONLY === "1") enableReadOnlyToolset();
 function p(s:string){(ENGINE_MODE?process.stderr:process.stdout).write(s)}
 function ln(s:string){(ENGINE_MODE?process.stderr:process.stdout).write(s+"\n")}
 
@@ -188,7 +190,7 @@ function emitEngine(ev: EngineEvent): void {
  *  (rendered small, borderless). CLI has no sink → no-op; stderr diagnostics
  *  already ran, so desktop behavior is the only thing this adds. Never throws. */
 function errToChat(msg: string): void {
-  try { emitEngine({ type: "error", message: msg }); } catch { /* never break */ }
+  try { emitEngine({ type: "error", message: msg }); } catch  (e){ /* never break */  reportError("repl", e); }
 }
 
 // ---- autonomy controller (runtime/autonomy.ts) ------------------------------
@@ -202,7 +204,6 @@ const recentAsks = new Map<string, number>(); // target+question → last ask ti
 const askBudget = createAskTurnBudget(); // per-turn ask count/target cap (reset at queryLoop start)
 
 /** Decision returned by the permission delegate; mirrors the CLI y/a/A/n prompt. */
-export type PermissionDecision = boolean | "session" | "all";
 /** Attach a decision callback for dangerous-tool prompts (desktop engine child).
  *  Without a delegate, the existing "non-interactive stdin → deny" fallback applies. */
 export function setPermissionDelegate(delegate: ((toolName: string, args: any) => Promise<PermissionDecision>) | null): void {
@@ -296,7 +297,7 @@ function currentGroupPolicy(): { allowViewOthers: boolean; allowMessageOthers: b
       const g0 = groups.getGroup(runtimeState.services.myGroupContext.groupId);
       if (g0) return groups.groupPolicy(g0);
     }
-  } catch { /* keep open defaults */ }
+  } catch  (e){ /* keep open defaults */  reportError("repl", e); }
   return { allowViewOthers: true, allowMessageOthers: true };
 }
 
@@ -307,87 +308,17 @@ function stampRoleMeta(): void { persistStampRoleMeta(runtimeState); }
 function loadPersistentUsage(): void { loadPersistentUsageFrom(runtimeState); }
 function persistUsageMeta(): void { persistUsageMetaToDisk(runtimeState); }
 
-/** Runtime instance-name rename (engine `set_instance_name`). Updates the live
- *  blackboard entry + inbox sender + meta owner WITHOUT waiting for a restart, so
- *  a desktop rename takes effect immediately even while the agent is busy (a
- *  deferred config-restart would otherwise leave the old name visible until the
- *  engine goes idle). Grouped agents' names come from the ROSTER (group.yaml) —
- *  syncGroupContext adopts the roster name, which takes precedence here. */
-function setInstanceName(name: string): void {
-  const clean = (name ?? "").trim().slice(0, 40);
-  if (!clean) return;
-  runtimeState.instanceName = clean;
-  if (runtimeState.services.myGroupContext) { syncGroupContext(); return; } // roster name wins for grouped
-  try { runtimeState.services.blackboard?.sync({ name: clean }); } catch {}
-  try { runtimeState.services.inbox?.setName?.(clean); } catch {}
-  stampOwnerMeta();
-}
+// Session lifecycle control lives in session/control.ts; callbacks are injected.
+const sessionControl = createSessionControl({
+  state: runtimeState, telemetry, logEvent, write: ln,
+  saveSessionState: () => saveSessionState(),
+  syncSubtasks, syncGroupContext, stampOwnerMeta,
+});
+function setInstanceName(name: string): void { sessionControl.setInstanceName(name); }
+function writeCurrentMetrics(stateOverride?: string): void { sessionControl.writeCurrentMetrics(stateOverride); }
+function sessionGcTick(reason: string): void { sessionControl.sessionGcTick(reason); }
 
-/** Publish this instance's telemetry snapshot for the cross-instance /api/metrics view. */
-function writeCurrentMetrics(stateOverride?: string): void {
-  if (!runtimeState.sessionId) return;
-  try {
-    const me = runtimeState.services.blackboard?.me();
-    writeMetricsSnapshot(dataPath("instances"), makeMetricsSnapshot({
-      sessionId: runtimeState.sessionId,
-      name: runtimeState.instanceName || me?.name || runtimeState.sessionId.slice(0, 8),
-      device: me?.device || "",
-      state: stateOverride ?? me?.state ?? "idle",
-      metrics: telemetry.getMetrics(),
-      latency: telemetry.getLatencySamples(),
-    }));
-  } catch { /* observability is best-effort */ }
-}
-
-/**
- * Session/checkpoint retention + size warning. Never touches the current or live
- * sessions; never truncates an active transcript (see session-gc.ts policy).
- */
-function sessionGcTick(reason: string): void {
-  try {
-    const gc = runtimeState.services.config.garbageCollection;
-    const r = runSessionGc({
-      sessionsDir: dataPath("sessions"),
-      instancesDir: dataPath("instances"),
-      protectedSessionIds: [runtimeState.sessionId],
-      maxSessionSizeBytes: runtimeState.services.config.storage.maxSessionSizeBytes,
-      sessionRetentionDays: gc.sessionRetentionDays,
-      keepRecentSessions: gc.keepRecentSessions,
-      maxTotalSessionBytes: gc.maxTotalSessionBytes,
-      pruneCheckpointsKeep: gc.pruneCheckpointsKeep,
-      trashRetentionHours: gc.trashRetentionHours,
-      dryRun: false,
-    });
-    if (r.entries.length > 0 || r.warnings.length > 0) {
-      logEvent("SESSION_GC", {
-        reason,
-        trashed: r.trashedSessionIds.length,
-        checkpoints: r.prunedCheckpointIds.length,
-        trashRemoved: r.removedTrash.length,
-        bytesBefore: r.totalBytesBefore,
-        bytesAfter: r.totalBytesAfter,
-        warnings: r.warnings.slice(0, 5),
-      });
-      for (const w of r.warnings.slice(0, 3)) ln(`  ${A.y}⚠ GC: ${w}${A.R}`);
-    }
-  } catch { /* GC must never break startup or the loop */ }
-}
-
-/** Post-query finalization shared by CLI + engine: memory extraction, session
- *  state save, and blackboard idle sync. The CLI REPL handler additionally runs
- *  its auto git-commit; the desktop handles VCS explicitly via its Git/Diff panel. */
-export async function finalizeQuery(input: string, loopResult: string): Promise<void> {
-  if (loopResult && loopResult.length > 100) {
-    try {
-      runtimeState.services.memoryExtractor?.extract({ taskDescription: input, userInput: input, workerResult: loopResult, agentId: "coordinator", sessionId: runtimeState.sessionId });
-      runtimeState.services.memoryStorage?.flushToDisk();
-    } catch { /* memory extraction must never break query completion */ }
-  }
-  saveSessionState();
-  runtimeState.services.blackboard?.sync({ state: "idle", currentTask: "", lastTask: input.slice(0, 120), lastResult: String(loopResult ?? "").slice(0, 300) } as any);
-  syncSubtasks();
-  writeCurrentMetrics("idle");
-}
+export async function finalizeQuery(input: string, loopResult: string): Promise<void> { return sessionControl.finalizeQuery(input, loopResult); }
 
 // ---- State ----
  // this instance's display name (OUROBOROS_INSTANCE_NAME; runtime-renameable)
@@ -435,30 +366,11 @@ const jitTokenByTool = new Map<string, import("./security/jit-permissions.js").J
  // guard: session-end summary must not run twice
 
 // ---- Agent Visualization ----
-const SOURCE_COLORS:Record<string,string>={builtin:"\x1b[35m", "claude-code":"\x1b[36m", openclaw:"\x1b[33m", mcp:"\x1b[32m", generated:"\x1b[34m"};
-const AGENT_ICONS:Record<string,string>={Coordinator:"◎", Worker:"○", Specialist:"☆", ToolAgent:"▪"};
-function agentBadge(agentId:string, agentType:string):string{
-  const parts=agentId.split(":"); const source=parts[0]??"unknown"; const name=parts.slice(1,-1).join(":")||parts[0]||"agent";
-  const color=SOURCE_COLORS[source]??"\x1b[37m"; const icon=AGENT_ICONS[agentType]??"○";
-  return `${color}${icon} [${source}:${name}]\x1b[0m`;
-}
 function agentLifecycle(icon:string, agentId:string, agentType:string, detail:string):void{
   const badge=agentBadge(agentId,agentType);
   ln(`  ${icon} ${badge} ${A.D}${detail}${A.R}`);
 }
-// Track active agents for display
-type ActiveAgent={id:string;type:string;task:string;startedAt:number;tokens:number};
-function renderAgentPanel():string{
-  if(runtimeState.activeAgentList.length===0)return"";
-  let out=`\n${A.D}┌─ Active Agents ─────────────────────────────${A.R}\n`;
-  for(const a of runtimeState.activeAgentList){
-    const badge=agentBadge(a.id,a.type);
-    const elapsed=Math.round((Date.now()-a.startedAt)/1000);
-    out+=`  ${badge} ${A.D}${a.task.slice(0,50)}${A.R} ${A.dim}${elapsed}s ${a.tokens}tok${A.R}\n`;
-  }
-  out+=`${A.D}└──────────────────────────────────────────────${A.R}`;
-  return out;
-}
+function renderAgentPanel():string{ return renderAgentPanelFor(runtimeState.activeAgentList, Date.now()); }
 
 // ---- Write Safety ----
 // Claude Code style: allow writes anywhere in the project, block only system paths.
@@ -468,120 +380,11 @@ function renderAgentPanel():string{
 /** From config.permissions.defaultMode / OUROBOROS_PERMISSION_MODE. */
 
 /** Issue a signed JIT token for a granted tool (mirrors the CLI prompt's grant). */
-function grantJitToken(scope: "one-shot" | "session", tool: string, reason?: string): void {
-  try {
-    const tok = runtimeState.services.jitPermissions?.request("coordinator", tool, reason ?? "User granted", scope);
-    if (tok) jitTokenByTool.set(tool, tok);
-  } catch { /* JIT must never block the permission prompt */ }
-}
-
-async function askPermission(toolName: string, args: any, mainRl: readline.Interface, caution?: string): Promise<boolean> {
-  const cautionPolicy = caution ? getCautionPolicy(runtimeState.services.config?.security?.cautionPolicy) : null;
-  if (caution) {
-    if (cautionPolicy === "block") {
-      ln(`  ${A.r}⛔ Caution blocked: ${caution}${A.R}`);
-      return false;
-    }
-    ln(`  ${A.y}⚠ Caution: ${caution}${A.R}`);
-  }
-  // v1.6 default: caution commands require an explicit current approval even when
-  // the permission mode/cache would auto-allow. `warn` keeps the old advisory flow.
-  const explicitOnly = cautionPolicy === "confirm";
-  if (!explicitOnly) {
-    if (runtimeState.permissionCache.has("*")) return true; // allow-all session
-    const key = `${toolName}:${JSON.stringify(args).slice(0, 80)}`;
-    if (runtimeState.permissionCache.has(toolName) || runtimeState.permissionCache.has(key)) return true;
-  }
-  // Config-driven mode: bypass auto-allows everything; accept-edits auto-allows
-  // workspace edit tools. Hard guards (system paths, dangerous bash classifier,
-  // group/autonomy gates) still run inside the tool/plan path after this point.
-  const auto = permissionModeAutoAllow(runtimeState.permissionMode, toolName);
-  if (auto === true && !explicitOnly) {
-    if (runtimeState.permissionMode === "bypass") runtimeState.permissionCache.add("*");
-    else runtimeState.permissionCache.add(toolName);
-    grantJitToken("session", runtimeState.permissionMode === "bypass" ? "*" : toolName.replace(/_/g, ":"), `Permission mode: ${runtimeState.permissionMode}`);
-    return true;
-  }
-  // Engine mode (desktop): delegate the prompt instead of reading stdin. Maps the
-  // desktop's allow/session/all decision onto the same JIT tokens + permissionCache.
-  if (runtimeState.services.permissionDelegate) {
-    let decision: PermissionDecision = false;
-    try { decision = await runtimeState.services.permissionDelegate(toolName, args); } catch { return false; }
-    if (explicitOnly) {
-      if (decision === false) return false;
-      grantJitToken("one-shot", toolName.replace(/_/g, ":"), "Granted via desktop (caution)");
-      return true;
-    }
-    if (decision === "all") { runtimeState.permissionCache.add("*"); grantJitToken("session", "*", "Granted via desktop (all)"); return true; }
-    if (decision === "session") { runtimeState.permissionCache.add(toolName); grantJitToken("session", toolName.replace(/_/g, ":"), "Granted via desktop (always)"); return true; }
-    if (decision === true) { grantJitToken("one-shot", toolName.replace(/_/g, ":"), "Granted via desktop"); return true; }
-    return false;
-  }
-  // Headless / piped stdin has no interactive console: the y/a/A/n prompt needs a
-  // TTY (setRawMode is TTY-only and would throw on a pipe, then get misread as a
-  // transient error → infinite LLM retry). Deny cleanly instead — the operator
-  // drives an interactive session when they want to approve dangerous tools.
-  if (!process.stdin.isTTY || !mainRl) {
-    const shortName = toolName.replace(/ouroboros_/g, "").replace(/_/g, " ");
-    ln(`${A.y}⚠ ${A.w}${shortName}${A.R} denied — non-interactive stdin (no TTY prompt)`);
-    return false;
-  }
-  // Pause main readline so it doesn't steal our input
-  mainRl.pause();
-  return new Promise((resolve) => {
-    const shortName = toolName.replace(/ouroboros_/g, "").replace(/_/g, " ");
-    ln(`\n  ${A.y}⚠ Allow${A.R} ${A.w}${shortName}${A.R}? ${A.D}${JSON.stringify(args).slice(0, 80)}${A.R}`);
-    process.stdout.write(explicitOnly
-      ? `  ${A.y}[y]${A.R}es (this once; caution always confirms) / ${A.r}[n]${A.R}o: `
-      : `  ${A.y}[y]${A.R}es / ${A.g}[a]${A.R}lways / ${A.B}[A]${A.R}ll / ${A.r}[n]${A.R}o: `);
-    const wasRaw = process.stdin.isRaw;
-    process.stdin.setRawMode(true);
-    process.stdin.resume();
-    const cleanup = (result: boolean) => {
-      process.stdin.setRawMode(wasRaw);
-      process.stdin.pause();
-      process.stdin.removeListener("data", onData);
-      process.stdout.write(`\r\x1b[K`);
-      // Just resume readline, don't prompt — let the main loop handle it
-      mainRl.resume();
-      resolve(result);
-    };
-    const onData = (buf: Buffer) => {
-      const ch = buf.toString().trim();
-      const first = ch[0] || "";
-      if (explicitOnly) {
-        if (first === "y" || first === "a" || first === "A" || first === "\r" || first === "\n" || ch === "") {
-          grantJitToken("one-shot", toolName.replace(/_/g, ":"), `User granted (caution): ${shortName}`);
-          cleanup(true);
-        } else {
-          cleanup(false);
-        }
-      } else if (first === "A") {
-        runtimeState.permissionCache.add("*"); // wildcard = allow all
-        grantJitToken("session", "*", `User granted: ${shortName}`);
-        ln(`  ${A.g}✓ Allow all this session${A.R}`); cleanup(true);
-      } else if (first === "a") {
-        runtimeState.permissionCache.add(toolName);
-        grantJitToken("session", toolName.replace(/_/g, ":"), `User granted: ${shortName}`);
-        ln(`  ${A.g}✓ Always allow ${shortName}${A.R}`); cleanup(true);
-      } else if (first === "y" || first === "\r" || first === "\n" || ch === "") {
-        grantJitToken("one-shot", toolName.replace(/_/g, ":"), `User granted: ${shortName}`);
-        cleanup(true);
-      } else {
-        cleanup(false);
-      }
-    };
-    process.stdin.once("data", onData);
-  });
-}
-
-// askPermission uses a single stdin listener — serialize calls so concurrent
-// write-gate prompts (from parallel tools) never stack listeners.
-function askPermissionLocked(toolName: string, args: any, mainRl: readline.Interface, caution?: string): Promise<boolean> {
-  const run = runtimeState._permChain.then(() => askPermission(toolName, args, mainRl, caution));
-  runtimeState._permChain = run.catch(() => {});
-  return run;
-}
+// Permission prompt / delegate resolution lives in security/permission-ask.ts.
+// jitTokenByTool (JIT enforcement) is retained here and injected into the asker.
+const permissionAsker = createPermissionAsker({ state: runtimeState, jitTokens: jitTokenByTool, write: ln });
+const askPermission = permissionAsker.ask;
+const askPermissionLocked = permissionAsker.askLocked;
 
 // ---- Parallel Tool Execution (P1-A) ----
 const MAX_CONCURRENT_TOOLS = 6;
@@ -653,7 +456,7 @@ async function realOnDelegate(
 
 /** Synchronous sleep — used by git retry backoff (execSync is sync, so consistent). */
 function syncSleepMs(ms: number): void {
-  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* ignore */ }
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch  (e){ /* ignore */  reportError("repl", e); }
 }
 
 /** Run a git command, retrying transient index.lock contention between instances. */
@@ -678,40 +481,15 @@ function syncSubtasks(): void {
   try {
     const running = runtimeState.services.subtaskRegistry?.listRunning() ?? [];
     runtimeState.services.blackboard?.sync({ activeSubtasks: running.map((s: any) => ({ ticketId: s.ticketId, task: String(s.task || "").slice(0, 80) })) });
-  } catch { /* best-effort */ }
+  } catch  (e){ /* best-effort */  reportError("repl", e); }
 }
 
-// Box rendering — byte-identical to the old serial ACT loop
-function printInBox(fqn: string, args: any): void {
-  const W = (process.stdout.columns || 80) - 4;
-  const boxTop = (label: string) => `  ${A.dim}╭${"─".repeat(W)}╮${A.R}`;
-  const boxLine = (s: string) => `  ${A.dim}│${A.R} ${s}${" ".repeat(Math.max(0, W - s.replace(/\x1b\[[0-9;]*m/g,"").length - 1))}${A.dim}│${A.R}`;
-  const keyArgs = JSON.stringify(args);
-  const name = fqn.replace(/:/g, "_");
-  ln(boxTop(`IN: ${name}`));
-  ln(boxLine(`${A.w}${name}${A.R} ${A.D}${keyArgs.slice(0, W - fqn.length - 10)}${A.R}`));
+// Box rendering — wrappers around pure renderers (tui/render.ts)
+function printInBox(fqn: string, args: unknown): void {
+  for (const line of renderToolInBox(fqn, args)) ln(line);
 }
-function printOutBox(fqn: string, r: any): void {
-  const icon = r.success ? A.g+"✓" : A.r+"✗";
-  const isEdit = fqn.includes(":edit") && r.success;
-  if (isEdit && r.output?.includes("Old:") && r.output?.includes("New:")) {
-    const oldM = r.output.match(/Old:\s*(.+?)(?:\n|$)/);
-    const newM = r.output.match(/New:\s*(.+?)(?:\n|$)/);
-    const oldText = oldM?.[1]?.trim() || "";
-    const newText = newM?.[1]?.trim() || "";
-    ln(`  ${icon} ${A.D}edit:${A.R}`);
-    if (oldText) ln(`  ${A.r}- ${oldText.slice(0, 120)}${A.R}`);
-    if (newText) ln(`  ${A.g}+ ${newText.slice(0, 120)}${A.R}`);
-  } else {
-    const isRead = fqn.includes(":read") || fqn.includes(":cat");
-    if (isRead && r.success) {
-      const lines = (r.output || "").split("\n").slice(0, 3);
-      ln(`${icon} OUT ${A.D}${lines.join("\\n ").slice(0, 200)}${A.R}`);
-    } else {
-      const resultText = (r.success ? r.output : (r.output || r.error || "unknown")).replace(/\n/g, " ").slice(0, 300);
-      ln(`${icon} OUT ${A.D}${resultText}${A.R}`);
-    }
-  }
+function printOutBox(fqn: string, r: { success?: boolean; output?: string; error?: string }): void {
+  for (const line of renderToolOutBox(fqn, r)) ln(line);
 }
 
 // ---- Todo System ----
@@ -720,46 +498,13 @@ type TodoItem={id:number; content:string; status:"pending"|"in_progress"|"comple
 /** Session that owns `activeGoal`; a session switch must not inherit a goal. */
 /** The history row carrying `activeGoal` (kept by trimHistory's `pin`). */
 /** SHA-256 prefix of the last assembled system prompt (cache-stability probe). */
-function renderTodos():string{
-  if(runtimeState.todoList.length===0)return"";
-  const done=runtimeState.todoList.filter(t=>t.status==="completed").length;
-  return `\n${A.D}┌─ Todos [${done}/${runtimeState.todoList.length}] ──────────────────────────────${A.R}\n`+
-    runtimeState.todoList.map(t=>{const icon=t.status==="completed"?`${A.g}✓${A.R}`:t.status==="in_progress"?`${A.y}◉${A.R}`:t.status==="cancelled"?`${A.dim}✗${A.R}`:`${A.dim}○${A.R}`;return`  ${icon} ${t.status==="completed"?A.dim:""}${t.content}${A.R}`;}).join("\n")+
-    `\n${A.D}└──────────────────────────────────────────────────${A.R}`;
-}
+function renderTodos():string{ return renderTodoPanel(runtimeState.todoList); }
 
 // ---- Status Bar ----
 function status(state:string):void{
   if (state === "idle" || state === "reasoning") runtimeState.services.blackboard?.sync({ state: state as any });
   if (state !== "idle") return;
-  const f=Math.floor(runtimeState.ctxUsage*10);
-  const bar = `${runtimeState.ctxUsage>0.9?A.r:runtimeState.ctxUsage>0.8?A.y:A.g}${"█".repeat(f)}${A.dim}${"░".repeat(10-f)}${A.R}`;
-  const text = `${A.m}${A.B}◎${A.R} ${A.D}[idle]${A.R} ${bar}`;
-  const plain = text.replace(/\x1b\[[0-9;]*m/g, "");
-  const w = process.stdout.columns || 80;
-  const pad = Math.max(0, w - plain.length - 1);
-  ln(`${" ".repeat(pad)}${text}`);
-}
-
-// Sanitize tool output: strip binary garbage that corrupts API messages
-function sanitizeToolOutput(output: string, fqn?: string): string {
-  if(!output) return "";
-  // Strip null bytes and other control characters (except \n, \r, \t)
-  let clean = output.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "");
-  // If after cleaning, the string has >30% non-printable/high-byte chars, it's likely binary → truncate heavily
-  const highByteCount = (clean.match(/[\x80-\xFF]/g)||[]).length;
-  if(clean.length > 0 && highByteCount / clean.length > 0.3){
-    return `[Binary content detected — ${output.length} bytes, not displayed]`;
-  }
-  // Truncate for API safety. load_skill gets a larger cap because its paging
-  // helper returns 20k chunks; other tools stay at 8k.
-  const max = fqn?.endsWith(":load_skill") ? SKILL_TOOL_MAX_OUTPUT : 8000;
-  if(clean.length > max) {
-    const head = Math.floor(max / 2);
-    const tail = Math.floor(max / 4);
-    clean = clean.slice(0, head) + `\n[... ${clean.length - max} chars truncated ...]\n` + clean.slice(-tail);
-  }
-  return clean;
+  ln(renderStatusBar(runtimeState.ctxUsage));
 }
 
 // ---- Ephemeral conversation memory (session-level, survives across queries) ----
@@ -834,7 +579,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     toolDefs: builtinTools,
     autonomousToolNames: AUTONOMOUS_TOOL_NAMES,
     dynamicBudgetChars: DYNAMIC_PROMPT_BUDGET_CHARS,
-    emitEngine,
+    emitEngine: (ev) => emitEngine(ev as EngineEvent),
   });
   runtimeState.activeGoal = prepared.activeGoal;
   runtimeState.activeGoalSession = prepared.activeGoalSession;
@@ -981,10 +726,10 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
               const postEst = estimateTokenCount(messages, systemPrompt, tools);
               runtimeState.ctxUsage = Math.min(1, postEst / ctxWin);
               emitEngine({ type: "context", ctxUsage: runtimeState.ctxUsage, ctxWin });
-            } catch { /* compression must never break the loop */ }
+            } catch  (e){ /* compression must never break the loop */  reportError("repl", e); }
           }
         }
-      } catch { /* compression must never break the loop */ }
+      } catch  (e){ /* compression must never break the loop */  reportError("repl", e); }
       if (stepNum > 1) ln(""); // visually separate each turn's LLM output block
       const model = await runModelCall({
         provider: runtimeState.services.provider,
@@ -1040,7 +785,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
           reportError("repl", e);
           costState.dayUsd += cost.usd; // global store unavailable → fail closed locally
         }
-        try { persistUsageMeta(); } catch { /* cost display/persistence best-effort; limit still applies */ }
+        try { persistUsageMeta(); } catch  (e){ /* cost display/persistence best-effort; limit still applies */  reportError("repl", e); }
       }
       const postLimit = turnLimitReason(turnLimits, { steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent }) || costLimitReason(costLimits, costState, turnCostUsd);
 
@@ -1115,7 +860,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         autoVerify: runtimeState.services.autoVerifyFn,
         onVerifyFail: (vres) => {
           ln(`  ${A.r}⚠ ${vres.summary}${A.R}`);
-          vres.errors.slice(0, 6).forEach((e: string) => ln(`  ${A.D}${e.slice(0, 140)}${A.R}`));
+          (vres.errors ?? []).slice(0, 6).forEach((e: string) => ln(`  ${A.D}${e.slice(0, 140)}${A.R}`));
         },
         onVerifyPass: (vres) => { ln(`  ${A.g}✓ ${vres.summary}${A.R}`); },
         logEvent,
@@ -1125,7 +870,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         cwd: process.cwd(),
         bashCwd: getSelectedWorkspace() ?? getWorkspaceRoot(),
         maxConcurrentTools: MAX_CONCURRENT_TOOLS,
-        taskRegistry: runtimeState.services.taskRegistry,
+        taskRegistry: runtimeState.services.taskRegistry ?? undefined,
         getTodoList: () => runtimeState.todoList,
         setTodoList: (list) => { runtimeState.todoList = list; },
         setActiveGoal: (goal) => { runtimeState.activeGoal = goal; },
@@ -1142,7 +887,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       }
 
 	    } catch(e:any){
-	      setToolAbortGlobalHook(null); try { clearInterval(spin); } catch {}
+	      setToolAbortGlobalHook(null); try { clearInterval(spin); } catch  (e){ reportError("repl", e); }
 	      const recovery = await recoverFromModelError({
 	        error: e,
 	        recoveryAttempts,
@@ -1225,68 +970,12 @@ function applyRunState(sid: string): void {
   }
 }
 
-/** Load a skill's full instructions, paging long content instead of cutting it. */
-function handleLoadSkill(a: any, installer: SkillInstaller | null | undefined = runtimeState.services.skillInstaller) {
-  const name = String(a?.skill_name ?? "").trim();
-  if (!name) return { success: false, output: "", error: "skill_name is required." };
-  const content = installer?.loadFullContent(name);
-  if (content === null || content === undefined) {
-    return { success: false, output: "", error: `Skill '${name}' not installed.` };
-  }
-  const offset = Number(a?.offset ?? 0);
-  const limit = a?.limit !== undefined ? Number(a.limit) : SKILL_CHUNK_CHARS;
-  const slice = sliceSkillContent(content, offset, limit);
-  return { success: true, output: slice.text };
-}
+// Tool command handlers live in runtime/tool-handlers.ts; state/budget/emit injected.
+const toolHandlers = createToolHandlers({ state: runtimeState, askBudget, recentAsks, emitEngine });
+function handleLoadSkill(a: any, installer?: any) { return toolHandlers.loadSkill(a, installer); }
+const handleAskTool = toolHandlers.ask;
+const handleGroupReport = toolHandlers.groupReport;
 
-/**
- * Ask another instance a question. Shared by the tool patch and the test seam.
- * Two loop gates:
- *  - exact target+question within 2 minutes is suppressed (not counted);
- *  - per LLM turn: at most MAX_ASKS_PER_TURN total and
- *    MAX_ASKS_PER_TARGET_PER_TURN per target (reset at queryLoop start).
- */
-async function handleAskTool(a: any) {
-  if (!runtimeState.services.inbox) return { success: false, output: "", error: "Coordination not initialized." };
-  const target = String(a.target || "").trim();
-  const question = String(a.question || "").trim();
-  if (!target || !question) return { success: false, output: "", error: "Provide both target and question." };
-  const key = askKey(target, question);
-  const askNow = Date.now();
-  if (shouldSuppressAsk(recentAsks.get(key), askNow)) {
-    return { success: true, output: `Already asked ${target} this exact question within the last 2 minutes; duplicate not sent. Wait for the reply or continue without it.` };
-  }
-  const blocked = askBudgetBlock(askBudget, target);
-  if (blocked) return { success: false, output: "", error: blocked };
-  const askedKind: InboxKind = a.kind ? noteKind({ kind: a.kind }) : "question";
-  const r = runtimeState.services.inbox.sendAsk(target, question, askedKind);
-  if (!r.ok || !r.thread) return { success: false, output: "", error: r.error || "ask failed" };
-  // Only a successfully sent ask starts the 2-minute dedupe window; a transient
-  // write failure must remain immediately retryable (and must not spend budget).
-  recentAsks.set(key, askNow);
-  if (recentAsks.size > 200) {
-    for (const [k, at] of recentAsks) if (askNow - at > 120_000) recentAsks.delete(k);
-  }
-  recordAskSent(askBudget, target);
-  try { emitEngine({ type: "peer_message", direction: "out", peerName: target, peerSessionId: target, text: question, kind: askedKind, isReply: false }); } catch { /* best-effort */ }
-  // Block up to 120s for the target's background responder to reply. Aborts with the loop.
-  const reply = await runtimeState.services.inbox.awaitReply(r.thread, 120_000, () => runtimeState.globalLoopAborted);
-  if (!reply) return { success: true, output: `Sent question to ${target}; no reply within 120s. Continue with what you have, or ask the user — do not retry the same instance in a loop.` };
-  return { success: true, output: `Reply from ${target}: ${reply.text}` };
-}
-
-/** Lead-only final report — shared by the tool patch and the test seam. */
-function handleGroupReport(a: any) {
-  if (!runtimeState.services.myGroupContext || runtimeState.services.myGroupContext.role !== "lead") {
-    return { success: false, output: "", error: "Only the group lead can send the final report." };
-  }
-  const text = String(a?.text ?? "").trim();
-  if (!text) return { success: false, output: "", error: "text cannot be empty." };
-  try { emitEngine({ type: "group_report", text }); } catch { /* event is best-effort */ }
-  runtimeState.groupReportCalledThisTurn = true;
-  runtimeState.pendingGroupFinalize = false;
-  return { success: true, output: `Final report sent (${text.length} chars). The round is marked complete.` };
-}
 /** Best-effort session-end summary (P3): ask the LLM to extract reusable workflows from the whole conversation. */
 async function summarizeSessionForRecipes(): Promise<void> {
   if (!runtimeState.services.provider || !runtimeState.services.workflowRegistry) return;
@@ -1307,7 +996,7 @@ async function summarizeSessionForRecipes(): Promise<void> {
     for await (const c of stream) {
       if (c.type === "text_delta") text += (c as any).delta ?? "";
     }
-  } catch { /* abort or network error → best-effort */ }
+  } catch  (e){ /* abort or network error → best-effort */  reportError("repl", e); }
   finally { clearTimeout(timer); }
   if (!text.trim()) return;
   const learned = learnFromSession(runtimeState.services.workflowRegistry.listAll(), text, process.cwd());
@@ -1321,7 +1010,7 @@ async function saveSessionAndExit(): Promise<void> {
   if (runtimeState.isExiting) return;
   runtimeState.isExiting = true;
   if (runtimeState.sessionAutoLearnEnabled) {
-    try { await summarizeSessionForRecipes(); } catch { /* never block exit */ }
+    try { await summarizeSessionForRecipes(); } catch  (e){ /* never block exit */  reportError("repl", e); }
   }
   saveSessionState();
   process.exit(0);
@@ -1370,7 +1059,7 @@ async function main():Promise<void>{
           const age=Math.round((now-(i.heartbeat||0))/1000);
           const last=i.state!=="reasoning"&&i.lastTask?` last="${String(i.lastTask).slice(0,40)}"${i.lastResult?` → ${String(i.lastResult).slice(0,60)}`:""}`:"";
           console.log(`  ${i.state==="exited"?"✕":i.state==="reasoning"?"⟳":"●"} ${i.name||i.sessionId}  │  ${i.sessionId}@${i.device||"?"}  │  ${i.state}${i.currentTask?` "${String(i.currentTask).slice(0,40)}"`:""}${last}  │  pid=${i.pid}  │  ${age}s ago`);
-        }catch{}
+        }catch (e){ reportError("repl", e); }
       }
     }else{console.log("  No instances running.");}
     process.exit(0);
@@ -1431,7 +1120,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   // Read API key from environment — never hardcoded
   const apiKey = process.env["DEEPSEEK_API_KEY"];
   // Load .env — all variables (not just API key)
-  try { const dotenv = readFileSync(".env", "utf-8"); for (const l of dotenv.split("\n")) { const m = l.match(/^\s*(\w+)\s*=\s*(.+)/); if (m && !process.env[m[1]]) process.env[m[1]] = m[2].trim(); } } catch {}
+  try { const dotenv = readFileSync(".env", "utf-8"); for (const l of dotenv.split("\n")) { const m = l.match(/^\s*(\w+)\s*=\s*(.+)/); if (m && !process.env[m[1]]) process.env[m[1]] = m[2].trim(); } } catch  (e){ reportError("repl", e); }
   const apiKey2 = process.env["DEEPSEEK_API_KEY"];
   if(!apiKey2){
     ln(`\x1b[31;1m  ✕ DEEPSEEK_API_KEY not set\x1b[0m`);
@@ -1468,7 +1157,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   const deviceName = process.env["OUROBOROS_DEVICE"] || hostname();
   runtimeState.services.blackboard = new Blackboard(runtimeState.sessionId, { name: runtimeState.instanceName, device: deviceName });
   runtimeState.services.inbox = new Inbox({ sessionId: runtimeState.sessionId, name: runtimeState.instanceName, device: deviceName });
-  try { runtimeState.services.inbox.pruneRead(); } catch { /* retention is best-effort */ }
+  try { runtimeState.services.inbox.pruneRead(); } catch  (e){ /* retention is best-effort */  reportError("repl", e); }
   runtimeState.services.blackboard.setExtras({ model: runtimeState.model });
   const bbPorts: { wechat?: number } = {};
   runtimeState.services.blackboard.register(bbPorts);
@@ -1476,23 +1165,23 @@ export async function bootstrap(): Promise<EngineHandle> {
   // system prompt can inject Group Context and the cross-group gate can apply.
   syncGroupContext();
   // Exit hook: publish final metrics, then mark exited so peers stop treating us as live.
-  process.on("exit", () => { try { writeCurrentMetrics("exited"); } catch {} try { runtimeState.services.blackboard?.markExited(); } catch {} try { runtimeState.services.responder?.stop(); } catch {} });
+  process.on("exit", () => { try { writeCurrentMetrics("exited"); } catch  (e){ reportError("repl", e); } try { runtimeState.services.blackboard?.markExited(); } catch  (e){ reportError("repl", e); } try { runtimeState.services.responder?.stop(); } catch  (e){ reportError("repl", e); } });
   runtimeState.services.transcript=new TranscriptWriter(sess.paths.transcriptPath);runtimeState.services.bus=new EventBus(runtimeState.sessionId);
   runtimeState.services.memoryStorage=new MemoryStorage(process.cwd(), runtimeState.sessionId);runtimeState.services.memoryExtractor=new MemoryExtractor(runtimeState.services.memoryStorage,runtimeState.sessionId);
   // Periodically consolidate similar working memories into long-term
-  setInterval(() => { try { runtimeState.services.memoryStorage.consolidate(); } catch {} }, 600_000);
+  setInterval(() => { try { runtimeState.services.memoryStorage.consolidate(); } catch  (e){ reportError("repl", e); } }, 600_000);
   // Inbox retention: read messages older than 7 days are pruned hourly; unread stay.
-  setInterval(() => { try { runtimeState.services.inbox?.pruneRead(); } catch {} }, 60 * 60 * 1000).unref?.();
+  setInterval(() => { try { runtimeState.services.inbox?.pruneRead(); } catch  (e){ reportError("repl", e); } }, 60 * 60 * 1000).unref?.();
   // Group budget ledger: drop records older than the rolling hour.
-  setInterval(() => { try { if (runtimeState.services.myGroupContext) compactGroupLedger(runtimeState.services.myGroupContext.groupId); } catch {} }, 60 * 60 * 1000).unref?.();
+  setInterval(() => { try { if (runtimeState.services.myGroupContext) compactGroupLedger(runtimeState.services.myGroupContext.groupId); } catch  (e){ reportError("repl", e); } }, 60 * 60 * 1000).unref?.();
   // Heartbeat: keep the blackboard record fresh so other instances see us alive
   setInterval(() => runtimeState.services.blackboard?.touch(), 30_000);
   // Metrics snapshot for the cross-instance /api/metrics view: periodic, turn-end
   // (finalizeQuery) and exit; stale/dead snapshots are pruned hourly.
-  try { pruneStaleMetrics(dataPath("instances")); } catch { /* retention is best-effort */ }
+  try { pruneStaleMetrics(dataPath("instances")); } catch  (e){ /* retention is best-effort */  reportError("repl", e); }
   writeCurrentMetrics();
   setInterval(() => writeCurrentMetrics(), 10_000).unref?.();
-  setInterval(() => { try { pruneStaleMetrics(dataPath("instances")); } catch {} }, 60 * 60 * 1000).unref?.();
+  setInterval(() => { try { pruneStaleMetrics(dataPath("instances")); } catch  (e){ reportError("repl", e); } }, 60 * 60 * 1000).unref?.();
   // Session retention/checkpoint pruning/size warnings: startup + configurable sweep.
   sessionGcTick("startup");
   setInterval(() => sessionGcTick("interval"), Math.max(1, runtimeState.services.config.garbageCollection.sweepIntervalMinutes || 60) * 60_000).unref?.();
@@ -1510,8 +1199,8 @@ export async function bootstrap(): Promise<EngineHandle> {
   const patchT=(fqn:string,fn:any)=>{const t=runtimeState.services.toolRegistry.resolve(fqn);if(t)(t as any).execute=fn;};
   patchT("ouroboros:load_skill",async(a:any)=>handleLoadSkill(a));
   patchT("ouroboros:memory",async(a:any)=>{const op=a.operation as string||"search";const r:string[]=[];if(op==="search"||op==="recall"){const m=runtimeState.services.memoryStorage?.query((a.query as string)||"",(a.limit as number)||5)||[];r.push(...m.map((x:any)=>`[${x.confidence.replace(/_/g," ")}] ${x.fact}`));}if(op==="list"){const c=runtimeState.services.memoryStorage?.counts();r.push(`Working: ${c?.working||0}, Long-term: ${c?.longterm||0}`);}return{success:true,output:r.length>0?r.join("\n"):"No memories found."};});
-  patchT("ouroboros:plan_tasks",async(a:any)=>{const items=JSON.parse(a.tasks as string);runtimeState.todoList=items.map((t:any,i:number)=>({id:i+1,content:t.content||t,status:"pending"as const}));items.forEach((t:any,i:number)=>runtimeState.services.taskRegistry.createTask({taskId:String(i+1),description:t.content||t,expectedDeliverable:"summary" as any})); try{saveSessionState(true);}catch{}; try{emitEngine({type:"todo",todos:runtimeState.todoList.map(t=>({id:t.id,content:t.content,status:t.status}))});}catch{} return{success:true,output:`Plan: ${runtimeState.todoList.length} tasks.\n`+runtimeState.todoList.map(t=>`  ${t.id}. [ ] ${t.content}`).join("\n")};});
-  patchT("ouroboros:update_todo",async(a:any)=>{const id=a.id as number,st=a.status as string,t=runtimeState.todoList.find(x=>x.id===id);if(!t)return{success:false,output:"",error:`Task #${id} not found`};t.status=st as any;runtimeState.services.taskRegistry.updateStatus(String(id),st as any); try{saveSessionState(true);}catch{}; try{emitEngine({type:"todo",todos:runtimeState.todoList.map(tt=>({id:tt.id,content:tt.content,status:tt.status}))});}catch{} return{success:true,output:`${st==="completed"?"✓":"◉"} Task #${id}: ${t.content} → ${st}`};});
+  patchT("ouroboros:plan_tasks",async(a:any)=>{const items=JSON.parse(a.tasks as string);runtimeState.todoList=items.map((t:any,i:number)=>({id:i+1,content:t.content||t,status:"pending"as const}));items.forEach((t:any,i:number)=>runtimeState.services.taskRegistry.createTask({taskId:String(i+1),description:t.content||t,expectedDeliverable:"summary" as any})); try{saveSessionState(true);}catch (e){ reportError("repl", e); }; try{emitEngine({type:"todo",todos:runtimeState.todoList.map(t=>({id:t.id,content:t.content,status:t.status}))});}catch (e){ reportError("repl", e); } return{success:true,output:`Plan: ${runtimeState.todoList.length} tasks.\n`+runtimeState.todoList.map(t=>`  ${t.id}. [ ] ${t.content}`).join("\n")};});
+  patchT("ouroboros:update_todo",async(a:any)=>{const id=a.id as number,st=a.status as string,t=runtimeState.todoList.find(x=>x.id===id);if(!t)return{success:false,output:"",error:`Task #${id} not found`};t.status=st as any;runtimeState.services.taskRegistry.updateStatus(String(id),st as any); try{saveSessionState(true);}catch (e){ reportError("repl", e); }; try{emitEngine({type:"todo",todos:runtimeState.todoList.map(tt=>({id:tt.id,content:tt.content,status:tt.status}))});}catch (e){ reportError("repl", e); } return{success:true,output:`${st==="completed"?"✓":"◉"} Task #${id}: ${t.content} → ${st}`};});
   patchT("ouroboros:save_memory",async(a:any)=>{const s:any=(a.scope as string)||((a.category as string)==="user_preference"?"global":`project:${runtimeState.sessionId}`);const m=runtimeState.services.memoryStorage.write({fact:a.fact as string,category:(a.category as any)||"general",scope:s,source:{agentId:"coordinator",sessionId: runtimeState.sessionId},confidence:"auto_high"} as any);runtimeState.services.memoryStorage.flushToDisk();return{success:true,output:`Saved: [${m.category}] ${m.fact}`};});
   patchT("ouroboros:correct_memory",async(a:any)=>{const n=runtimeState.services.memoryStorage.forget(a.old_pattern as string);runtimeState.services.memoryStorage.write({fact:a.corrected_fact as string,category:"correction",scope:`project:${runtimeState.sessionId}`,source:{agentId:"coordinator",sessionId: runtimeState.sessionId},confidence:"auto_high"} as any);runtimeState.services.memoryStorage.flushToDisk();return{success:true,output:`Corrected: removed ${n} old memories, saved new fact.`};});
   // Workspace write gate (P1-D): system paths hard-blocked; out-of-workspace → permission prompt.
@@ -1586,7 +1275,7 @@ export async function bootstrap(): Promise<EngineHandle> {
     const extra = ((a.tools as string) || "").split(",").map((s: string) => s.trim()).filter(Boolean);
     const ticketId = runtimeState.services.subtaskRegistry!.spawn(task, extra);
     syncSubtasks();
-    try{emitEngine({type:"subtask",subtasks:runtimeState.services.subtaskRegistry!.listAll().map(subtaskToNode)});}catch{}
+    try{emitEngine({type:"subtask",subtasks:runtimeState.services.subtaskRegistry!.listAll().map(subtaskToNode)});}catch (e){ reportError("repl", e); }
     return { success: true, output: `Delegated → ticket ${ticketId}\nContinue your main work; check back with ouroboros_poll(ticketId="${ticketId}") or ouroboros_subtasks.` };
   });
   patchT("ouroboros:poll", async (a: any) => {
@@ -1596,7 +1285,7 @@ export async function bootstrap(): Promise<EngineHandle> {
     let out = `[${s.ticketId}] ${s.status} (${secs}s, ${s.tokensUsed} tokens)`;
     if (s.result) out += `\n${s.result.slice(0, 4000)}`;
     if (s.error) out += `\nError: ${s.error}`;
-    try{emitEngine({type:"subtask",subtasks:runtimeState.services.subtaskRegistry!.listAll().map(subtaskToNode)});}catch{}
+    try{emitEngine({type:"subtask",subtasks:runtimeState.services.subtaskRegistry!.listAll().map(subtaskToNode)});}catch (e){ reportError("repl", e); }
     return { success: true, output: out };
   });
   patchT("ouroboros:subtasks", async () => {
@@ -1612,7 +1301,7 @@ export async function bootstrap(): Promise<EngineHandle> {
     const notifyOrig = runtimeState.services.toolRegistry.resolve("ouroboros:notify")?.execute as ((a: any) => Promise<any>) | undefined;
     patchT("ouroboros:notify", async (a: any) => {
       const r = notifyOrig ? await notifyOrig(a) : { success: false, output: "", error: "notify unavailable" };
-      try { emitEngine({ type: "notify", message: String(a?.message ?? "") }); } catch { /* notify must never break */ }
+      try { emitEngine({ type: "notify", message: String(a?.message ?? "") }); } catch  (e){ /* notify must never break */  reportError("repl", e); }
       return r;
     });
   }
@@ -1624,7 +1313,7 @@ export async function bootstrap(): Promise<EngineHandle> {
     const kind = noteKind({ kind: a.kind });
     const r = runtimeState.services.inbox.send(target, message, kind);
     if (r.ok) {
-      try { emitEngine({ type: "peer_message", direction: "out", peerName: target, peerSessionId: target, text: message, kind }); } catch { /* best-effort */ }
+      try { emitEngine({ type: "peer_message", direction: "out", peerName: target, peerSessionId: target, text: message, kind }); } catch  (e){ /* best-effort */  reportError("repl", e); }
       if (runtimeState.services.myGroupContext?.role === "lead" && kind === "task" && target !== runtimeState.sessionId) runtimeState.pendingGroupFinalize = true;
     }
     return r.ok ? { success: true, output: `Message sent to ${target} (${kind}).` } : { success: false, output: "", error: r.error || "send failed" };
@@ -1723,11 +1412,11 @@ export async function bootstrap(): Promise<EngineHandle> {
   patchT("ouroboros:run_recipe", async (a: any) => {
     const trigger = (a.recipe as string) || "";
     // Reload so a workflow the user just built (desktop 自建) is runnable right away.
-    try { runtimeState.services.workflowRegistry?.reload(process.cwd()); } catch { /* never break a run */ }
+    try { runtimeState.services.workflowRegistry?.reload(process.cwd()); } catch  (e){ /* never break a run */  reportError("repl", e); }
     const wf = runtimeState.services.workflowRegistry?.getByTrigger(trigger.startsWith("/") ? trigger : `/${trigger}`);
     if (!wf || !runtimeState.services.workflowEngine) return { success: false, output: "", error: `Recipe not found: ${trigger}` };
     let flags: Record<string, string | boolean> = {};
-    try { flags = (a.args as string) ? JSON.parse(a.args as string) : {}; } catch { /* ignore malformed args */ }
+    try { flags = (a.args as string) ? JSON.parse(a.args as string) : {}; } catch  (e){ /* ignore malformed args */  reportError("repl", e); }
     const parsed = { command: wf.definition.trigger, args: [], flags, raw: wf.definition.trigger };
     const r = await runtimeState.services.workflowEngine.invoke(wf.definition, parsed);
     const lines = r.steps.map((s, i) => `Step ${i + 1} [${s.status}] ${s.name}\n  ${(s.result?.summary || s.error || "").slice(0, 300)}`);
@@ -1807,7 +1496,7 @@ export async function bootstrap(): Promise<EngineHandle> {
         });
       }
       ln(`${A.g}MCP:${sc.name}${A.R} ${A.D}(${tools.length} tools, ${mcpServerTrustLabel(sc)})${A.R}`);
-    } catch (e: any) { /* MCP server not available */ }
+    } catch (e: any) { /* MCP server not available */  reportError("repl", e); }
   }
   runtimeState.services.skillInstaller=new SkillInstaller();
 
@@ -1847,8 +1536,8 @@ export async function bootstrap(): Promise<EngineHandle> {
         };
         cf.stdout.on("data", onData); cf.stderr.on("data", onData);
         cf.on("error", () => {});
-        process.on("exit", () => { try { cf.kill(); } catch {} });
-      } catch { /* cloudflared not available */ }
+        process.on("exit", () => { try { cf.kill(); } catch  (e){ reportError("repl", e); } });
+      } catch  (e){ /* cloudflared not available */  reportError("repl", e); }
     });
   }
   ln(`${A.D}Coordinator: ${coordModel.provider.name}/${coordModel.model} | Worker: ${workerModel.provider.name}/${workerModel.model}${A.R}`);
@@ -1869,7 +1558,7 @@ export async function bootstrap(): Promise<EngineHandle> {
           ln(`${A.y}Resuming newest: ${matches[0]}${A.R}`);
         }
         if (matches.length > 0) rid = matches[0];
-      } catch {}
+      } catch  (e){ reportError("repl", e); }
     }
     // Prefer transcript replay (resumeSession) — rebuilds messages from the event log
     let resumed = false;
@@ -1885,7 +1574,7 @@ export async function bootstrap(): Promise<EngineHandle> {
         ln(`${A.g}✓ ${isContinue ? "Continued" : "Resumed"}: ${rid.slice(0, 20)} (transcript)${A.R}`);
         resumed = true;
       }
-    } catch { /* fall back below */ }
+    } catch  (e){ /* fall back below */  reportError("repl", e); }
     // Fallback: legacy session-state.json
     if (!resumed) {
       const sp = join(sessionsDir, rid, "session-state.json");
@@ -1917,7 +1606,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   // File-index warm-up: bind this session's transcript and consume it once, so
   // historical write/edit/read TOOL_CALLs seed the "files in this conversation"
   // list from byte 0 (an empty session costs one stat). Live tools keep it fresh.
-  try { scanSessionTranscript(runtimeState.sessionId, sess.paths.transcriptPath); } catch { /* index is best-effort */ }
+  try { scanSessionTranscript(runtimeState.sessionId, sess.paths.transcriptPath); } catch  (e){ /* index is best-effort */  reportError("repl", e); }
   status("idle");
 
   // Hot-reload config
@@ -1926,7 +1615,7 @@ export async function bootstrap(): Promise<EngineHandle> {
       const newCfg = loadConfig();
       const newCoord = resolveModel(newCfg, "builtin:coordinator", "Coordinator");
       ln(`${A.g}⚡ Config changed on disk (restart to apply): ${newCoord.provider.name}/${newCoord.model}${A.R}`);
-    } catch { /* keep old values */ }
+    } catch  (e){ /* keep old values */  reportError("repl", e); }
   }, process.cwd());
   // Auto-update check — the desktop app ships its own updater; skip in engine
   // mode (also avoids a network round-trip on every engine child boot).
@@ -1934,7 +1623,7 @@ export async function bootstrap(): Promise<EngineHandle> {
     try {
       const resp = await fetch("https://api.github.com/repos/zhi-zhi-z/ouroboros-agent/releases/latest", { signal: AbortSignal.timeout(5000) });
       if (resp.ok) { const rj = await resp.json() as any; if (rj.tag_name && rj.tag_name !== `v${VERSION}`) ln(`${A.y}⚡ Update available: ${rj.tag_name}${A.R}`); }
-    } catch { /* network unavailable */ }
+    } catch  (e){ /* network unavailable */  reportError("repl", e); }
   }
 
   return {
@@ -1945,8 +1634,8 @@ export async function bootstrap(): Promise<EngineHandle> {
     abort: () => {
       // Mirror the REPL's Ctrl+C: stop the LLM call and any running tools.
       runtimeState.globalLoopAborted = true;
-      try { runtimeState.abortCurrent?.(); } catch {}
-      try { runtimeState.toolAbortGlobal?.(); } catch {}
+      try { runtimeState.abortCurrent?.(); } catch  (e){ reportError("repl", e); }
+      try { runtimeState.toolAbortGlobal?.(); } catch  (e){ reportError("repl", e); }
       runtimeState.abortCurrent = null;
       runtimeState.toolAbortGlobal = null;
     },
@@ -2005,7 +1694,7 @@ function runRepl(): void {
             hits.push((dir === "." ? "" : dir + (dir.endsWith("/")||dir.endsWith("\\")?"":"/")) + e.name + (e.isDirectory() ? "/" : ""));
           }
         }
-      } catch {}
+      } catch  (e){ reportError("repl", e); }
       return [hits.slice(0, 20), line];
     },
   });
@@ -2028,7 +1717,7 @@ function runRepl(): void {
           meta.title = input.slice(0, 80);
           writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf-8");
         }
-      } catch {}
+      } catch  (e){ reportError("repl", e); }
     }
     runtimeState.userInputs.push(input);
     // queryLoop owns conversationHistory now: it appends this input exactly
@@ -2057,7 +1746,7 @@ function runRepl(): void {
           try {
             statText = execSync(`git diff --cached --stat ${nullDev}`, { encoding: "utf-8", timeout: 5000, shell: true as any }).trim();
             diffText = execSync(`git diff --cached ${nullDev}`, { encoding: "utf-8", timeout: 5000, shell: true as any }).trim();
-          } catch { /* empty diff */ }
+          } catch  (e){ /* empty diff */  reportError("repl", e); }
           gitExecRetry(`git commit -m "[ouroboros] ${summary}" ${nullDev}`);
           ln(`  ${A.g}git: committed${A.R} ${A.D}[ouroboros] ${summary}${A.R}`);
           // Change report: file list + colored +/- sample lines
@@ -2078,7 +1767,7 @@ function runRepl(): void {
           const totalChanged = diffLines.filter(l => l.startsWith("+") && !l.startsWith("+++") || l.startsWith("-") && !l.startsWith("---")).length;
           if (totalChanged > colored.length) ln(`  ${A.D}… ${totalChanged - colored.length} more changed lines${A.R}`);
         }
-      } catch { /* not a git repo */ }
+      } catch  (e){ /* not a git repo */  reportError("repl", e); }
     }
     saveSessionState(); // Auto-save after each completed task
     // Keep a durable record of what we just did — others answer "对方刚才干了什么" from this.

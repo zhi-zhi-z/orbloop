@@ -12,9 +12,14 @@ const isWin = process.platform === "win32";
 const USERS = "S-1-5-32-545";
 const SYSTEM = "S-1-5-18";
 const ADMINS = "S-1-5-32-544";
+const SYS_EXE = (name: string): string => process.platform === "win32"
+  ? join(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", name)
+  : name;
+const WHOAMI = SYS_EXE("whoami.exe");
+const ICACLS = SYS_EXE("icacls.exe");
 
 function currentUserSid(): string {
-  const out = execFileSync("whoami", ["/user", "/fo", "csv", "/nh"], { encoding: "utf-8", windowsHide: true, timeout: 5000 });
+  const out = execFileSync(WHOAMI, ["/user", "/fo", "csv", "/nh"], { encoding: "utf-8", windowsHide: true, timeout: 5000 });
   const m = out.match(/"(S-1-[0-9-]+)"/);
   assert.ok(m, "whoami returned current user SID");
   return m![1].toUpperCase();
@@ -24,7 +29,7 @@ function aclOf(file: string): Array<{ sid: string; inherited: boolean }> {
   // (well-known accounts may be abbreviated: SY/BA/BU/WD/AU).
   const save = join(mkdtempSync(join(tmpdir(), "ouro-acl-read-")), "acl.txt");
   try {
-    execFileSync("icacls", [file, "/save", save, "/Q"], { windowsHide: true, timeout: 15000 });
+    execFileSync(ICACLS, [file, "/save", save, "/Q"], { windowsHide: true, timeout: 15000 });
     const txt = readFileSync(save, "utf16le");
     const sddl = txt.split(/\r?\n/).find((l) => l.trim().startsWith("D:")) || "";
     const alias: Record<string, string> = {
@@ -50,9 +55,9 @@ test("Windows: writePrivateFile/appendPrivateFile reset ACL to user + SYSTEM + A
     const isCurrentUser = (a: { sid: string }): boolean => a.sid === user || (a.sid === "LA" && /-500$/.test(user));
     // Make the parent grant Users full control so a new file would inherit it,
     // and add an explicit Users ACE on the file itself.
-    execFileSync("icacls", [dir, "/grant", `*${USERS}:(OI)(CI)F`, "/Q"], { windowsHide: true });
+    execFileSync(ICACLS, [dir, "/grant", `*${USERS}:(OI)(CI)F`, "/Q"], { windowsHide: true });
     writeFileSync(f, "before");
-    execFileSync("icacls", [f, "/grant", `*${USERS}:F`, "/Q"], { windowsHide: true });
+    execFileSync(ICACLS, [f, "/grant", `*${USERS}:F`, "/Q"], { windowsHide: true });
     assert.ok(aclOf(f).some((a) => a.sid === USERS), "precondition: Users has access before hardening");
 
     writePrivateFile(f, "after");
@@ -67,7 +72,7 @@ test("Windows: writePrivateFile/appendPrivateFile reset ACL to user + SYSTEM + A
     assert.equal(readFileSync(f, "utf-8"), "after");
 
     // Broad acl re-applied (e.g. by another tool) → next append re-hardens.
-    execFileSync("icacls", [f, "/grant", `*${USERS}:F`, "/Q"], { windowsHide: true });
+    execFileSync(ICACLS, [f, "/grant", `*${USERS}:F`, "/Q"], { windowsHide: true });
     appendPrivateFile(f, "+more");
     acl = aclOf(f);
     assert.ok(!acl.some((a) => a.sid === USERS), "append re-hardens Users access");

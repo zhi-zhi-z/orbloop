@@ -2,7 +2,40 @@
 
 CLI-native AI agent with full terminal integration. Built with TypeScript, runs on Node.js 22+.
 
-Current release: **v1.23.0** — see [CHANGELOG.md](CHANGELOG.md) for the P0–P6, A2–B4, P0/P1 adversarial, post-1.0.0 security hardening, Phases 1–8 runtime refactors, security audits, v1.9.0 P0 hotfix, v1.10.0 lock/cost/config, v1.11.0 durable rewind, v1.12.0–v1.14.0 empty-catch/observability, v1.15.0 WeChat shared runtime, v1.16.0 shared secret redaction, v1.17.0 verification/closure, v1.18.0 path-aware command actions + fast snapshots v1.19.0 hybrid async snapshots/JIT secret persistence/Linux CI and v1.20.0 structural refactors (autonomy / engine API / session persistence) v1.20.1 unused-import/dead-export cleanup and v1.21.0 engine/persist tests + JIT cross-process/Windows ACL hardening v1.22.0 engine API context injection and v1.23.0 MCP/inbox sanitization, global daily USD, rm-delete diffs, engine.ts coverage + repl ratchet + docs refresh, including breaking/upgrade notes.
+## 安全边界（先读） / Security boundary — read first
+
+> [!WARNING]
+> **这是可信本地工具，不是沙箱。This is a trusted local tool, not a sandbox.** Ouroboros 以你的用户权限运行在真实终端、真实文件系统和真实网络上；它能读写工作区外文件（经询问）、执行 shell、访问网络。只读/写路径检查、危险命令分类、提示注入标记与审批都是**提示与护栏，不是操作系统级边界**。
+
+- **`permissionMode=bypass` 等于把本机交出去。** 它自动放行所有危险工具询问；虽然系统路径保护、危险命令分类、组/自治门禁仍在，但这些不是安全沙箱，无法阻止有权限的 shell/写入/网络操作。只在你完全信任输入、模型、工具链与 MCP server 时使用 bypass。
+- **无人值守 / 外部输入**（WeChat、群聊 peer、第三方 MCP server、网页/外部文件、不可信仓库、其他模型）**必须**使用下面至少一条硬隔离路径，不能只依赖 permission mode 或 `sanitizeExternal`：
+  1. **容器 / VM 运行（真正的 OS 边界）**：把整个 Ouroboros 进程、它启动的 shell、工作区一起放进一次性容器或 VM；只挂载预期的工作目录，不挂宿主 Docker socket、SSH key、浏览器配置、完整 home 目录；API key 用环境变量注入；限制网络与资源；用完销毁。边界由容器/VM 提供，Ouroboros 自身**不**提供 OS sandbox。示例（在 Linux/WSL2 或支持 Docker 的 host 上）：
+     ```bash
+     docker run --rm -it --network bridge \
+       -v "$PWD:/app" -v "$PWD/workspace:/workspace" -w /app \
+       -e DEEPSEEK_API_KEY -e OUROBOROS_DATA_HOME=/workspace/.ouroboros \
+       node:22-bookworm bash -lc 'npm ci && npx tsx src/repl.ts'
+     ```
+     也可用 Podman / 专用 VM / 云开发容器；不要挂载宿主凭据或 Docker socket，不要把不可信任务直接跑在开发机上。容器本身未纳入本仓库 CI 的自动化构建验证（需按你的运行时另行验证镜像与挂载）。
+  2. **只读工具集（模型工具面的硬开关）**：启动时设置 `OUROBOROS_READ_ONLY=1`（CLI 或桌面 engine 子进程环境均可）。此时模型可见的 schema 与 `ToolExecutor` 中央检查都只允许：`read / ls / search / grep / find / view / time / memory / load_skill / webfetch / websearch`；`bash / write / edit / rm / mkdir / docker / db / curl / github / delegate / save_memory` 等**不可见也不可执行**，即使 `bypass` 也不能放行非 allowlist 工具。WeChat shared runtime 默认使用同一只读集合。注意：该开关只约束**模型工具调用**；会话落盘、记忆提取、transcript 与桌面 engine 控制协议仍会写本地数据，因此面向不可信输入时优先用容器/VM，只读模式作为第二层。
+- **防御纵深不是边界**：MCP 输出/描述与 peer inbox 已经过 `sanitizeExternal` / `[UNTRUSTED]` 包装，外部文件、网页、WeChat、GitHub 输出也有标记与注入告警；这些降低被提示注入的概率，但**不能**替代容器/VM 或只读工具集。
+- **最小权限操作**：默认 `ask` 模式；`accept-edits` 只自动允许编辑工具；`bypass` 仅用于可信本机任务。不要把 API key、SSH key、云凭据或生产数据库放进与不可信任务相同的进程/容器。
+
+### 非生产推荐 / Experimental (not production-recommended)
+
+以下子系统仍处于“能用 / 持续接入中”，**不建议直接用于无人值守或对外生产**；若必须使用，请放进容器/VM + 只读工具集，并仅接入可信来源。详细覆盖率与接线测试缺口见 [docs/security-audit-2026-12-20.md](docs/security-audit-2026-12-20.md) 与 [tests2/README.md](tests2/README.md)：
+
+| 子系统 | 状态 / 已知缺口 | 建议 |
+|---|---|---|
+| **WeChat Work 全链路**（[server.ts](src/wechat/server.ts) HTTP 回调/加解密/被动回复、[api-client.ts](src/wechat/api-client.ts) token/media/发送、Cloudflare tunnel） | 仅核心 shared-runtime / headless-policy / wechat-shared E2E 有较高覆盖；server 与 api-client 覆盖率低、依赖真实凭据/公网回调 | 只读 allowlist + 容器/VM；仅接可信企微应用；把回调公网暴露视为外部输入 |
+| **MCP 第三方 server**（[mcp/client.ts](src/mcp/client.ts)、[mcp/policy.ts](src/mcp/policy.ts)） | stdio 接线与策略已有测试，但任意第三方 server 的协议/行为不可控；输出已净化但非边界 | 只接可信 server；非 trusted server 保持需审批；在容器内运行；用只读工具集 |
+| **Skills 适配器**（[skills/adapters/openclaw.ts](src/skills/adapters/openclaw.ts)、[skills/adapters/claude-code.ts](src/skills/adapters/claude-code.ts)、[skills/adapters/mcp.ts](src/skills/adapters/mcp.ts)） | 适配器多为薄接线、覆盖率偏低；从外部仓库安装技能/插件视为不可信输入 | 只装可信技能；容器内运行；不要把适配器当安全边界 |
+| **Recipes 自动学习**（[recipes/auto-learn.ts](src/recipes/auto-learn.ts)、[recipes/session-learn.ts](src/recipes/session-learn.ts)、[recipes/recipe-save.ts](src/recipes/recipe-save.ts)） | 自动生成/更新的 workflow 属于模型产物；session-learn 覆盖低、默认关闭/按需启用 | 人工审查生成的 recipe；不要让其自动执行写入/外发步骤；生产环境关闭自动学习 |
+
+
+**Current release: v1.24.0 — 打磨 / 停止新增周期 (stabilization polish).** 本轮不新增功能：补齐安全边界、实验功能清单、覆盖率门禁、repl 拆分、空 catch/`any` 清债与用户文档。Release notes / 升级注意见 [CHANGELOG.md](CHANGELOG.md)。
+
+**从这里开始：** [安全边界（先读）](#安全边界先读--security-boundary--read-first) · [非生产推荐清单](#非生产推荐--experimental-not-production-recommended) · [Quick Start](#quick-start) · [内置工具](#built-in-tools) · [权限模式](#permission-modes--local-config-ui) · [Testing / 维护者](#testing-ci--observability) · [Changelog](CHANGELOG.md)
 
 ```
     ____  _    _ _____   ____  ____   ____  _____   ____   _____
@@ -24,8 +57,9 @@ Current release: **v1.23.0** — see [CHANGELOG.md](CHANGELOG.md) for the P0–P
 git clone https://github.com/zhi-zhi-z/ouroboros-agent.git
 cd ouroboros-agent
 
-# 2. 一键安装
-install.bat
+# 2. 安装依赖（跨平台）
+npm install
+# Windows 也可直接用 install.bat
 
 # 3. 配置 API Key
 cp .env.example .env
@@ -180,7 +214,7 @@ ourob send <session-id> <message>
 User Input → Reason (LLM streaming) → Act (Tool execution) → Review → Repeat
 ```
 
-- **No hard step limit** — agent runs until task complete
+- **Hard per-turn limits (on by default)** — 40 steps (`OUROBOROS_MAX_STEPS`), 15 min wall clock (`OUROBOROS_TURN_TIMEOUT_MS`), 300k tokens (`OUROBOROS_TURN_MAX_TOKENS`), 180s per LLM call (`OUROBOROS_LLM_TIMEOUT_MS`); set any variable to `0` to disable that bound
 - **Intelligent termination** — detects completion, empty turns, repetitive patterns
 - **Streaming output** — real-time text and tool call display
 - **Spinner** — visual feedback during tool execution
@@ -348,7 +382,7 @@ Precedence: `modelOverrides[agent].thinking` → `model.thinking` → `auto`. Th
 |---|---|
 | `ask` (default) | Prompt for every dangerous tool; non-TTY / no prompt delegate denies. |
 | `accept-edits` | Auto-allow file edit tools (`write`, `edit`, `mkdir`); outside-workspace writes, `bash` and other dangerous tools still prompt. |
-| `bypass` | Auto-allow all permission prompts. Hard guards still apply: system-path write blocking, dangerous-command classification, group/autonomy gates. |
+| `bypass` | Auto-allow all permission prompts. Hard guards still apply: system-path write blocking, dangerous-command classification, group/autonomy gates. ⚠️ **Not a sandbox** — bypass hands the machine to the model/toolchain; see 安全边界 above. |
 
 `defaultMode` is read at startup; restart Ouroboros after changing `config.yaml` or `OUROBOROS_PERMISSION_MODE`. `/switch` saves config but does not hot-reload permission mode or providers.
 
@@ -465,7 +499,7 @@ OUROBOROS_SOAK_REPORT=soak-report.json OUROBOROS_SOAK_GROUP_REPORT=soak-groups-r
 
 - **CI** (`.github/workflows/test.yml`): **Windows + Linux** jobs on every push/PR. Windows: typecheck, `audit:imports`, dead:check, empty-catch ratchet, legacy tests, **`test:coverage` with per-module gates**, 60-turn loop soak + 20 3-member group cycles; soak artifacts uploaded. Linux: typecheck, imports, dead, ratchet, legacy, tests2, 60-turn/20-cycle soak (no coverage). Nightly (`soak.yml`): 500-turn soak + coverage + mutation. Coverage gates therefore run on PRs, not only nightly.
 - **Nightly soak** (`.github/workflows/soak.yml`): 500 scripted turns + 50 3-member group cycles (150 turns) at 03:00 UTC, plus manual `workflow_dispatch` with a custom turn count; also runs `npm run test:coverage` (with per-module gates), `npm run test:mutation`, and uploads the coverage report artifact.
-- **Coverage baseline** (2026-12-22, `tests2` 522 tests on v1.23.0; 0 skipped): **82.34% lines / 75.20% branches / 82.65% functions** overall; key modules: `config-server.ts` 98.32% lines, `session-gc.ts` 96.34%, `message-sanitize.ts` 95.65%, `resume.ts` 97.32%, `openai-provider.ts` 91.05%, `permission-mode.ts` 100%, `runtime/prompt.ts` 99.15%, `runtime/post-turn.ts` 99.16%, `runtime/model-call.ts` 98.63%, `runtime/model-recovery.ts` 100%, `runtime/cost.ts` 100%, `runtime/daily-cost.ts` 95.52%, `runtime/tool-batch.ts` 97.31%, `runtime/state.ts` 100%, `runtime/turn-limits.ts` 100%, `session/rewind.ts` 100%, `session/transcript.ts` 91.89%, `tools/executor.ts` 100%, `util/error-report.ts` 100%, `security/command-actions.ts` 90.61%, `security/jit-permissions.ts` 91.55%, `util/private-files.ts` 87.5%, `coordination/inbox.ts` 98.45%, `runtime/autonomy.ts` 88.79%, `runtime/coord-window.ts` 100%, `runtime/bash-sandbox-factory.ts` 92.3%, `session/persist.ts` 100%, `engine/api.ts` 99.08%, `engine.ts` 77.88%, `security/redact.ts` 100%, `wechat/shared-runtime.ts` 100%, `wechat/headless-policy.ts` 100%, `security/headless-policy.ts` 100%, `memory/storage.ts` 86.02%, `coordination/file-lock.ts` 84.44%, `security/paths.ts` 94.93%, `security/egress.ts` 88.32%, `security/caution-policy.ts` 100%, `security/secrets.ts` 100%, `mcp/policy.ts` 100%, `cli/skill-installer.ts` 78.61%, `cli/slash/index.ts` 100%, `repl.ts` 66.30% lines (**ratchet gate floor 60**, branches 65, functions 70; all top-level `let`s + slash handlers + recovery moved out), `engine.ts` gate 70/35/60 (subprocess coverage collected via `NODE_V8_COVERAGE` pinned absolute + graceful `exit`). `scripts/check-coverage.mjs` enforces **per-module minimums** for **49** security/protocol/extracted modules in `test:coverage`; global numbers are informational, not a threshold. `npm run typecheck` checks `src` + tests via `tsconfig.tests.json`; `npm run dead:check` is a clean, **blocking** knip check in CI; `npm run audit:catches` is a blocking empty-catch ratchet (baseline 66); `npm run audit:imports` is a blocking unused-import check (TypeScript AST, src + tests; 0 findings).
+- **Coverage baseline** (2026-12-23, `tests2` 531 tests on v1.24.0; 0 skipped): **83.01% lines / 75.32% branches / 83.75% functions** overall; **64 per-module gates** — now includes `repl.ts` (ratchet floor 60/65/70; actual 66.15/77.05/87.25), `engine.ts` subprocess coverage (70/35/60; 77.88/42.17/70.58), the newly extracted `tui/render`, `tools/output`, `security/permission-ask`, `runtime/tool-handlers`, `session/control`, plus low-baseline gates for experimental wechat/mcp/skills/recipes modules. Per-module table and test inventory: [tests2/README.md](tests2/README.md). `npm run typecheck` checks `src` + tests via `tsconfig.tests.json`; `npm run dead:check` is a blocking knip check; `npm run audit:catches` is a blocking empty-catch ratchet (baseline **1** — only reportError's self-guard; previously 65); `npm run audit:imports` is a blocking unused-import check (0 findings); mutation 11/11; legacy 15/15; soak 120+20.
 - **Runtime telemetry**: `/metrics` prints LLM calls/tokens/cache hit, tool success/latency, compression triggers, errors, heap and audit ring stats.
 - **Cross-instance metrics**: each instance publishes a small snapshot to `instances/<sessionId>/metrics.json` (every 10s, at turn end, and on exit; atomic rename, counters + bounded latency samples, never audit payloads/prompts). `/api/metrics` is now an **aggregate view**: self in-memory metrics + live instances (liveness from `instances/<id>.json` heartbeat), with stale/exited instances listed separately and excluded from the aggregate unless `?includeStale=1`. Percentiles are recomputed from merged samples; rates/cache hit from summed numerators/denominators. `?scope=self` keeps the old flat single-instance shape. Dead snapshots older than 24h are pruned; inbox files are untouched.
 - **Dynamic context budget**: the post-history dynamic block has a hard cap (default 6000 chars; `OUROBOROS_DYNAMIC_PROMPT_BUDGET`) using `packSections` priorities (group/inbox → resume → subtasks → memory → skills → failures → recent). Cuts carry a visible truncation mark; inbox shows the newest 20 messages and explicitly reports omitted older ones.
