@@ -2,6 +2,27 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.21.0] — 2026-12-22
+
+### Tests for moved engine API/persist + JIT cross-process hardening + Windows ACL
+
+- **Engine API tests** (`tests2/engine-api.test.ts`, 10 tests): real filesystem/service integration for workspace set/get, checkpoint create/list/rewind (durable boundary + backup + saved state), clearHistory (live/foreign/busy + archive), fork (messages + resumable transcript), memory CRUD, workflow create/list, file preview (text cap/binary/image/oversize/missing), translate (stream/timeout/errors), JIT/instances/context/task tree.
+  - Found & fixed: `engineSetWorkspace("")` resolved to cwd and returned ok; empty/whitespace paths are now rejected before resolve (`empty path`).
+  - Coverage: `engine/api.ts` **99.04% lines / 71.53% branches / 100% functions**; gate raised 45/45/30 → **90/65/95**.
+- **Persist tests** (`tests2/persist-state.test.ts`, 6 tests): owner/role/usage meta round-trips + malformed/missing tolerance, `saveSessionState` caps/failure isolation, `applyRunState` goal binding/filtering, `writeForkTranscript` event sequence, archive backups. Coverage **100% lines / 74.64% branches / 100% functions**; gate 60/45/75 → **90/70/95**.
+- **JIT cross-process** (`security/jit-permissions.ts`):
+  - `validate` / `listActive` refresh the shared token store, so live managers see tokens issued or revoked by other engines without restart;
+  - `revoke` runs under `withFileLock(tokens.jsonl)` + refresh; persisted audit append must succeed before the in-memory delete; lock busy → fail closed (returns false, token stays valid, no false success);
+  - one-shot tokens remain process-local (never loaded from disk), so no replay across processes/restarts;
+  - tests: cross-manager issuance/revoke visibility + held-lock fail-closed.
+- **Windows ACL for private files** (`util/private-files.ts`): `writePrivateFile`/`appendPrivateFile` now `icacls /reset`, `/inheritance:r`, and grant only current user SID + SYSTEM + Administrators on Windows (POSIX 0o600 unchanged); failures reported. Test verifies explicit+inherited `Users` access removed, no inherited ACEs, and re-hardening on append.
+- **Coverage**: 510 tests; **81.91% lines / 75.91% branches / 80.43% functions**; 44 gates (private-files lines gate 90→85 because each OS runner necessarily misses the other OS's branch). JIT coverage 91.55/76.05/100.
+
+### Verification
+
+- `tests2`: **510 / 510 pass / 0 skip**; `tests/`: 15/15; typecheck / dead:check / audit:catches (66) / audit:imports (0) clean; soak 120+20; mutation 11/11.
+- CI: Windows (coverage gates) + Linux both run the new tests; JIT lock test runs on both; Windows ACL test exercises icacls on windows-latest (Linux returns early).
+
 ## [1.20.1] — 2026-12-22
 
 ### Cleanup: unused imports + dead exports exposed by them, new blocking gate

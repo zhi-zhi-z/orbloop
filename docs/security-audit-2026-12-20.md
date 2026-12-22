@@ -373,3 +373,17 @@ third-party penetration test.
 
 - `tests2`: 492 / 492 pass / 0 skip; `tests/`: 15/15; typecheck / dead:check / audit:catches (66) / audit:imports (0) clean; soak 120+20; mutation 11/11.
 - Coverage: 80.36% lines / 75.88% branches / 78.27% functions; 44 module gates.
+
+## Batch 19 (v1.21.0) — engine/persist regression nets, JIT cross-process, Windows ACL
+
+| Item | Resolution |
+|---|---|
+| Engine API test gap | 10 real-integration tests: workspace set/get, checkpoint create/list/rewind (durable boundary/backup), clearHistory live/foreign/busy, fork transcript, memory CRUD, workflow YAML/reload, file preview text/binary/image/oversize/missing, translate stream/timeout/errors, JIT/instances/context/task tree. **Bug found/fixed**: `engineSetWorkspace("")` resolved to cwd and returned ok → empty/whitespace now rejected (`empty path`). Coverage 99.04/71.53/100; gate 90/65/95. |
+| Persist test gap | 6 tests: meta owner/role/usage round-trip + malformed/missing tolerance, saveSessionState caps/failure isolation, applyRunState goal binding, writeForkTranscript events, archive backups. Coverage 100/74.64/100; gate 90/70/95. |
+| JIT cross-process semantics | `validate`/`listActive` reload shared token store (tokens/revocations from other live engines visible without restart); `revoke` under `withFileLock` + refresh, audit append must succeed before in-memory delete, lock-busy fail-closed (no false success); one-shot remains process-local/never reloaded. Tests: cross-manager issuance/revoke + lock contention. JIT coverage 91.55/76.05/100. |
+| Windows ACL gap | `writePrivateFile`/`appendPrivateFile` on Windows run `icacls /reset`, `/inheritance:r`, grant current-user SID + SYSTEM + Administrators; broad explicit/inherited ACEs (e.g. Users) removed; append re-hardens. Test verifies via SID-translated Get-Acl on windows-latest. private-files line gate 90→85 (each OS runner misses the other OS branch). |
+
+## Verification (v1.21.0)
+
+- `tests2`: 510 / 510 pass / 0 skip; `tests/`: 15/15; typecheck / dead:check / audit:catches (66) / audit:imports (0) clean; soak 120+20; mutation 11/11.
+- Coverage: 81.91% lines / 75.91% branches / 80.43% functions; 44 gates; CI Windows coverage + Linux.
