@@ -74,6 +74,8 @@ test("hardened module set stays covered by gates", () => {
     "src/util/private-files.ts",
     "src/runtime/cost.ts",
     "src/runtime/autonomy.ts",
+    "src/runtime/coord-window.ts",
+    "src/runtime/bash-sandbox-factory.ts",
     "src/session/persist.ts",
     "src/engine/api.ts",
     "src/coordination/file-lock.ts",

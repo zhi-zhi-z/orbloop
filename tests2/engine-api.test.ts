@@ -57,6 +57,12 @@ test("engine/api.ts loads and engine* moved functions remain callable", () => {
   assert.ok(Array.isArray(api.engineSessionFiles()));
 });
 
+test("engine/api.ts has no runtime import of repl; repl injects the context", () => {
+  const src = readFileSync(new URL("../src/engine/api.ts", import.meta.url), "utf-8");
+  assert.ok(!/from\s+["']\.\.\/repl\.js["']/.test(src), "api must not import repl at runtime");
+  assert.match(src, /configureEngineApi/);
+});
+
 test("engineSetWorkspace: valid dir switches root + sandbox; invalid/empty/non-dir rejected", () => {
   reset();
   const ws = tmp("ouro-ws-");

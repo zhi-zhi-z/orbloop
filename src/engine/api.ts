@@ -2,9 +2,9 @@
 // Engine API — desktop `engine*` commands + preview helpers + EngineHandle.
 // Extracted from src/repl.ts (pure move, signatures unchanged).
 //
-// Dependency direction: this module imports runtimeState/saveSessionState/
-// effectiveCoordCtxWin from ../repl.js (one-way); repl imports only the
-// EngineHandle TYPE from here, so there is no runtime cycle.
+// Dependency direction: no import from ../repl.js. The repl composition root
+// injects runtimeState + save/coord/sandbox closures via configureEngineApi()
+// and imports only the EngineHandle TYPE from here → no runtime cycle.
 // =============================================================================
 import { openSync, readSync, closeSync, readFileSync, statSync, existsSync as fexists } from "node:fs";
 import { resolve as resolvePath } from "node:path";
@@ -15,7 +15,9 @@ import { rebuildTaskTreeFromTranscript, overlayLive, subtaskToNode, type TaskTre
 import { saveUserWorkflow, slugify } from "../recipes/recipe-save.js";
 import { forkSession } from "../session/fork.js";
 import { rewindTo } from "../session/rewind.js";
-import { writeForkTranscript, archiveSessionData } from "../session/persist.js";
+import { writeForkTranscript, archiveSessionData, saveSessionState as saveSessionStatePersist } from "../session/persist.js";
+import type { ReadyRuntimeState } from "../runtime/state.js";
+import type { BashSandbox } from "../virtualization/bash-sandbox.js";
 import { detectCapabilities } from "../terminal/detector.js";
 import { estimateTokenCount } from "../llm/token-counter.js";
 import { GitIntegration } from "../project/git.js";
@@ -23,7 +25,23 @@ import type { loadConfig } from "../config/loader.js";
 import { getWorkspaceRoot, setSelectedWorkspace, setSecurityPathsConfig } from "../security/paths.js";
 import { listSessionFiles, resetSessionFileIndex, type SessionFileDTO } from "../session/file-index.js";
 import type { MemoryCategory } from "../types/memory.js";
-import { runtimeState, saveSessionState, effectiveCoordCtxWin, createBashSandbox } from "../repl.js";
+
+// ---- composition-root injected context -------------------------------------
+// The repl composition root owns runtimeState and configures this context at
+// module init. api.ts no longer imports repl (no runtime edge back), so it can
+// be loaded independently and later moved to a per-instance EngineContext.
+interface EngineApiContext {
+  readonly state: ReadyRuntimeState;
+  saveSessionState: () => void;
+  effectiveCoordCtxWin: () => number;
+  createBashSandbox: () => BashSandbox;
+}
+let apiContext: EngineApiContext | null = null;
+export function configureEngineApi(ctx: EngineApiContext): void { apiContext = ctx; }
+function engineCtx(): EngineApiContext {
+  if (!apiContext) throw new Error("engine API context not configured (repl composition root must load first)");
+  return apiContext;
+}
 
 /** Runtime handle handed to the desktop engine child (src/engine.ts). */
 /** Full task tree for THIS engine's session: transcript-rebuilt history + live
@@ -31,24 +49,25 @@ import { runtimeState, saveSessionState, effectiveCoordCtxWin, createBashSandbox
  *  closed sessions are rebuilt from the shared append-only transcript by the
  *  hidden system engine instead (that path never overlays live state). */
 export function engineTaskTree(): TaskTreeData {
-  const rebuilt = rebuildTaskTreeFromTranscript(dataPath("sessions", runtimeState.sessionId, "transcript.jsonl"), runtimeState.sessionId);
+  const st = engineCtx().state;
+  const rebuilt = rebuildTaskTreeFromTranscript(dataPath("sessions", st.sessionId, "transcript.jsonl"), st.sessionId);
   // todoList is cleared once every task completes — only overlay when the live
   // lists actually hold something, or the rebuilt history would be replaced by an
   // empty live list.
-  const liveTodos = runtimeState.todoList.length > 0 ? runtimeState.todoList.map((t) => ({ id: t.id, content: t.content, status: t.status })) : null;
-  const liveSubtasks = runtimeState.services.subtaskRegistry && runtimeState.services.subtaskRegistry.listAll().length > 0 ? runtimeState.services.subtaskRegistry.listAll().map(subtaskToNode) : null;
-  return { sessionId: runtimeState.sessionId, ...overlayLive(rebuilt, liveTodos, liveSubtasks) };
+  const liveTodos = st.todoList.length > 0 ? st.todoList.map((t) => ({ id: t.id, content: t.content, status: t.status })) : null;
+  const liveSubtasks = st.services.subtaskRegistry && st.services.subtaskRegistry.listAll().length > 0 ? st.services.subtaskRegistry.listAll().map(subtaskToNode) : null;
+  return { sessionId: st.sessionId, ...overlayLive(rebuilt, liveTodos, liveSubtasks) };
 }
 
 /** Desktop `checkpoint_create` — mirror of the /checkpoint slash command. */
 export function engineCreateCheckpoint(label?: string): { ok: boolean; checkpoint?: { id: string; createdAt: number; label: string }; error?: string } {
   try {
-    const c = runtimeState.services.checkpointManager.create({
-      messages: runtimeState.conversationHistory.slice(),
+    const c = engineCtx().state.services.checkpointManager.create({
+      messages: engineCtx().state.conversationHistory.slice(),
       sharedState: {},
       budgets: {},
       label: label && label.trim() ? label.trim() : `desktop-${Date.now()}`,
-      transcriptLineCount: runtimeState.services.transcript?.count,
+      transcriptLineCount: engineCtx().state.services.transcript?.count,
     });
     return { ok: true, checkpoint: { id: c.checkpointId, createdAt: c.createdAt, label: c.label } };
   } catch (e: any) {
@@ -59,7 +78,7 @@ export function engineCreateCheckpoint(label?: string): { ok: boolean; checkpoin
 /** Desktop `checkpoint_list` — all checkpoints for this session (newest first). */
 export function engineListCheckpoints(): { ok: boolean; checkpoints?: Array<{ id: string; createdAt: number; label: string }>; error?: string } {
   try {
-    return { ok: true, checkpoints: runtimeState.services.checkpointManager.list() };
+    return { ok: true, checkpoints: engineCtx().state.services.checkpointManager.list() };
   } catch (e: any) {
     return { ok: false, error: e?.message ?? String(e) };
   }
@@ -70,11 +89,11 @@ export function engineListCheckpoints(): { ok: boolean; checkpoints?: Array<{ id
 export function engineRewind(checkpointId: string): { ok: boolean; checkpointId: string; messagesRestored: number; messages?: any[]; durable?: boolean; warning?: string; transcriptBackupPath?: string; error?: string } {
   try {
     const stateRef = { contentLines: [] as string[], sharedState: {} as Record<string, unknown>, messages: [] as any[] };
-    const res = rewindTo(checkpointId, runtimeState.services.checkpointManager, runtimeState.services.bus, runtimeState.services.transcript, runtimeState.sessionId, stateRef);
+    const res = rewindTo(checkpointId, engineCtx().state.services.checkpointManager, engineCtx().state.services.bus, engineCtx().state.services.transcript, engineCtx().state.sessionId, stateRef);
     if (!res.success) return { ok: false, checkpointId, messagesRestored: 0, error: res.error || "rewind failed" };
-    runtimeState.conversationHistory.length = 0;
-    runtimeState.conversationHistory.push(...stateRef.messages);
-    try { saveSessionState(); } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr); }
+    engineCtx().state.conversationHistory.length = 0;
+    engineCtx().state.conversationHistory.push(...stateRef.messages);
+    try { saveSessionStatePersist(engineCtx().state); } catch  (__ouroborosErr) { reportError("engine.api", __ouroborosErr); }
     return { ok: true, checkpointId, messagesRestored: res.messagesRestored, messages: stateRef.messages, durable: res.durable, ...(res.transcriptBackupPath ? { transcriptBackupPath: res.transcriptBackupPath } : {}), ...(res.warning ? { warning: res.warning } : {}) };
   } catch (e: any) {
     return { ok: false, checkpointId, messagesRestored: 0, error: e?.message ?? String(e) };
@@ -89,25 +108,25 @@ export function engineRewind(checkpointId: string): { ok: boolean; checkpointId:
  *  cleanly, and the session dir / meta.json owner identity / checkpoints are
  *  kept — the agent contact never disappears, only its messages do. */
 export function engineClearHistory(sid: string): { ok: boolean; live?: boolean; error?: string } {
-  const target = sid && sid.trim() ? sid.trim() : runtimeState.sessionId;
-  const own = target === runtimeState.sessionId;
+  const target = sid && sid.trim() ? sid.trim() : engineCtx().state.sessionId;
+  const own = target === engineCtx().state.sessionId;
   if (own) {
-    if (runtimeState.mainQueryActive) return { ok: false, error: "代理正在回复中，请稍后再清空聊天记录。" };
-    runtimeState.conversationHistory.length = 0;
-    runtimeState.userInputs.length = 0;
-    runtimeState.ctxUsage = 0;
-    runtimeState.tokenRate = 0;
-    runtimeState.globalLoopAborted = false;
-    runtimeState.activeGoal = "";
-    runtimeState.activeGoalSession = "";
-    runtimeState.goalRow = null;
+    if (engineCtx().state.mainQueryActive) return { ok: false, error: "代理正在回复中，请稍后再清空聊天记录。" };
+    engineCtx().state.conversationHistory.length = 0;
+    engineCtx().state.userInputs.length = 0;
+    engineCtx().state.ctxUsage = 0;
+    engineCtx().state.tokenRate = 0;
+    engineCtx().state.globalLoopAborted = false;
+    engineCtx().state.activeGoal = "";
+    engineCtx().state.activeGoalSession = "";
+    engineCtx().state.goalRow = null;
   }
   archiveSessionData(target);
   if (own) {
     // Rebuild the file index from the fresh (empty) transcript next time it is
     // asked for — otherwise its byte watermark still points into the archived file.
-    resetSessionFileIndex(runtimeState.sessionId);
-    try { saveSessionState(); } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr); }
+    resetSessionFileIndex(engineCtx().state.sessionId);
+    try { saveSessionStatePersist(engineCtx().state); } catch  (__ouroborosErr) { reportError("engine.api", __ouroborosErr); }
   }
   return { ok: true, live: own };
 }
@@ -116,9 +135,9 @@ export function engineClearHistory(sid: string): { ok: boolean; live?: boolean; 
  *  forked session resumes with its conversation intact. */
 export function engineFork(): { ok: boolean; newSessionId?: string; messageCount?: number; error?: string } {
   try {
-    saveSessionState();
-    const fork = forkSession(runtimeState.services.config, detectCapabilities(), process.cwd(), runtimeState.conversationHistory as any, {});
-    writeForkTranscript(fork.newSessionId, runtimeState.conversationHistory as any);
+    saveSessionStatePersist(engineCtx().state);
+    const fork = forkSession(engineCtx().state.services.config, detectCapabilities(), process.cwd(), engineCtx().state.conversationHistory as any, {});
+    writeForkTranscript(fork.newSessionId, engineCtx().state.conversationHistory as any);
     return { ok: true, newSessionId: fork.newSessionId, messageCount: fork.messageCount };
   } catch (e: any) {
     return { ok: false, error: e?.message ?? String(e) };
@@ -127,18 +146,18 @@ export function engineFork(): { ok: boolean; newSessionId?: string; messageCount
 
 /** Desktop `instances_list` — live blackboard view (self + other instances). */
 export function engineListInstances(): any[] {
-  try { return (runtimeState.services.blackboard?.list() ?? []).map((o) => o as any); } catch { return []; }
+  try { return (engineCtx().state.services.blackboard?.list() ?? []).map((o) => o as any); } catch { return []; }
 }
 
 /** Desktop `permissions_list` — active JIT tokens. */
 export function engineListJitTokens(): any[] {
-  try { return runtimeState.services.jitPermissions.listActive().map((t) => t as any); } catch { return []; }
+  try { return engineCtx().state.services.jitPermissions.listActive().map((t) => t as any); } catch { return []; }
 }
 
 /** Desktop `permissions_revoke` — revoke a JIT token. */
 export function engineRevokeJitToken(tokenId: string): { ok: boolean; error?: string } {
   try {
-    return runtimeState.services.jitPermissions.revoke(tokenId) ? { ok: true } : { ok: false, error: "token not found" };
+    return engineCtx().state.services.jitPermissions.revoke(tokenId) ? { ok: true } : { ok: false, error: "token not found" };
   } catch (e: any) {
     return { ok: false, error: e?.message ?? String(e) };
   }
@@ -147,10 +166,10 @@ export function engineRevokeJitToken(tokenId: string): { ok: boolean; error?: st
 /** Desktop `memory_list` — keyword search or recent entries + tier counts. */
 export function engineListMemory(keyword?: string): { entries: any[]; counts: { working: number; longterm: number } } {
   try {
-    const counts = runtimeState.services.memoryStorage.counts();
+    const counts = engineCtx().state.services.memoryStorage.counts();
     const entities = keyword && keyword.trim()
-      ? runtimeState.services.memoryStorage.query(keyword.trim(), 30)
-      : runtimeState.services.memoryStorage.recent(30);
+      ? engineCtx().state.services.memoryStorage.query(keyword.trim(), 30)
+      : engineCtx().state.services.memoryStorage.recent(30);
     return {
       entries: entities.map((m: any) => ({
         id: m.id,
@@ -172,11 +191,11 @@ export function engineListMemory(keyword?: string): { entries: any[]; counts: { 
  *  away so every OTHER live engine picks the edit up via reloadIfChanged. */
 export function engineUpdateMemory(id: string, patch: { fact?: string; category?: string }): { ok: boolean; error?: string } {
   try {
-    const r = runtimeState.services.memoryStorage.updateMemory(id, {
+    const r = engineCtx().state.services.memoryStorage.updateMemory(id, {
       fact: patch.fact,
       ...(patch.category !== undefined ? { category: patch.category as MemoryCategory } : {}),
     });
-    if (r.ok) runtimeState.services.memoryStorage.flushToDisk();
+    if (r.ok) engineCtx().state.services.memoryStorage.flushToDisk();
     return r;
   } catch (e: any) {
     return { ok: false, error: e?.message ?? String(e) };
@@ -186,8 +205,8 @@ export function engineUpdateMemory(id: string, patch: { fact?: string; category?
 /** Desktop `memory_delete` — remove one memory by id (terminal for that fact). */
 export function engineDeleteMemory(id: string): { ok: boolean; error?: string } {
   try {
-    const r = runtimeState.services.memoryStorage.removeMemory(id);
-    if (r.ok) runtimeState.services.memoryStorage.flushToDisk();
+    const r = engineCtx().state.services.memoryStorage.removeMemory(id);
+    if (r.ok) engineCtx().state.services.memoryStorage.flushToDisk();
     return r;
   } catch (e: any) {
     return { ok: false, error: e?.message ?? String(e) };
@@ -199,7 +218,7 @@ export function engineDeleteMemory(id: string): { ok: boolean; error?: string } 
  *  draw from the same registry). */
 export function engineListWorkflows(): any[] {
   try {
-    return runtimeState.services.workflowRegistry.listAll().map((w: any) => ({
+    return engineCtx().state.services.workflowRegistry.listAll().map((w: any) => ({
       name: w?.definition?.name ?? w?.id ?? "",
       description: w?.definition?.description ?? "",
       triggers: [w?.definition?.trigger].filter(Boolean),
@@ -217,7 +236,7 @@ export function engineCreateWorkflow(opts: { name: string; description?: string;
     const name = String(opts?.name ?? "").trim();
     const r = saveUserWorkflow({ name, description: opts?.description, steps: opts?.steps ?? [] });
     if (!r.ok || !r.path) return { ok: false, error: r.error ?? "failed to save workflow" };
-    runtimeState.services.workflowRegistry.reload(process.cwd());
+    engineCtx().state.services.workflowRegistry.reload(process.cwd());
     return { ok: true, name, trigger: `/${slugify(name)}`, path: r.path };
   } catch (e: any) {
     return { ok: false, error: e?.message ?? String(e) };
@@ -237,9 +256,9 @@ export function engineSetWorkspace(dir: string): { ok: boolean; root: string; er
     if (!raw) return { ok: false, root: getWorkspaceRoot(), error: "empty path" };
     const abs = resolvePath(raw);
     if (!fexists(abs) || !statSync(abs).isDirectory()) return { ok: false, root: getWorkspaceRoot(), error: "directory does not exist" };
-    setSecurityPathsConfig({ ...(runtimeState.services.config.security ?? {}), workspaceRoot: abs });
+    setSecurityPathsConfig({ ...(engineCtx().state.services.config.security ?? {}), workspaceRoot: abs });
     setSelectedWorkspace(abs);
-    runtimeState.services.bashSandbox = createBashSandbox();
+    engineCtx().state.services.bashSandbox = engineCtx().createBashSandbox();
     return { ok: true, root: abs };
   } catch (e: any) {
     return { ok: false, root: getWorkspaceRoot(), error: e?.message ?? String(e) };
@@ -250,12 +269,12 @@ export function engineSetWorkspace(dir: string): { ok: boolean; root: string; er
  *  at engine boot (after a resume) so a restored desktop session shows its real
  *  usage immediately instead of the ring sitting gray until the first message. */
 export function engineContextOccupancy(): { ctxUsage: number; ctxWin: number } {
-  const win = effectiveCoordCtxWin();
-  const est = runtimeState.conversationHistory.length > 0
-    ? estimateTokenCount(runtimeState.conversationHistory as any)
+  const win = engineCtx().effectiveCoordCtxWin();
+  const est = engineCtx().state.conversationHistory.length > 0
+    ? estimateTokenCount(engineCtx().state.conversationHistory as any)
     : 0;
   const usage = Math.min(1, est / win);
-  if (est > 0) runtimeState.ctxUsage = usage; // keep the module status var in sync
+  if (est > 0) engineCtx().state.ctxUsage = usage; // keep the module status var in sync
   return { ctxUsage: usage, ctxWin: win };
 }
 
@@ -272,13 +291,13 @@ export async function engineTranslate(
 ): Promise<{ ok: boolean; text?: string; error?: string }> {
   const src = typeof text === "string" ? text.trim() : "";
   if (!src) return { ok: false, error: "空文本，无需翻译" };
-  if (!runtimeState.services.provider) return { ok: false, error: "当前没有可用的模型" };
+  if (!engineCtx().state.services.provider) return { ok: false, error: "当前没有可用的模型" };
   const dir = target === "zh" ? "简体中文 (Simplified Chinese)" : "English (英文)";
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 30_000);
   try {
     let out = "";
-    const stream = runtimeState.services.provider.call({
+    const stream = engineCtx().state.services.provider.call({
       messages: [
         {
           role: "system",
@@ -383,7 +402,7 @@ export function engineFilePreview(path: string): FilePreviewResult {
  *  engine's own session; a foreign sessionId (system-engine path) is answered by
  *  rebuilding from that session's transcript on disk. */
 export function engineSessionFiles(sessionIdArg?: string): SessionFileDTO[] {
-  const sid = sessionIdArg && sessionIdArg.trim() ? sessionIdArg : runtimeState.sessionId;
+  const sid = sessionIdArg && sessionIdArg.trim() ? sessionIdArg : engineCtx().state.sessionId;
   const transcriptPath = dataPath("sessions", sid, "transcript.jsonl");
   return listSessionFiles(sid, transcriptPath);
 }

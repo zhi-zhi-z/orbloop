@@ -387,3 +387,17 @@ third-party penetration test.
 
 - `tests2`: 510 / 510 pass / 0 skip; `tests/`: 15/15; typecheck / dead:check / audit:catches (66) / audit:imports (0) clean; soak 120+20; mutation 11/11.
 - Coverage: 81.91% lines / 75.91% branches / 80.43% functions; 44 gates; CI Windows coverage + Linux.
+
+## Batch 20 (v1.22.0) — engine API context injection (remove api → repl edge)
+
+| Item | Resolution |
+|---|---|
+| `engine/api.ts` runtime import of repl | Removed. `runtimeState` remains owned by repl (Phase 8: no state-module singleton); repl calls `configureEngineApi({ state, saveSessionState, effectiveCoordCtxWin, createBashSandbox })` at module init. api reads the injected context; throws clear error if unconfigured. |
+| Thin helpers moved out | `effectiveCoordCtxWin(state)` → `runtime/coord-window.ts`; `createBashSandboxFor(workspaceRoot, dangerousCommands)` → `runtime/bash-sandbox-factory.ts`. repl keeps no-arg wrappers (`effectiveCoordCtxWin`, `createBashSandbox`, `saveSessionState`) so behavior/"Saved" output unchanged. |
+| Dependency edge | `repl → engine/api` (configure + type EngineHandle); api → coord-window/bash-sandbox-factory/persist/etc; no runtime cycle. Static test asserts api source has no `../repl.js` import. Gates added for coord-window (95/90/95) and bash-sandbox-factory (85/60/90) → 46 gates. |
+| Residual | Still a single composition-root-owned context, not per-instance EngineContext; intentionally did not create a `runtime/instance` module singleton (would regress Phase 8). |
+
+## Verification (v1.22.0)
+
+- `tests2`: 511 / 511 pass / 0 skip; `tests/`: 15/15; typecheck / dead:check / audit:catches (66) / audit:imports (0) clean; soak 120+20; mutation 11/11.
+- Coverage: 81.94% lines / 75.94% branches / 80.53% functions; 46 gates; engine/api 99.08/71.42/100; repl 64.51% lines.

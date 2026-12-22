@@ -58,7 +58,7 @@ import {
 import { PromptHistory } from "./tui/history.js";
 import { BashSandbox } from "./virtualization/bash-sandbox.js";
 import { createAutonomyController, AUTONOMOUS_TOOL_FQNS, AUTONOMOUS_TOOL_NAMES, type AutonomyRunner } from "./runtime/autonomy.js";
-import type { EngineHandle } from "./engine/api.js";
+import { configureEngineApi, type EngineHandle } from "./engine/api.js";
 import { VirtualFileSystem } from "./virtualization/filesystem.js";
 import { CompactionCache } from "./context/compaction-cache.js";
 import { compressContextPipeline } from "./context/compressor.js";
@@ -80,6 +80,8 @@ import { runToolBatch } from "./runtime/tool-batch.js";
 import { getTurnLimits, turnLimitReason } from "./runtime/turn-limits.js";
 import { getCostLimits, costLimitReason, estimateCostUsd, rollCostDay } from "./runtime/cost.js";
 import { createRuntimeState, createTurnState, type ReadyRuntimeState } from "./runtime/state.js";
+import { effectiveCoordCtxWin as effectiveCoordCtxWinFor } from "./runtime/coord-window.js";
+import { createBashSandboxFor } from "./runtime/bash-sandbox-factory.js";
 import { dispatchSlash } from "./cli/slash/index.js";
 import {
   scanSessionTranscript,
@@ -116,6 +118,14 @@ function ln(s:string){(ENGINE_MODE?process.stderr:process.stdout).write(s+"\n")}
 const telemetry = new TelemetryCollector();
 /** Live runtime state, owned by this composition root (Phase 8: no state-module singleton). */
 export const runtimeState: ReadyRuntimeState = createRuntimeState() as unknown as ReadyRuntimeState;
+// Engine API reads runtimeState + persistence/sandbox helpers through this
+// injected context (api.ts has no import back into repl).
+configureEngineApi({
+  state: runtimeState,
+  saveSessionState: () => saveSessionState(),
+  effectiveCoordCtxWin: () => effectiveCoordCtxWin(),
+  createBashSandbox: () => createBashSandbox(),
+});
 /** Auto-verify implementation; overridable from the test seam. */
 /** Hard cap for the dynamic context block (chars). Env override for tests/tuning. */
 const DYNAMIC_PROMPT_BUDGET_CHARS = (() => {
@@ -385,7 +395,7 @@ export async function finalizeQuery(input: string, loopResult: string): Promise<
  *  ring and the pre-call auto-compaction gate divide by this, NOT by maxTokens×2.
  *  0 = not yet resolved (unit-test seam) → fall back to the legacy basis. */
 export function effectiveCoordCtxWin(): number {
-  return runtimeState.coordCtxWin > 0 ? runtimeState.coordCtxWin : Math.max(runtimeState.coordMaxTok * 2, 32000);
+  return effectiveCoordCtxWinFor(runtimeState);
 }
 /** Model-call lifecycle registers/clears the REASON-phase Ctrl+C hook via this seam. */
 function setAbortCurrentHook(fn: (()=>void)|null): void { runtimeState.abortCurrent = fn; }
@@ -1368,13 +1378,7 @@ async function main():Promise<void>{
 }
 
 export function createBashSandbox(): BashSandbox {
-  const extraPatterns = (runtimeState.services.config.permissions?.dangerousCommands ?? [])
-    .map((s: string) => {
-      try { return { pattern: new RegExp(s, "i"), reason: `config rule: ${s.slice(0, 40)}` }; }
-      catch { return null; }
-    })
-    .filter((x: unknown): x is { pattern: RegExp; reason: string } => x !== null);
-  return new BashSandbox(getSelectedWorkspace() ?? getWorkspaceRoot(), extraPatterns);
+  return createBashSandboxFor(getSelectedWorkspace() ?? getWorkspaceRoot(), runtimeState.services.config.permissions?.dangerousCommands ?? []);
 }
 
 export async function bootstrap(): Promise<EngineHandle> {

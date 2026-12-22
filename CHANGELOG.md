@@ -2,6 +2,24 @@
 
 All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
+## [1.22.0] — 2026-12-22
+
+### Engine API context injection: remove `engine/api → repl` runtime dependency
+
+- **`engine/api.ts` no longer imports `../repl.js`.** `runtimeState` stays owned by the repl composition root (Phase 8: no state-module singleton); repl injects it via the new `configureEngineApi({ state, saveSessionState, effectiveCoordCtxWin, createBashSandbox })` at module init. API functions read the context; `engineCtx()` throws a clear error if the context was never configured.
+- Pure helpers extracted so the injected closures are thin repl wrappers:
+  - `runtime/coord-window.ts`: `effectiveCoordCtxWin(state)` (ctxWin / coordMaxTok formula);
+  - `runtime/bash-sandbox-factory.ts`: `createBashSandboxFor(workspaceRoot, dangerousCommands)`.
+  - repl keeps its no-arg `effectiveCoordCtxWin()` / `createBashSandbox()` wrappers and the `saveSessionState()` wrapper, so engine API / CLI behavior and "Saved" output stay unchanged.
+- Dependency edge now: `repl → engine/api` (configure + type-only EngineHandle); `engine/api → runtime/coord-window`, `runtime/bash-sandbox-factory`, `session/persist`, etc. — no runtime cycle; api can be imported without loading repl (test asserts source has no repl import).
+- Gates added for the two new modules (`coord-window` 95/90/95, `bash-sandbox-factory` 85/60/90); **46** gates total. Tests 511.
+- Still one composition-root-owned context (not yet a per-instance factory); a per-instance `EngineContext` remains future work. Deliberately did not move `runtimeState` into a module singleton (`runtime/instance.ts`) — that would undo Phase 8's state ownership rule.
+
+### Verification
+
+- `tests2`: **511 / 511 pass / 0 skip**; `tests/`: 15/15; typecheck / dead:check / audit:catches (66) / audit:imports (0) clean; soak 120+20; mutation 11/11.
+- Coverage: **81.94% lines / 75.94% branches / 80.53% functions**; 46 module gates; repl 64.51% lines; engine/api 99.08/71.42/100.
+
 ## [1.21.0] — 2026-12-22
 
 ### Tests for moved engine API/persist + JIT cross-process hardening + Windows ACL
