@@ -20,14 +20,24 @@ function currentUserSid(): string {
   return m![1];
 }
 function aclOf(file: string): Array<{ sid: string; inherited: boolean }> {
-  const ps = "$a = Get-Acl -LiteralPath $env:OURO_ACL_PATH; $a.Access | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value + '|' + $_.IsInherited }";
-  const out = execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", ps], {
-    env: { ...process.env, OURO_ACL_PATH: file }, encoding: "utf-8", windowsHide: true, timeout: 15000,
-  });
-  return out.split(/\r?\n/).filter((l) => l.trim()).map((line) => {
-    const [sid, inh] = line.trim().split("|");
-    return { sid, inherited: /^true$/i.test(inh || "") };
-  });
+  // Locale-independent: icacls /save writes UTF-16LE SDDL with account SIDs
+  // (well-known accounts may be abbreviated: SY/BA/BU/WD/AU).
+  const save = join(mkdtempSync(join(tmpdir(), "ouro-acl-read-")), "acl.txt");
+  try {
+    execFileSync("icacls", [file, "/save", save, "/Q"], { windowsHide: true, timeout: 15000 });
+    const txt = readFileSync(save, "utf16le");
+    const sddl = txt.split(/\r?\n/).find((l) => l.trim().startsWith("D:")) || "";
+    const alias: Record<string, string> = {
+      SY: SYSTEM, BA: ADMINS, BU: USERS, WD: "S-1-5-1", AU: "S-1-5-11",
+    };
+    return [...sddl.matchAll(/\(([^()]*)\)/g)].map((m) => {
+      const parts = m[1].split(";");
+      const raw = parts[5] || "";
+      return { sid: alias[raw] || raw, inherited: (parts[1] || "").includes("ID") };
+    });
+  } finally {
+    try { rmSync(join(save, ".."), { recursive: true, force: true }); } catch {}
+  }
 }
 
 test("Windows: writePrivateFile/appendPrivateFile reset ACL to user + SYSTEM + Administrators (no inherited/Users ACEs)", () => {
