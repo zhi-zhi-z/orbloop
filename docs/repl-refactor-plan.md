@@ -21,8 +21,8 @@ Status: **Phases 1–8 + v1.20–v1.24 extractions complete** (current v1.24.1).
 | `runtime/daily-cost.ts` | 261 lines; 92.72% / 89.47% / 100% (quarantine + .bak/seed recovery + cap fail-closed + fsync/seed reconcile) |
 | `mcp/output.ts` | 209 lines; 92.34% / 75% / 88.23% (8KB MCP paging + bounded result store) |
 | `runtime/coord-window.ts` / `runtime/bash-sandbox-factory.ts` | 6 / 13 lines; 100% / 92.3% lines |
-| total `tests2` coverage | **83.18% lines / 75.49% branches / 84.03% functions**; 539 tests; **65** gates |
-| empty catches / `: any` | **1** (reportError self-guard; 65 at v1.23) / **315** src `: any` (362 at v1.23; prompt 33→3, tool-batch 29→3, repl 73→69) |
+| total `tests2` coverage | **83.20% lines / 75.61% branches / 83.88% functions**; 546 tests; **65** gates |
+| empty catches / `: any` | **1** (reportError self-guard; 65 at v1.23) / **315** src `: any` (362 at v1.23; prompt 33→3, tool-batch 29→3, repl 73→69); AST explicit-any baseline **464 / 61 files** (`audit:any`) |
 
 ## v1.20–v1.23 extractions
 
@@ -183,6 +183,7 @@ src/runtime/state.ts     # explicit session/turn state object (replaces module g
 - v1.23: MCP/peer-inbox `sanitizeExternal` boundaries; `src/repl.ts` gated (lines 60 ratchet, actual 66.30); global daily USD file + lock; `engine.ts` subprocess coverage + protocol E2E; delete write-intent + deletion diffs; README/refactor-plan drift fixed.
 - Decision: do **not** create a `runtime/instance.ts` module singleton (would undo Phase 8). `runtimeState` stays repl-owned; `engine/api.ts` uses the injected `EngineApiContext`; per-instance context/factory remains future work.
 - v1.24: rendering/permission/tool-handlers/session-control extracted; empty catches 65→1; any 362→314; README security boundary + read-only hard path; experimental gates; docs polish.
+- v1.24.3: WeChat one-way read-only base + canonical policy alias; reportError coalescing/rate-limit + non-git resume expected; zero-dependency explicit-any AST ratchet (464 baseline, CI); tests 546; totals 83.20/75.61/83.88.
 - v1.24.2: MCP paging budget decision now uses the final wrapped/warned/footer output (near-8KB results no longer head/tail-cut without a paging handle); totals 83.18/75.49/84.03.
 - v1.24.1: review-fix patch — read-only one-way latch (env base ∩ narrowing); MCP output split (full-content inspection vs 8KB paging via `mcp/output.ts` + reader tool); move/rename/git-delete before/after snapshots + delete `EngineEvent`; daily-cost quarantine/bak/seed + cap fail-closed + pending seed reconcile. repl grew 1906→1929 for cap/seed reporting; `:any` 314→315. Residual: single composition-root context (not per-instance); full OS sandbox / shell parser is a separate milestone; unused locals/params remain; repl is 1929 lines (queryLoop still largest block).
 

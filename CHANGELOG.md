@@ -10,6 +10,36 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 > **v1.24.2 — small MCP budget follow-up**: page decisions now count the final wrapped output (UNTRUSTED markers, warnings, paging footer), so near-8KB MCP results cannot be head/tail-cut by the 8KB tool layer without a paging handle.
 
+> **v1.24.3 — robustness follow-up**: WeChat now installs the one-way read-only base too; reportError coalesces repeats and session.resume treats non-git folders as expected; a zero-dependency explicit-`any` ratchet is now in CI (464 occurrences baselined; new ones fail). No new product features, no ESLint stack added.
+
+## [1.24.3] — 2026-12-23
+
+### Highlights
+
+- **WeChat 走单向只读 latch**：`createWechatSharedRuntime()` 不再只调用可被清除的 `setHeadlessToolAllowlist()`，而是用新增 `lockHeadlessToolset()` 安装 **one-way read-only base**；bootstrap 失败/畸形仍清 runtime 收窄，但 base 保持锁定（`isReadOnlyToolsetLocked()` 为 true，bash/write 仍被拒）。测试覆盖失败路径、`set`/`clear` 不能放宽、自定义 allowlist 只能收窄。
+- **权限策略真正只有一份**：`wechat/headless-policy.ts` 改为纯兼容 facade（`WECHAT_ALLOWED_TOOLS` 与 `READ_ONLY_TOOL_FQNS` **同一对象**，无本地 `new Set`；`wechatToolAllowed` 直接查 canonical set，`wechatWritesAllowed` 由 canonical set 推导）。新增 identity + 静态防漂移测试；`wechat/shared-runtime.ts` 与 `security/headless-policy.ts` 共用同一 base。
+- **reportError 去重，stderr 不再每轮刷屏**：相同 `(scope, code, message, context)` 合并到一条 `recentErrorReports` 记录并累计 `occurrences/lastAt`；stderr 行默认 **5 分钟**窗口内只打一次（`OUROBOROS_ERROR_DEDUPE_MS` 可调，`0` 关闭）；超过 200 条不同记录按最旧淘汰。`session.resume` 在非 git 目录的 `git diff` 现在识别为预期（Linux 128 / Windows 129 两种退出码），并用 `stdio: pipe` 捕获 usage 文本不再污染终端；其它 git 错误仍上报。
+- **explicit-any 基线（不引入 ESLint）**：新增零依赖 AST 审计 `npm run audit:any`（TS `AnyKeyword` 等价于 `@typescript-eslint/no-explicit-any`）。当前 **464 occurrences / 61 files** 写入 `scripts/any-baseline.json`，作为 warn-equivalent 债务；**任何文件或总数新增即失败**，减少时提示下调基线。CI Windows + Linux 都加步骤。
+- **桌面 MVP 判断**：建议 v1.24.3 全量验证/CI 绿后冻结**产品新功能**（bug/security/桌面协议例外），按 [docs/desktop-mvp-plan.md](docs/desktop-mvp-plan.md) 做最小可用桌面；六个能力的现状、缺口、后台任务和验收标准见该文档。
+
+### 判断（为何不加 ESLint）
+
+- 仓库此前没有 linter，也没有 ESLint/parser 依赖；为一条规则引入整套 ESLint 会新增大量 devDependencies、flat config 与约 464 条 warning 输出，且 `--max-warnings` 只能做全局基线，无法按文件阻止回归。
+- 仓库已有 `audit:catches` / `audit:imports` / `dead:check` 的零依赖 AST/knip 审计风格；`audit:any` 与之一致：**已有债务可见（warn-equivalent），新增债务阻塞**，按文件 + 总量双重 ratchet。未来若要上真正的 ESLint，可把本脚本当迁移期基线。
+
+### 升级注意 / Behavior changes
+
+- 嵌入 WeChat runtime 后，**整个进程**的只读 base 一直保留（fail-closed）；释放只读需用未设置 WeChat/`OUROBOROS_READ_ONLY` 的新进程。自定义 `opts.allowlist` 只能收窄 canonical WeChat 集，不能加入写工具。
+- `reportError` 相同错误在窗口内只打第一行，后续次数体现在 `recentErrorReports` 的 `occurrences`；`OUROBOROS_QUIET_ERRORS=1` 仍只静默 stderr、保留内存记录。
+- `git diff` 在非 git 目录不再产生 `session.resume` 错误；仓库外 plain folder 的恢复日志干净。
+- `build`/`test` 的 CI 多一步 `npm run audit:any`；新增显式 `any` 需具体类型或显式更新基线并说明理由。
+
+### 内部实现 / Verification
+
+- 新增 `tests2/headless-policy.test.ts`（runtime narrowing、custom base + late env、`set/clear/enable` 不放宽、env preload 子进程）；新增 `tests2/helpers/read-only-env-preload-probe.ts`；扩展 `wechat-shared-runtime.test.ts`、`read-only-toolset.test.ts`、`error-report.test.ts`。
+- `error-report.ts` 重写为 coalescing store（`byKey`/`reportKeys`/`lastPrintedAt`，`MAX_RECENT=200`）；新增 primitive/unserializable context/broken stderr/invalid dedupe env/eviction 分支测试。c8 多 tsx 子进程合并在完整跑中会丢部分测试辅助函数覆盖（standalone 100/95/100；完整 86.31/94.64/60），`error-report` gate 调整到 80/75/55 并注明原因；核心路径 standalone 全绿。
+- **指标**：`tests2` **546 / 546 pass / 0 skip**；总覆盖 **83.20% lines / 75.61% branches / 83.88% functions**；65 gates；`audit:any` baseline **464 / 61 files**；`error-report.ts` 86.31/94.64/60、`headless-policy.ts` 100/100/100；`repl.ts` 1929 行；空 catch 1；mutation 11/11；legacy 15/15；soak 120+20。
+
 ## [1.24.2] — 2026-12-23
 
 ### Highlights

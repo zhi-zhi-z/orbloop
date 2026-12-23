@@ -6,7 +6,7 @@ import { EventBus } from "../src/bus/event-bus.js";
 import { ToolRegistry } from "../src/tools/registry.js";
 import { ToolExecutor } from "../src/tools/executor.js";
 import { WECHAT_ALLOWED_TOOLS, wechatToolAllowed, wechatWritesAllowed } from "../src/wechat/headless-policy.js";
-import { setHeadlessToolAllowlist, clearHeadlessToolAllowlist, isHeadlessToolAllowed, filterHeadlessTools, getHeadlessToolAllowlist } from "../src/security/headless-policy.js";
+import { setHeadlessToolAllowlist, clearHeadlessToolAllowlist, isHeadlessToolAllowed, filterHeadlessTools, getHeadlessToolAllowlist, isReadOnlyToolsetLocked } from "../src/security/headless-policy.js";
 import { createWechatSharedRuntime } from "../src/wechat/shared-runtime.js";
 
 const ctx = { agentId: "wechat", instanceId: "", emit: () => {}, getBudget: () => ({ turnsUsed: 0, tokensUsed: 0 }) };
@@ -52,12 +52,16 @@ test("shared runtime installs allowlist and delegates query to bootstrap handle"
   } finally { clearHeadlessToolAllowlist(); }
 });
 
-test("shared runtime rejects a bootstrap without query and clears allowlist", async () => {
+test("shared runtime rejects bad bootstrap but keeps the one-way read-only base (no fail-open)", async () => {
   clearHeadlessToolAllowlist();
   await assert.rejects(() => createWechatSharedRuntime({ bootstrap: async () => ({}) }), /query handle/);
-  assert.equal(getHeadlessToolAllowlist(), null);
+  assert.equal(isReadOnlyToolsetLocked(), true, "WeChat installs a one-way read-only base on creation");
+  assert.equal(isHeadlessToolAllowed("ouroboros:bash"), false);
+  assert.deepEqual(getHeadlessToolAllowlist(), [...WECHAT_ALLOWED_TOOLS], "runtime narrowing cleared; base stays");
   await assert.rejects(() => createWechatSharedRuntime({ bootstrap: async () => { throw new Error("boot failed"); } }), /boot failed/);
-  assert.equal(getHeadlessToolAllowlist(), null, "bootstrap failure must clear the headless allowlist");
+  assert.equal(isReadOnlyToolsetLocked(), true);
+  assert.equal(isHeadlessToolAllowed("ouroboros:bash"), false, "bootstrap failure must not re-open writes");
+  assert.deepEqual(getHeadlessToolAllowlist(), [...WECHAT_ALLOWED_TOOLS], "base remains after clearing narrowing");
   const rt = await createWechatSharedRuntime({ bootstrap: async () => ({ sessionId: "s", query: async () => "ok", abort: () => {} }), allowlist: ["ouroboros:read"] });
   try {
     assert.deepEqual(getHeadlessToolAllowlist(), ["ouroboros:read"]);

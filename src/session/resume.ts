@@ -25,6 +25,17 @@ export interface ResumeResult {
  * Resume a previously ended session from disk.
  * Replays transcript to rebuild messages. Checks for external file changes.
  */
+/** `git diff` in a non-git directory is expected (the session may be a plain
+ *  folder), not an operational error worth reporting every resume. */
+function isNotGitRepositoryError(err: unknown): boolean {
+  const e = err as { status?: unknown; stderr?: unknown; message?: unknown } | null;
+  // git returns 128 on Linux/macOS and 129 (usage text) on some Windows builds.
+  if (!e) return false;
+  const stderr = typeof e.stderr === "string" ? e.stderr : Buffer.isBuffer(e.stderr) ? e.stderr.toString("utf8") : String(e.stderr ?? "");
+  const text = `${stderr} ${String(e.message ?? "")}`;
+  return /not a git repository|not a git work tree|not a git directory/i.test(text);
+}
+
 export function resumeSession(
   sessionId: string,
   sessionsDir: string,
@@ -161,6 +172,7 @@ export function resumeSession(
       cwd: workDir,
       encoding: "utf-8",
       timeout: 5000,
+      stdio: ["ignore", "pipe", "pipe"], // capture git usage; do not spam the terminal
     });
     const changedFiles = diffOutput.trim().split("\n").filter(Boolean);
     if (changedFiles.length > 0) {
@@ -169,8 +181,10 @@ export function resumeSession(
         `External changes detected since last session: ${changedFiles.length} file(s) modified.`,
       );
     }
-  } catch  (__ouroborosErr) { reportError("session.resume", __ouroborosErr); 
-    // Not a git repo or git not available — skip
+  } catch (e) {
+    // Not a git repo is expected for plain folders (no stderr spam); git
+    // unavailable (ENOENT) is filtered by reportError; other failures still report.
+    if (!isNotGitRepositoryError(e)) reportError("session.resume", e);
   }
 
   return {

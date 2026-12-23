@@ -450,3 +450,17 @@ third-party penetration test.
 ## Verification (v1.24.2)
 
 - MCP near-boundary follow-up: paging decision uses the final formatted output (UNTRUSTED wrapper + injection warning + paging footer), not raw body length; 7950-char MCP body must page and stay ≤8000. Tests 539/539; coverage **83.18% lines / 75.49% branches / 84.03% functions**; 65 gates; repl 65.62/76.55/87.25.
+
+## Batch 24 (v1.24.3) — WeChat latch, error-report noise, explicit-any baseline
+
+| Finding | Resolution |
+|---|---|
+| WeChat runtime only installed a mutable per-runtime allowlist; `clearHeadlessToolAllowlist()` on bootstrap failure could reopen it. | `createWechatSharedRuntime` now calls `lockHeadlessToolset([...WECHAT_ALLOWED_TOOLS])` (one-way base) before bootstrap; custom `opts.allowlist` is only applied as runtime narrowing filtered to canonical WeChat set; bad bootstrap clears narrowing but base stays locked. Tests cover failure/malformed handle + set/clear cannot widen. Embedded WeChat now keeps the process read-only for its lifetime (fail-closed, documented). |
+| Two policy modules could drift (`security/headless-policy.ts` vs `wechat/headless-policy.ts`). | `wechat/headless-policy.ts` is a pure compatibility facade: `WECHAT_ALLOWED_TOOLS` is the same object as `READ_ONLY_TOOL_FQNS` (identity test), no local `new Set`; `wechatToolAllowed` queries canonical set; `wechatWritesAllowed` derived from canonical set. Shared-runtime locks canonical set. Static test rejects an independent allowlist. |
+| `reportError` had no dedupe; `session.resume: git diff` in non-git folders printed a stderr line every resume (plus inherited git usage text). | `reportError` coalesces same `(scope, code, message, context)` into one `recentErrorReports` record with `occurrences/lastAt`; stderr line printed once per 5-minute window (`OUROBOROS_ERROR_DEDUPE_MS`, 0 disables), bounded 200 distinct records, `clearErrorReports` clears maps. `resume.ts` classifies git non-repo (Linux 128 / Windows 129, localized message patterns) as expected, captures git usage via `stdio:["ignore","pipe","pipe"]`, no `session.resume` report for non-git; other errors still report. Tests: dedupe/count/window/distinct scope/eviction/primitive/circular/broken stderr + non-git resume. |
+| No linter; should `no-explicit-any: warn` be added? | Did **not** add ESLint: repo had no linter and only one rule; full stack would add dependencies/config and ~464 noisy warnings, with global `--max-warnings` not per-file. Added zero-dependency AST audit `npm run audit:any` (TS `AnyKeyword` = annotations/assertions/generics; values `as any` semantics) with `scripts/any-baseline.json`: **464 occurrences / 61 files** warn-equivalent debt; any per-file/total increase fails; decrease prompts ratchet; CI Windows+Linux step. Existing audit style consistent. |
+
+## Verification (v1.24.3)
+
+- `tests2`: 546 / 546 pass / 0 skip; `tests/`: 15/15; typecheck / dead:check / audit:imports (0) / audit:catches (1 ≤ baseline 1) / audit:any (464 ≤ baseline 464) clean; soak 120+20; mutation 11/11.
+- Coverage: **83.20% lines / 75.61% branches / 83.88% functions**; **65** gates; repl 65.62/76.55/87.25 (1929 lines); `error-report.ts` standalone 100/95/100, full-run merge 86.31/94.64/60 (c8 multi-child loses helper paths; gate 80/75/55 documented); `headless-policy.ts` 100/100/100.

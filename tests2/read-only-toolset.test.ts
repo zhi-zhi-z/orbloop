@@ -26,6 +26,9 @@ test("READ_ONLY_TOOL_FQNS is read-only and shared with WeChat's allowlist", () =
     assert.equal(READ_ONLY_TOOL_FQNS.has(fqn), true, fqn);
   }
   assert.deepEqual([...WECHAT_ALLOWED_TOOLS].sort(), [...READ_ONLY_TOOL_FQNS].sort(), "WeChat inherits the same read-only policy");
+  assert.strictEqual(WECHAT_ALLOWED_TOOLS, READ_ONLY_TOOL_FQNS, "WeChat is an alias of the canonical set, not a copy");
+  const wechatPolicy = readFileSync(fileURLToPath(new URL("../src/wechat/headless-policy.ts", import.meta.url)), "utf-8");
+  assert.ok(!/new Set\s*\(/.test(wechatPolicy), "WeChat policy must not define an independent allowlist");
 });
 
 test("enableReadOnlyToolset filters schema AND ToolExecutor blocks bash/write before execution", async () => {

@@ -36,6 +36,9 @@ jobs:
       # Ratchet: truly empty catch blocks may not increase (66 at v1.14).
       - name: Empty-catch ratchet
         run: npm run audit:catches
+      # Baseline: existing explicit `any` is warning-equivalent debt; new ones fail.
+      - name: Explicit-any ratchet
+        run: npm run audit:any
       # Safety net: even if a case forgets its own isolation, never touch the
       # runner's real %USERPROFILE%\.ouroboros. `runner` is only available in
       # step-level env, not job-level env.
@@ -84,6 +87,8 @@ jobs:
         run: npm run dead:check
       - name: Empty-catch ratchet
         run: npm run audit:catches
+      - name: Explicit-any ratchet
+        run: npm run audit:any
       - run: npm run test:legacy
         env:
           OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci-linux

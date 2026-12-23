@@ -10,7 +10,7 @@
 // both mkTools (schema) and ToolExecutor (central execution gate). Writes stay
 // disabled even though the underlying shared runtime supports them.
 import { WECHAT_ALLOWED_TOOLS } from "./headless-policy.js";
-import { setHeadlessToolAllowlist, clearHeadlessToolAllowlist } from "../security/headless-policy.js";
+import { lockHeadlessToolset, setHeadlessToolAllowlist, clearHeadlessToolAllowlist } from "../security/headless-policy.js";
 import { reportError } from "../util/error-report.js";
 
 export interface WechatSharedHandle {
@@ -26,8 +26,14 @@ export interface WechatRuntimeOptions {
 }
 
 export async function createWechatSharedRuntime(opts: WechatRuntimeOptions = {}): Promise<WechatSharedHandle> {
-  const allowlist = opts.allowlist ?? WECHAT_ALLOWED_TOOLS;
-  setHeadlessToolAllowlist([...allowlist]);
+  // WeChat is unattended: install its read-only surface as a ONE-WAY base so a
+  // bootstrap failure or clearHeadlessToolAllowlist() cannot re-open the process.
+  // A test/custom allowlist may only narrow the canonical WeChat set.
+  lockHeadlessToolset([...WECHAT_ALLOWED_TOOLS]);
+  if (opts.allowlist) {
+    const narrowed = [...opts.allowlist].filter((fqn) => WECHAT_ALLOWED_TOOLS.has(fqn));
+    setHeadlessToolAllowlist(narrowed);
+  }
   let handle: any;
   try {
     if (opts.bootstrap) {
@@ -43,10 +49,12 @@ export async function createWechatSharedRuntime(opts: WechatRuntimeOptions = {})
       handle = await bootstrap();
     }
   } catch (e) {
+    // Clear only the runtime narrowing; the one-way read-only base stays locked.
     clearHeadlessToolAllowlist();
     throw e;
   }
   if (!handle || typeof handle.query !== "function") {
+    // Same: never release the read-only base on a malformed bootstrap result.
     clearHeadlessToolAllowlist();
     throw new Error("WeChat shared runtime: bootstrap did not return a query handle");
   }
