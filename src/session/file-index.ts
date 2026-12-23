@@ -197,7 +197,7 @@ const BASH_FILES_CAP = 32;
 /** Verbs whose non-flag operands are outputs/copies (cp/mv/touch…, image & media
  *  converters, archivers, downloaders). */
 const FILE_PRODUCING_VERBS = new Set<string>([
-  "cp", "mv", "ln", "touch", "tee", "dd", "install",
+  "cp", "mv", "move", "move-item", "ren", "rename", "rename-item", "ln", "touch", "tee", "dd", "install",
   "convert", "magick", "mogrify", "composite", "ffmpeg", "ffprobe",
   "zip", "unzip", "7z", "7za", "tar", "gzip", "gunzip", "xz", "bzip2", "bunzip2", "rar", "unrar",
   "wget", "curl", "scp", "rsync",

@@ -19,7 +19,7 @@ import { textOf } from "../llm/content-text.js";
 import { noteKind, noteSurfaced } from "../coordination/inbox.js";
 import type { InboxMessage } from "../coordination/inbox.js";
 import type { Membership } from "../coordination/groups.js";
-import { sanitizeExternal } from "../security/injection-guard.js";
+import { sanitizeExternal, EXTERNAL_PROMPT_MAX_CHARS } from "../security/injection-guard.js";
 import { packSections } from "../session/prompt-budget.js";
 import { sanitizeMessages } from "../session/message-sanitize.js";
 import type { FormattedMessage } from "../types/messages.js";
@@ -172,7 +172,7 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
     // Peer inbox text is third-party content — never inject it as trusted
     // instructions. Wrap the whole block once so the [UNTRUSTED] boundary is
     // present even for clean messages and injection fingerprints are flagged.
-    const inSection = rawInSection ? sanitizeExternal(rawInSection, "peer inbox") : "";
+    const inSection = rawInSection ? sanitizeExternal(rawInSection, "peer inbox", undefined, { maxChars: EXTERNAL_PROMPT_MAX_CHARS }) : "";
     // Agent-group context: the LEAD learns who its members are (this is how it
     // knows which session ids to delegate to) and its own job definition; a
     // MEMBER learns who its lead is. Empty when ungrouped → byte-identical prompt.

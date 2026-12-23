@@ -163,7 +163,7 @@ const READ_ONLY_VERBS = new Set([
 ]);
 
 const WRITE_VERBS = new Set([
-  "cp", "copy", "copy-item", "mv", "move", "move-item", "ln", "touch", "tee", "dd", "install", "rsync", "scp", "robocopy",
+  "cp", "copy", "copy-item", "mv", "move", "move-item", "ren", "rename", "rename-item", "ln", "touch", "tee", "dd", "install", "rsync", "scp", "robocopy",
   "xcopy", "mkdir", "rmdir", "rm", "unlink", "del", "erase", "rd", "remove-item", "ri", "rimraf", "chmod", "chown",
   "tar", "zip", "unzip", "7z", "7za", "gzip", "gunzip", "xz", "bzip2", "bunzip2", "rar", "unrar",
   "convert", "magick", "mogrify", "composite", "ffmpeg", "cwebp", "dwebp", "gifski", "pngquant", "optipng", "jpegoptim", "pngcrush",
@@ -182,6 +182,18 @@ const KNOWN_OUTPUT_VERBS = new Set([
 const MTIME_PRESERVING_VERBS = new Set([
   "mv", "move", "move-item", "copy-item", "tar", "zip", "unzip", "7z", "7za", "rar", "unrar",
   "rsync", "robocopy", "xcopy", "install",
+]);
+
+/** Move/rename verbs remove the source path. A post-only mtime scan cannot see
+ *  a removed file, so these always need a before/after diff (even as a single
+ *  simple command, which otherwise takes the known-output fast path). */
+const MOVE_VERBS = new Set(["mv", "move", "move-item", "ren", "rename", "rename-item"]);
+
+/** Git write subcommands that can remove or replace tracked/untracked files;
+ *  `git status/diff/log` are read-only and never reach this check. */
+const GIT_MAY_DELETE_SUBS = new Set([
+  "mv", "rm", "checkout", "switch", "restore", "reset", "clean", "stash",
+  "merge", "rebase", "pull", "cherry-pick", "revert", "apply", "am",
 ]);
 
 /** Deletion verbs: write intent + BEFORE/AFTER snapshot (mtime-only post-scan
@@ -415,16 +427,20 @@ function deleteSpecFor(verb: string, args: string[], allTokens: string[]): Delet
   return { recursive, targets, unresolvedOperands, label: v };
 }
 
+function gitSubcommandArgs(args: string[]): { sub: string; rest: string[] } {
+  const rest = [...args];
+  while (rest.length > 0 && rest[0].startsWith("-")) {
+    const o = rest.shift()!;
+    if (["-C", "-c", "--git-dir", "--work-tree", "--namespace"].includes(o) && rest.length) rest.shift();
+  }
+  return { sub: (rest[0] ?? "").toLowerCase(), rest };
+}
+
 function writeIntentForSimpleVerb(verb: string, args: string[]): WriteIntent | null {
   const v = verb.toLowerCase();
   if (v === "git") {
     // Find subcommand after global options.
-    const rest = [...args];
-    while (rest.length > 0 && rest[0].startsWith("-")) {
-      const o = rest.shift()!;
-      if (["-C", "-c", "--git-dir", "--work-tree", "--namespace"].includes(o) && rest.length) rest.shift();
-    }
-    const sub = (rest[0] ?? "").toLowerCase();
+    const { sub, rest } = gitSubcommandArgs(args);
     if (!sub) return "none";
     if (["status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "grep", "shortlog", "describe", "fetch", "remote", "config", "tag", "branch"].includes(sub)) {
       if (sub === "branch" && rest.some((a) => ["-d", "-D", "-m", "-M", "-c", "-C", "--delete", "--move", "--copy", "--edit-description"].includes(a))) return "write";
@@ -484,6 +500,7 @@ interface AnalyzeState {
   unknownOutput: boolean;
   mtimePreserving: boolean;
   deletes: boolean;
+  mayDelete: boolean;
 }
 
 function bumpIntent(state: AnalyzeState, intent: WriteIntent): void {
@@ -586,6 +603,8 @@ function analyzeTokens(tokensIn: string[], cwd: string | null, state: AnalyzeSta
           if (head === "cp" || head === "copy") {
             if (args.some((a) => /^-[^-]*[pa]/.test(a) || a === "--preserve" || a.startsWith("--preserve=") || a === "--archive")) state.mtimePreserving = true;
           }
+          if (MOVE_VERBS.has(head)) state.mayDelete = true;
+          if (head === "git" && GIT_MAY_DELETE_SUBS.has(gitSubcommandArgs(args).sub)) state.mayDelete = true;
         }
       }
       else if (!READ_ONLY_VERBS.has(head)) {
@@ -640,13 +659,13 @@ export function analyzeCommandActions(command: string, ctx: ActionContext = {}):
     : workspaceRoot;
   const state: AnalyzeState = {
     intent: "none", depth: 0, ctx: { workspaceRoot, home }, home,
-    hasSubshell: false, balanced: true, hasChain: false, unknownOutput: false, mtimePreserving: false, deletes: false,
+    hasSubshell: false, balanced: true, hasChain: false, unknownOutput: false, mtimePreserving: false, deletes: false, mayDelete: false,
   };
   analyzeString(command, startCwd, state);
   if (state.hasSubshell && state.intent === "none") state.intent = "opaque";
   let snapshotMode: SnapshotMode;
   if (state.intent === "none") snapshotMode = "none";
-  else if (state.deletes || state.hasSubshell || !state.balanced) snapshotMode = "before-after";
+  else if (state.deletes || state.mayDelete || state.hasSubshell || !state.balanced) snapshotMode = "before-after";
   else if (!state.hasChain && !state.unknownOutput) snapshotMode = "none";
   else if (state.mtimePreserving) snapshotMode = "before-after";
   else snapshotMode = "post-only";

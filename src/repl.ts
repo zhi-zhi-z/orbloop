@@ -37,7 +37,8 @@ import { builtinTools, toolCount, setBashClassifier, classifyBashCommand, config
 import { resolveToolAlias } from "./tools/namespaces.js";
 import { createWechatServer } from "./wechat/server.js";
 import { McpClient } from "./mcp/client.js";
-import { mcpToolDangerous, mcpServerTrustLabel, sanitizeMcpDescription, formatMcpToolOutput } from "./mcp/policy.js";
+import { mcpToolDangerous, mcpServerTrustLabel, sanitizeMcpDescription } from "./mcp/policy.js";
+import { McpResultStore, formatMcpResultForTool, readMcpResultPage, MCP_READ_RESULT_FQN, MCP_READ_RESULT_DESCRIPTION, MCP_READ_RESULT_PARAMETERS } from "./mcp/output.js";
 import { startConfigWatching } from "./config/watcher.js";
 // ---- Previously dead modules, now wired in ----
 import { HookRegistry } from "./hooks/registry.js";
@@ -82,7 +83,7 @@ import { recoverFromModelError } from "./runtime/model-recovery.js";
 import { runToolBatch } from "./runtime/tool-batch.js";
 import { getTurnLimits, turnLimitReason } from "./runtime/turn-limits.js";
 import { getCostLimits, costLimitReason, estimateCostUsd, rollCostDay } from "./runtime/cost.js";
-import { readDailyCost, addDailyCost } from "./runtime/daily-cost.js";
+import { readDailyCostRecovering, addDailyCost } from "./runtime/daily-cost.js";
 import { createRuntimeState, createTurnState, type ReadyRuntimeState } from "./runtime/state.js";
 import { effectiveCoordCtxWin as effectiveCoordCtxWinFor } from "./runtime/coord-window.js";
 import { createBashSandboxFor } from "./runtime/bash-sandbox-factory.js";
@@ -160,7 +161,7 @@ export type EngineEvent =
   | { type: "tool_result"; toolCallId: string; fqn: string; name: string; success: boolean; output: string; error?: string }
   /** A file this session just wrote/edited/read — the desktop upserts it into the
    *  conversation's file index (chat chips + "files in this conversation"). */
-  | { type: "file_written"; sessionId: string; path: string; name: string; size: number; mtimeMs: number; op: "write" | "edit" | "read"; kind: "image" | "text" | "binary"; toolCallId?: string }
+  | { type: "file_written"; sessionId: string; path: string; name: string; size: number; mtimeMs: number; op: "write" | "edit" | "read" | "delete"; kind: "image" | "text" | "binary"; toolCallId?: string }
   | { type: "usage"; totalTokens: number; promptTokens?: number; completionTokens?: number; cacheHitTokens?: number; cacheMissTokens?: number; ctxUsage?: number; ctxWin?: number }
   /** Post-compression context-window occupancy (0..1) + window size — lets the
    *  desktop token ring drop immediately when a pre-call compression fires. */
@@ -331,9 +332,14 @@ export function effectiveCoordCtxWin(): number {
 }
 /** Mirror the shared cross-session daily bucket into this session's cost state
  *  (enforcement + dashboard); failure keeps the last known in-memory total. */
-function syncDailyCost(costState: { dayKey: string; dayUsd: number }): void {
+function syncDailyCost(costState: { dayKey: string; dayUsd: number }, maxDailyUsd: number): void {
   try {
-    const daily = readDailyCost();
+    const daily = readDailyCostRecovering(Date.now(), { maxDailyUsd, seedUsd: costState.dayUsd });
+    if (daily.recoveredFromCorrupt) {
+      reportError("repl", new Error(`daily cost store was corrupt; recovered from ${daily.recoverySource ?? "seed"} (maxDailyUsd=${maxDailyUsd || "disabled"}${daily.quarantinePath ? `, quarantined to ${daily.quarantinePath}` : ""})`), {
+        scope: "daily-cost", recoverySource: daily.recoverySource, maxDailyUsd,
+      });
+    }
     if (costState.dayKey !== daily.dayKey) {
       costState.dayKey = daily.dayKey;
       costState.dayUsd = daily.dayUsd;
@@ -609,7 +615,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   let turnTokensSpent = 0;
   const costLimits = getCostLimits(runtimeState.services.config?.cost);
   const costState = rollCostDay(runtimeState.persistentUsage.cost);
-  syncDailyCost(costState);
+  syncDailyCost(costState, costLimits.maxDailyUsd);
   let turnCostUsd = 0;
 
   runtimeState.globalLoopAborted = false;
@@ -617,7 +623,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     if(runtimeState.globalLoopAborted){ln(`  ${A.y}⟳ Loop aborted by user${A.R}`);break;}
     // Hard turn bounds: unlike the soft empty/repeat/recovery detectors below,
     // these cannot be dodged by changing tools/arguments every step.
-    syncDailyCost(costState); // another engine may have spent since our last check
+    syncDailyCost(costState, costLimits.maxDailyUsd); // another engine may have spent since our last check
     const preLimit = turnLimitReason(turnLimits, { steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent }) || costLimitReason(costLimits, costState, turnCostUsd);
     if (preLimit) {
       ln(`  ${A.r}⛔ Turn stopped: ${preLimit}${A.R}`);
@@ -778,7 +784,12 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         turnCostUsd += cost.usd;
         costState.sessionUsd += cost.usd;
         try {
-          const daily = addDailyCost(cost.usd);
+          const daily = addDailyCost(cost.usd, Date.now(), { maxDailyUsd: costLimits.maxDailyUsd, seedUsd: costState.dayUsd });
+          if (daily.recoveredFromCorrupt) {
+            reportError("repl", new Error(`daily cost store was corrupt during add; recovered from ${daily.recoverySource ?? "seed"} (maxDailyUsd=${costLimits.maxDailyUsd || "disabled"}${daily.quarantinePath ? `, quarantined to ${daily.quarantinePath}` : ""})`), {
+              scope: "daily-cost", recoverySource: daily.recoverySource, maxDailyUsd: costLimits.maxDailyUsd,
+            });
+          }
           costState.dayKey = daily.dayKey;
           costState.dayUsd = daily.dayUsd;
         } catch (e) {
@@ -1474,10 +1485,22 @@ export async function bootstrap(): Promise<EngineHandle> {
   };
   // MCP server connections
   const mcpConfigs = (runtimeState.services.config as any).mcpServers || [];
+  const mcpResults = new McpResultStore();
+  let mcpReaderRegistered = false;
   for (const sc of mcpConfigs) {
     try {
       const client = new McpClient(sc);
       await client.connect();
+      if (!mcpReaderRegistered) {
+        mcpReaderRegistered = true;
+        runtimeState.services.toolRegistry.register({
+          fqn: MCP_READ_RESULT_FQN,
+          description: MCP_READ_RESULT_DESCRIPTION,
+          parameters: MCP_READ_RESULT_PARAMETERS,
+          defaultVisibility: "Worker", dangerous: false, source: "mcp",
+          execute: async (args: any) => readMcpResultPage(mcpResults, args?.result_id, args?.offset),
+        });
+      }
       const tools = client.tools;
       for (const t of tools) {
         runtimeState.services.toolRegistry.register({
@@ -1488,7 +1511,7 @@ export async function bootstrap(): Promise<EngineHandle> {
           execute: async (args: any) => {
             try {
               const r = await client.callTool({ name: t.name, arguments: args });
-              return { success: true, output: formatMcpToolOutput(sc.name, r) };
+              return { success: true, output: formatMcpResultForTool(sc.name, t.name, r, mcpResults) };
             } catch (e: any) {
               return { success: false, output: "", error: sanitizeMcpDescription(sc.name, String(e?.message ?? e)) };
             }

@@ -60,7 +60,7 @@ test("write-intent gate: read-only scripts/tests skip snapshots; builds/interpre
     assert.equal(commandWriteIntent(cmd), "none", cmd);
     assert.equal(commandMayWrite(cmd), false, cmd);
   }
-  const scan = ["echo hi > out.txt", "npm run build", "npm install", "npm ci", "git checkout main", "git restore .", 'node -e "console.log(1)"', "python gen.py out.png", "ffmpeg -i in.png out.webp", "cp a b", "touch x", "tsc", "curl -o x https://example.invalid", "npm run custom-script", "mkdir tmp", "rm x", "rm -rf build", "chmod 600 f", "find . -name x -delete"];
+  const scan = ["echo hi > out.txt", "npm run build", "npm install", "npm ci", "git checkout main", "git restore .", "git mv a b", "mv a b", "Move-Item a b", "ren a b", "rename a b", "Rename-Item a b", 'node -e "console.log(1)"', "python gen.py out.png", "ffmpeg -i in.png out.webp", "cp a b", "touch x", "tsc", "curl -o x https://example.invalid", "npm run custom-script", "mkdir tmp", "rm x", "rm -rf build", "chmod 600 f", "find . -name x -delete"];
   for (const cmd of scan) {
     assert.notEqual(commandWriteIntent(cmd), "none", cmd);
     assert.equal(commandMayWrite(cmd), true, cmd);
@@ -70,7 +70,12 @@ test("write-intent gate: read-only scripts/tests skip snapshots; builds/interpre
 test("snapshot mode: known outputs skip scan, opaque writers post-only, mtime-preserving before/after", () => {
   assert.equal(commandSnapshotMode("echo hi > out.txt"), "none", "redirect target is registered by registerBashCommand");
   assert.equal(commandSnapshotMode("cp a b"), "none");
-  assert.equal(commandSnapshotMode("mv a b"), "none");
+  assert.equal(commandSnapshotMode("mv a b"), "before-after", "moving removes the source path — post-only cannot see deletes");
+  assert.equal(commandSnapshotMode("Move-Item a b"), "before-after");
+  assert.equal(commandSnapshotMode("ren a b"), "before-after");
+  assert.equal(commandSnapshotMode("rename a b"), "before-after");
+  assert.equal(commandSnapshotMode("Rename-Item a b"), "before-after");
+  assert.equal(commandSnapshotMode("git mv a b"), "before-after");
   assert.equal(commandSnapshotMode("touch x"), "none");
   assert.equal(commandSnapshotMode("ffmpeg -i in.png out.webp"), "none");
   assert.equal(commandSnapshotMode("npm test"), "none");
@@ -82,7 +87,7 @@ test("snapshot mode: known outputs skip scan, opaque writers post-only, mtime-pr
   assert.equal(commandSnapshotMode("node gen.js"), "post-only");
   assert.equal(commandSnapshotMode("python gen.py"), "post-only");
   assert.equal(commandSnapshotMode("npm run build"), "post-only");
-  assert.equal(commandSnapshotMode("git checkout main"), "post-only");
+  assert.equal(commandSnapshotMode("git checkout main"), "before-after", "checkout can remove/replace tracked files");
   assert.equal(commandSnapshotMode("sed -i s/a/b/ f"), "post-only");
   assert.equal(commandSnapshotMode("cp *.txt dir"), "post-only");
   assert.equal(commandSnapshotMode("tar -x -f a.tar"), "before-after");

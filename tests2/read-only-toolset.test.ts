@@ -9,9 +9,11 @@ import { ToolRegistry } from "../src/tools/registry.js";
 import { ToolExecutor } from "../src/tools/executor.js";
 import {
   READ_ONLY_TOOL_FQNS, enableReadOnlyToolset, setHeadlessToolAllowlist, clearHeadlessToolAllowlist,
-  isHeadlessToolAllowed, filterHeadlessTools,
+  isHeadlessToolAllowed, filterHeadlessTools, getHeadlessToolAllowlist, isReadOnlyToolsetLocked,
 } from "../src/security/headless-policy.js";
 import { WECHAT_ALLOWED_TOOLS } from "../src/wechat/headless-policy.js";
+import { createWechatSharedRuntime } from "../src/wechat/shared-runtime.js";
+import { runTsx, REPO_ROOT } from "./helpers/tsx-spawn.js";
 import { reportError, recentErrorReports, clearErrorReports } from "../src/util/error-report.js";
 
 const ctx = { agentId: "readonly", instanceId: "", emit: () => {}, getBudget: () => ({ turnsUsed: 0, tokensUsed: 0 }) };
@@ -36,6 +38,8 @@ test("enableReadOnlyToolset filters schema AND ToolExecutor blocks bash/write be
   const exec = new ToolExecutor(reg, new EventBus("readonly-gate"), "readonly-gate");
   try {
     enableReadOnlyToolset();
+    assert.equal(isReadOnlyToolsetLocked(), true, "read-only latch is sticky");
+    assert.deepEqual(getHeadlessToolAllowlist(), [...READ_ONLY_TOOL_FQNS]);
     assert.equal(isHeadlessToolAllowed("ouroboros:read"), true);
     assert.equal(isHeadlessToolAllowed("ouroboros:bash"), false);
     assert.deepEqual(filterHeadlessTools([{ fqn: "ouroboros:read" }, { fqn: "ouroboros:bash" }, { fqn: "ouroboros:write" }]).map((t) => t.fqn), ["ouroboros:read"]);
@@ -48,9 +52,20 @@ test("enableReadOnlyToolset filters schema AND ToolExecutor blocks bash/write be
     const r = await exec.execute("ouroboros:read", { path: "README.md" }, ctx);
     assert.equal(r.success, true);
     assert.equal(readRan, 1);
-    // Explicit allowlist swap still works; restore for other tests.
-    setHeadlessToolAllowlist(["ouroboros:read"]);
-    assert.equal(isHeadlessToolAllowed("ouroboros:bash"), false);
+    // Per-runtime narrowing still works, but cannot widen the read-only base.
+    setHeadlessToolAllowlist(["ouroboros:read", "ouroboros:bash"]);
+    assert.equal(isHeadlessToolAllowed("ouroboros:read"), true);
+    assert.equal(isHeadlessToolAllowed("ouroboros:bash"), false, "set cannot widen read-only base");
+    assert.deepEqual(getHeadlessToolAllowlist(), ["ouroboros:read"], "getter reports the effective intersection");
+    clearHeadlessToolAllowlist();
+    assert.equal(isReadOnlyToolsetLocked(), true, "clear cannot release the read-only latch");
+    assert.equal(isHeadlessToolAllowed("ouroboros:bash"), false, "clear keeps read-only base active");
+    // Reproduce the fail-open trigger: WeChat bootstrap failure clears its runtime
+    // allowlist, but the env/read-only base must stay locked in the same process.
+    await assert.rejects(() => createWechatSharedRuntime({ bootstrap: async () => { throw new Error("boot failed"); } }), /boot failed/);
+    assert.equal(isReadOnlyToolsetLocked(), true);
+    assert.equal(isHeadlessToolAllowed("ouroboros:bash"), false, "WeChat failure must not reopen the toolset");
+    assert.equal(isHeadlessToolAllowed("ouroboros:read"), true);
   } finally {
     clearHeadlessToolAllowlist();
   }
@@ -63,6 +78,16 @@ test("repl opt-in and README security section expose the read-only env hard path
   assert.match(readme, /OUROBOROS_READ_ONLY=1/);
   assert.match(readme, /not a sandbox|不是沙箱/i);
   assert.match(readme, /bypass/i);
+});
+
+test("read-only latch sees an env set after module load (.env is loaded inside bootstrap)", async () => {
+  const r = await runTsx(["tests2/helpers/read-only-env-probe.ts"], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, OUROBOROS_READ_ONLY: "" },
+    timeoutMs: 60_000,
+  });
+  assert.equal(r.code, 0, `probe failed: ${r.stderr}`);
+  assert.deepEqual(JSON.parse(r.stdout), { locked: true, read: true, bash: false });
 });
 
 test("error-report recent/clear helpers stay covered from an independent test file", () => {

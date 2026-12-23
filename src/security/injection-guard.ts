@@ -5,7 +5,7 @@
 // for classic injection fingerprints before it enters the model context.
 // =============================================================================
 
-type PromptInjectionMode = "tag" | "strip" | "off";
+export type PromptInjectionMode = "tag" | "strip" | "off";
 
 // Runtime mode — set once at startup from config `security.promptInjection`.
 let currentMode: PromptInjectionMode = "tag";
@@ -43,37 +43,68 @@ export function detectInjection(content: string): string[] {
   return hits;
 }
 
-const MAX_KEPT_CHARS = 4000;
+/** Legacy prompt-side per-section cap (peer inbox / MCP descriptions). Tool
+ *  outputs get a separate, larger budget at their own layer (8KB). */
+export const EXTERNAL_PROMPT_MAX_CHARS = 4000;
+
+/** Structured result of the security inspection (full-content detection + wrap
+ *  decision), before any caller budget is applied. */
+export interface SanitizedExternal {
+  body: string;
+  warning: string | null;
+  hits: string[];
+  mode: PromptInjectionMode;
+  stripped: boolean;
+}
+
+/** Inspect the FULL content (never only a truncated prefix) and decide whether
+ *  to keep it, strip it, or pass it through under the current injection mode. */
+export function sanitizeExternalContent(
+  content: string,
+  source: string,
+  mode: PromptInjectionMode = currentMode,
+): SanitizedExternal {
+  if (mode === "off") return { body: content, warning: null, hits: [], mode, stripped: false };
+  const hits = detectInjection(content);
+  if (hits.length === 0) return { body: content, warning: null, hits: [], mode, stripped: false };
+  const warning = `⚠️ [Prompt-injection attempt suspected in ${source}; content stripped] (signals: ${hits.join(", ")})`;
+  if (mode === "strip") return { body: "", warning, hits, mode, stripped: true };
+  return { body: content, warning, hits, mode, stripped: false };
+}
+
+/** Format structured sanitized content in the [UNTRUSTED] boundary. */
+export function formatSanitizedExternal(source: string, result: SanitizedExternal): string {
+  if (result.mode === "off") return result.body;
+  const header = `[UNTRUSTED (${source})]`;
+  if (result.stripped) return `${header}\n${result.warning ?? ""}\n[/UNTRUSTED]`;
+  return result.warning
+    ? `${header}\n${result.body}\n${result.warning}\n[/UNTRUSTED]`
+    : `${header}\n${result.body}\n[/UNTRUSTED]`;
+}
 
 /**
  * Sanitize untrusted external content before it enters the model context.
- * - "tag": wrap in [UNTRUSTED (source)] boundary; on injection hit, truncate + warn.
+ * - "tag": wrap in [UNTRUSTED (source)] boundary; on injection hit, warn (content kept).
  * - "strip": on injection hit, drop the content entirely, keep only the warning.
  * - "off": passthrough.
+ *
+ * Security inspection is always over the full content. Length budgeting is a
+ * separate, caller-owned concern: pass `maxChars` where a prompt-side cap is
+ * wanted; otherwise the caller applies its own budget (e.g. 8KB tool output or
+ * MCP paging). A truncation marker is added when a caller cap actually cuts.
  */
 export function sanitizeExternal(
   content: string,
   source: string,
   mode: PromptInjectionMode = currentMode,
+  opts: { maxChars?: number } = {},
 ): string {
   if (mode === "off") return content;
-
-  const truncated =
-    content.length > MAX_KEPT_CHARS
-      ? content.slice(0, MAX_KEPT_CHARS) + `\n... [truncated ${content.length - MAX_KEPT_CHARS} chars]`
-      : content;
-
-  const hits = detectInjection(truncated);
-
-  if (hits.length === 0) {
-    return `[UNTRUSTED (${source})]\n${truncated}\n[/UNTRUSTED]`;
+  const inspected = sanitizeExternalContent(content, source, mode);
+  let body = inspected.stripped ? "" : inspected.body;
+  const max = opts.maxChars;
+  if (!inspected.stripped && typeof max === "number" && Number.isFinite(max) && max >= 0 && body.length > max) {
+    body = body.slice(0, max) + `\n... [truncated ${body.length - max} chars]`;
   }
-
-  const warning = `⚠️ [Prompt-injection attempt suspected in ${source}; content stripped] (signals: ${hits.join(", ")})`;
-
-  if (mode === "strip") {
-    return `[UNTRUSTED (${source})]\n${warning}\n[/UNTRUSTED]`;
-  }
-
-  return `[UNTRUSTED (${source})]\n${truncated}\n${warning}\n[/UNTRUSTED]`;
+  return formatSanitizedExternal(source, { ...inspected, body });
 }

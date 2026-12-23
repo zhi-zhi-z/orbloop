@@ -2,8 +2,16 @@
 // - repl.mkTools filters the model-facing tool schema;
 // - ToolExecutor enforces centrally before any execution, so a hallucinated or
 //   alias-resolved call cannot bypass the missing schema entry.
-// Default null = interactive/normal runtime unchanged.
+//
+// Two separate layers, because one mutable value cannot be both a security lock
+// and a per-runtime policy:
+//   - readOnlyBase: one-way env/`OUROBOROS_READ_ONLY=1` latch (never widened by
+//     set/clear);
+//   - allowlist: optional per-runtime narrowing (WeChat); null here means "no
+//     extra narrowing", NOT "unrestricted" when the read-only latch is on.
+// Effective permission = readOnlyBase ∩ allowlist.
 let allowlist: Set<string> | null = null;
+let readOnlyLocked = process.env.OUROBOROS_READ_ONLY === "1";
 
 /** Hard read-only tool surface for unattended / untrusted-input use
  *  (`OUROBOROS_READ_ONLY=1`). No bash, write/edit/rm/mkdir, docker, db, curl,
@@ -23,27 +31,50 @@ export const READ_ONLY_TOOL_FQNS: ReadonlySet<string> = new Set([
   "ouroboros:websearch",
 ]);
 
-/** Install the fixed read-only allowlist (used by OUROBOROS_READ_ONLY=1). */
+/** One-way read-only latch (used by OUROBOROS_READ_ONLY=1). Cannot be undone by
+ *  clearHeadlessToolAllowlist() or widened by setHeadlessToolAllowlist(). */
 export function enableReadOnlyToolset(): void {
-  setHeadlessToolAllowlist([...READ_ONLY_TOOL_FQNS]);
+  readOnlyLocked = true;
+}
+
+/** `.env` is loaded inside bootstrap(), after module evaluation. Observe the env
+ *  lazily (and latch once seen) so a late-set OUROBOROS_READ_ONLY=1 still takes
+ *  effect before the first tool check, even if repl's module-init line missed it. */
+function readOnlyActive(): boolean {
+  if (!readOnlyLocked && process.env.OUROBOROS_READ_ONLY === "1") readOnlyLocked = true;
+  return readOnlyLocked;
+}
+
+/** Whether the process is under the one-way read-only latch (for diagnostics/tests). */
+export function isReadOnlyToolsetLocked(): boolean {
+  return readOnlyActive();
 }
 
 export function setHeadlessToolAllowlist(fqns: readonly string[] | null): void {
   allowlist = fqns === null ? null : new Set(fqns);
 }
 
+/** Clear the per-runtime narrowing. Under read-only latch the fixed base remains
+ *  in force; this never re-opens the tool surface. */
 export function clearHeadlessToolAllowlist(): void {
   allowlist = null;
 }
 
 export function getHeadlessToolAllowlist(): string[] | null {
-  return allowlist ? [...allowlist] : null;
+  const locked = readOnlyActive();
+  if (!locked) return allowlist ? [...allowlist] : null;
+  if (!allowlist) return [...READ_ONLY_TOOL_FQNS];
+  return [...allowlist].filter((fqn) => READ_ONLY_TOOL_FQNS.has(fqn));
 }
 
 export function isHeadlessToolAllowed(fqn: string): boolean {
+  if (readOnlyActive()) {
+    if (!READ_ONLY_TOOL_FQNS.has(fqn)) return false;
+    return allowlist === null || allowlist.has(fqn);
+  }
   return allowlist === null || allowlist.has(fqn);
 }
 
 export function filterHeadlessTools<T extends { fqn: string }>(tools: T[]): T[] {
-  return allowlist === null ? tools : tools.filter((t) => allowlist!.has(t.fqn));
+  return tools.filter((t) => isHeadlessToolAllowed(t.fqn));
 }

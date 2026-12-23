@@ -61,6 +61,7 @@ test("hardened module set stays covered by gates", () => {
     "src/security/paths.ts",
     "src/security/egress.ts",
     "src/mcp/policy.ts",
+    "src/mcp/output.ts",
     "src/cli/skill-installer.ts",
     "src/security/caution-policy.ts",
     "src/runtime/model-recovery.ts",

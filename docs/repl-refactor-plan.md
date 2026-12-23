@@ -1,16 +1,16 @@
 # `repl.ts` / `queryLoop` refactor plan (incremental)
 
-Status: **Phases 1–8 + v1.20–v1.24 extractions complete** (current v1.24.0). `repl.ts` is bootstrap/wiring + queryLoop + dispatch; prompt, post-turn, model-call, tool-batch, runtime state/services, slash commands, autonomy, engine API, session persistence, daily-cost accounting, rendering, permission asking, tool handlers and session control live in dedicated modules. Historical baseline below is v1.5.0; current baseline is at the top of the next section.
+Status: **Phases 1–8 + v1.20–v1.24 extractions complete** (current v1.24.1). `repl.ts` is bootstrap/wiring + queryLoop + dispatch; prompt, post-turn, model-call, tool-batch, runtime state/services, slash commands, autonomy, engine API, session persistence, daily-cost accounting, rendering, permission asking, tool handlers and session control live in dedicated modules. Historical baseline below is v1.5.0; current baseline is at the top of the next section.
 
 
-## Current baseline (2026-12-23, v1.24.0)
+## Current baseline (2026-12-23, v1.24.1)
 
 | Metric | Value |
 |---|---|
-| `src/repl.ts` lines | **1906** (was 2217 at v1.23; 2904 at v1.5.0; 2931 before v1.20) |
-| `queryLoop` span | L538–L954 (**~417 lines**) |
+| `src/repl.ts` lines | **1929** (was 1906 at v1.24.0, 2217 at v1.23; 2904 at v1.5.0) |
+| `queryLoop` span | L544–L967 (**~423 lines**) |
 | top-level `let` lines | **0** (state/services in `RuntimeState`; turn control in `TurnState`) |
-| repl.ts coverage | **66.15% lines / 77.05% branches / 87.25% functions** — **gated** (floor 60/65/70; ratchet upward) |
+| repl.ts coverage | **65.62% lines / 76.61% branches / 87.25% functions** — **gated** (floor 60/65/70; ratchet upward) |
 | `runtime/autonomy.ts` | 236 lines; 88.79% / 71.73% / 88.88% |
 | `engine/api.ts` | 437 lines; 99.08% / 73.75% / 100% |
 | `tui/render.ts` / `tools/output.ts` | 81 / 20 lines; 77.5/70.73/85.71 and 89.47/93.33/100 |
@@ -18,10 +18,11 @@ Status: **Phases 1–8 + v1.20–v1.24 extractions complete** (current v1.24.0).
 | `session/control.ts` | 110 lines; 84.4/55.55/100 |
 | `session/persist.ts` | 145 lines; 100% / 74.28% / 100% |
 | `engine.ts` (child protocol) | 918 lines; 77.88% / 42.17% / 70.58% (subprocess coverage) |
-| `runtime/daily-cost.ts` | 67 lines; 95.52% / 96.15% / 100% |
+| `runtime/daily-cost.ts` | 261 lines; 92.72% / 89.47% / 100% (quarantine + .bak/seed recovery + cap fail-closed + fsync/seed reconcile) |
+| `mcp/output.ts` | 209 lines; 92.34% / 75% / 88.23% (8KB MCP paging + bounded result store) |
 | `runtime/coord-window.ts` / `runtime/bash-sandbox-factory.ts` | 6 / 13 lines; 100% / 92.3% lines |
-| total `tests2` coverage | **83.01% lines / 75.32% branches / 83.75% functions**; 531 tests; **64** gates |
-| empty catches / `: any` | **1** (reportError self-guard; 65 at v1.23) / **314** src `: any` (362 at v1.23; prompt 33→3, tool-batch 29→3, repl 73→68) |
+| total `tests2` coverage | **83.17% lines / 75.46% branches / 84.03% functions**; 539 tests; **65** gates |
+| empty catches / `: any` | **1** (reportError self-guard; 65 at v1.23) / **315** src `: any` (362 at v1.23; prompt 33→3, tool-batch 29→3, repl 73→69) |
 
 ## v1.20–v1.23 extractions
 
@@ -181,7 +182,8 @@ src/runtime/state.ts     # explicit session/turn state object (replaces module g
 - v1.22: EngineApiContext injection — api.ts no longer imports repl; helpers `coord-window`/`bash-sandbox-factory`; tests 511.
 - v1.23: MCP/peer-inbox `sanitizeExternal` boundaries; `src/repl.ts` gated (lines 60 ratchet, actual 66.30); global daily USD file + lock; `engine.ts` subprocess coverage + protocol E2E; delete write-intent + deletion diffs; README/refactor-plan drift fixed.
 - Decision: do **not** create a `runtime/instance.ts` module singleton (would undo Phase 8). `runtimeState` stays repl-owned; `engine/api.ts` uses the injected `EngineApiContext`; per-instance context/factory remains future work.
-- v1.24: rendering/permission/tool-handlers/session-control extracted; empty catches 65→1; any 362→314; README security boundary + read-only hard path; experimental gates; docs polish. Residual: single composition-root context (not per-instance); full OS sandbox / shell parser is a separate milestone; unused locals/params remain; repl is 1906 lines (queryLoop still largest block).
+- v1.24: rendering/permission/tool-handlers/session-control extracted; empty catches 65→1; any 362→314; README security boundary + read-only hard path; experimental gates; docs polish.
+- v1.24.1: review-fix patch — read-only one-way latch (env base ∩ narrowing); MCP output split (full-content inspection vs 8KB paging via `mcp/output.ts` + reader tool); move/rename/git-delete before/after snapshots + delete `EngineEvent`; daily-cost quarantine/bak/seed + cap fail-closed + pending seed reconcile. repl grew 1906→1929 for cap/seed reporting; `:any` 314→315. Residual: single composition-root context (not per-instance); full OS sandbox / shell parser is a separate milestone; unused locals/params remain; repl is 1929 lines (queryLoop still largest block).
 
 ## Guardrails
 

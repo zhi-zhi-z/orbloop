@@ -6,6 +6,32 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 > **v1.24.0 — 打磨 / 停止新增周期 (stabilization, no new features)**: this cycle adds no product features. It closes security-boundary documentation, coverage gates for experimental surfaces, repl extraction, empty-catch/`any` debt, and user-facing docs. Until the next feature release, prefer bug/security/docs fixes over new surface area.
 
+> **v1.24.1 — bugfix patch**: fixes four invariants found in review (read-only latch fail-open, MCP output data loss, mv/rename file-index ghosts, corrupt daily-cost permanent fallback). No new product surface.
+
+## [1.24.1] — 2026-12-23
+
+### Highlights（用户可见）
+
+- **只读硬开关不可逆**：`OUROBOROS_READ_ONLY=1` 现在是**单向 base latch**；`setHeadlessToolAllowlist()` 只能在其上继续收窄，`clearHeadlessToolAllowlist()` 不会再把它清回“全部放行”。WeChat bootstrap 失败后也不会重新打开写工具；env 在模块加载后才出现（`.env` 在 bootstrap 内加载）也能在第一次工具检查时生效。
+- **MCP 结果不再被 4KB 截断**：`sanitizeExternal` 只负责**全量**注入检测与 UNTRUSTED 包裹，长度预算交给调用层；MCP 结果上限对齐普通工具的 **8KB**，超长结果通过新增 `ouroboros:mcp_read_result` 工具按 `result_id + offset` 分页取回，不再静默丢 5KB。注入出现在 4KB 之后也会被发现（检测扫描完整结果）。
+- **`mv` / `rename` 不再留下幽灵文件**：`mv`、`Move-Item`、`ren`、`Rename-Item` 以及可能删除文件的 git 写操作现在一律做 before/after 快照；移动出工作区/工作区内重命名都会产生 source `delete` 事件并持久化为 `FILE_WRITTEN`，`file_written` 事件的 `op` 类型补上 `"delete"`。
+- **`daily-usd.json` 损坏可自愈且日预算 fail closed**：坏文件先隔离到 `.corrupt-<时间>-<随机>` 保留证据；优先从 `.bak` 恢复，否则用本地 seed。**配置了 `maxDailyUsd` 时恢复值至少为 cap，当天剩余调用按“已到上限”阻断**（不会静默归零把预算放大 N 倍）；没有配置上限时用本地累计恢复并继续。每次写入带 fsync + `.bak` 镜像；传输失败的本地差额通过下次 `seedUsd` 对账补回。
+
+### 升级注意 / Behavior changes
+
+- `sanitizeExternal(content, source, mode, { maxChars })` 默认**不再截断**；需要 prompt 级预算的调用方显式传 `maxChars`（peer inbox、MCP 描述仍为 4000）。webfetch / 外部文件等工具输出改由统一的 8KB `sanitizeToolOutput` 截断，和普通工具一致。
+- 只读模式下 `clearHeadlessToolAllowlist()` 现在只清 per-runtime 收窄，不解除环境锁；需要解除只读的进程应重新以未设置 `OUROBOROS_READ_ONLY` 的环境启动。
+- 配置了 daily cap 且遇到损坏存储时会**保守封锁当天剩余调用**；确认要重置时显式清理当日 `daily-usd.json`（坏文件已隔离保留）或等到下一天 rollover。`readDailyCost()` 仍是严格诊断读（坏文件会抛 `DailyCostCorruptionError`）；预算路径用 `readDailyCostRecovering()` / `addDailyCost()`。
+- `mv` / `rename` / `git checkout` 等可能删除文件的操作从 `none`/`post-only` 改为 `before-after` 树快照：换来删除事件完整性，代价是这类命令多一次有界树扫描（仍受 `TREE_MAX_FILES` / `TREE_MAX_DEPTH` 限制）。
+
+### 内部实现 / Verification
+
+- **read-only 不变量**：`src/security/headless-policy.ts` 拆 `readOnlyLocked` base 与 per-runtime `allowlist`，effective = base ∩ narrowing；env 惰性单向后锁；测试覆盖 `set`/`clear` 不能放宽、WeChat bootstrap 失败不清锁、`.env` 晚加载探针（子进程）。
+- **MCP 分页**：新增 `src/mcp/output.ts`（`McpResultStore` 32 条 / 2M chars / 30min TTL、8KB 输出预算、纯函数分页渲染、代理工具 `ouroboros:mcp_read_result`）；`mcp/policy.ts` 只保留描述/短结果格式化；`repl.ts` 注册 companion reader。
+- **mv 删除链**：`command-actions.ts` 增 `MOVE_VERBS`、`ren/rename/rename-item` 写意图、git 可删除子命令 `mayDelete` → before-after；`file-index.ts` 补 rename 输出动词；`tool-batch.ts` 依赖 `commandSnapshotMode`，不新增重复逻辑；`EngineEvent` 的 `file_written.op` 增 `"delete"`。新增 command-actions、snapshot-dir-tree、tool-batch 集成测试（含移出工作区、目录/重命名、FILE_WRITTEN 持久化）。
+- **daily cost**：`readStored` 区分 IO error 与 JSON/shape corruption；`loadLocked` 隔离 + `.bak`/seed + cap fail-closed；`writeStored` fsync（Windows EPERM/EINVAL 降级 best-effort）+ `.bak`；`repl.ts` 两处 sync 与 add 传 cap/seed；新增 cap/backup/旧日 backup/坏 backup/IO error/zero delta/并发测试。
+- **指标**：`tests2` **539 / 539 pass / 0 skip**；总覆盖 **83.17% lines / 75.46% branches / 84.03% functions**；**65** gates（新增 `mcp/output.ts` 85/70/85）；`repl.ts` 1929 行（65.62/76.61/87.25）；空 catch 仍 **1**；src `: any` 315（v1.24.0 314）；mutation 11/11；legacy 15/15；soak 120+20；CI main/tag/nightly。
+
 ## [1.24.0] — 2026-12-23
 
 ### Highlights（用户可见）

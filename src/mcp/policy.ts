@@ -1,5 +1,6 @@
 import type { McpServerConfig } from "../types/mcp.js";
-import { sanitizeExternal } from "../security/injection-guard.js";
+import { sanitizeExternal, EXTERNAL_PROMPT_MAX_CHARS } from "../security/injection-guard.js";
+import { serializeMcpResult } from "./output.js";
 
 /** MCP servers are untrusted by default: their tools require permission unless
  *  the user explicitly marks the server `trusted: true` in config. */
@@ -14,13 +15,14 @@ export function mcpServerTrustLabel(config: Pick<McpServerConfig, "trusted">): "
 /** MCP tool descriptions are server-controlled text and enter the model's tool
  *  schema — treat them as untrusted external content, not instructions. */
 export function sanitizeMcpDescription(serverName: string, description: string): string {
-  return sanitizeExternal(String(description ?? ""), `mcp:${serverName}`);
+  // Descriptions enter the model's tool schema; keep the small prompt-side cap
+  // so a server cannot bloat every request's schema. Results have their own
+  // (8KB + paging) budget in mcp/output.ts.
+  return sanitizeExternal(String(description ?? ""), `mcp:${serverName}`, undefined, { maxChars: EXTERNAL_PROMPT_MAX_CHARS });
 }
 
 /** MCP tool results are arbitrary third-party data: serialize + wrap in the
  *  [UNTRUSTED] boundary (injection signals are warned/stripped per current mode). */
 export function formatMcpToolOutput(serverName: string, result: unknown): string {
-  let text: string;
-  try { text = JSON.stringify(result ?? null) as string; } catch { text = String(result); }
-  return sanitizeExternal(text, `mcp:${serverName}`);
+  return sanitizeExternal(serializeMcpResult(result), `mcp:${serverName}`);
 }

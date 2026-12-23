@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runToolBatch } from "../src/runtime/tool-batch.js";
@@ -347,5 +347,48 @@ test("rm commands take a before/after snapshot and emit delete file_written + FI
   } finally {
     _resetSecurityPathsConfigForTest();
     rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("mv commands take a before/after snapshot: source delete emitted, including moves out of workspace", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "ouro-batch-mv-"));
+  const outside = mkdtempSync(join(tmpdir(), "ouro-batch-mv-out-"));
+  mkdirSync(join(ws, "src"), { recursive: true });
+  writeFileSync(join(ws, "src", "a.txt"), "alpha");
+  writeFileSync(join(ws, "b.txt"), "beta");
+  setSecurityPathsConfig({ workspaceRoot: ws });
+  try {
+    // Simple (unchained) mv — previously snapshotMode="none", so the vanished
+    // source produced no delete event and the desktop kept a ghost row.
+    const src = join(ws, "src", "a.txt");
+    const dst = join(outside, "moved.txt");
+    const outMove = baseInput({
+      allowDangerous: true,
+      bashCwd: ws,
+      toolCalls: [{ id: "mv-out", name: "ouroboros:bash", args: { command: "mv src/a.txt ../outside/moved.txt", cwd: ws } }],
+      toolExecutor: { execute: async () => { renameSync(src, dst); return { success: true, output: "moved" }; } },
+    });
+    await runToolBatch(outMove.input);
+    const outFw = outMove.state.emitted.filter((e: any) => e.type === "file_written");
+    assert.ok(outFw.some((e: any) => e.path === src && e.op === "delete"), `move-out must emit source delete: ${JSON.stringify(outFw)}`);
+    assert.ok(outMove.state.events.some(([t, p]: any) => t === "FILE_WRITTEN" && p.path === src && p.op === "delete"), "delete persisted in transcript events");
+
+    // In-workspace move: old path deleted, new path written.
+    const oldPath = join(ws, "b.txt");
+    const newPath = join(ws, "b-renamed.txt");
+    const inMove = baseInput({
+      allowDangerous: true,
+      bashCwd: ws,
+      toolCalls: [{ id: "mv-in", name: "ouroboros:bash", args: { command: "mv b.txt b-renamed.txt", cwd: ws } }],
+      toolExecutor: { execute: async () => { renameSync(oldPath, newPath); return { success: true, output: "moved" }; } },
+    });
+    await runToolBatch(inMove.input);
+    const inFw = inMove.state.emitted.filter((e: any) => e.type === "file_written");
+    assert.ok(inFw.some((e: any) => e.path === oldPath && e.op === "delete"), `in-workspace move must delete source: ${JSON.stringify(inFw)}`);
+    assert.ok(inFw.some((e: any) => e.path === newPath && (e.op === "write" || e.op === "edit")), "in-workspace move must record destination");
+  } finally {
+    _resetSecurityPathsConfigForTest();
+    rmSync(ws, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
   }
 });

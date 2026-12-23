@@ -3,7 +3,7 @@
 // dirs, allowed-write roots and diff semantics.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { snapshotDirTree, snapshotDirTreeAsync, diffDirTree, diffPostScan } from "../src/session/file-index.js";
@@ -80,6 +80,33 @@ test("diffPostScan: single post-scan reports new/changed files since start, igno
     assert.ok("created.txt" in byBase);
     assert.ok(!("keep.txt" in byBase), "untouched file older than command start must be ignored");
     assert.equal(byBase["worked.txt"], "edit");
+  } finally {
+    _resetSecurityPathsConfigForTest();
+    try { rmSync(base, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test("mv/rename: before/after diff reports the removed source, including moves out of the workspace", () => {
+  const base = mkdtempSync(join(tmpdir(), "ouro-mv-"));
+  const ws = join(base, "ws"); const outside = join(base, "outside");
+  mkdirSync(ws, { recursive: true }); mkdirSync(outside, { recursive: true });
+  _resetSecurityPathsConfigForTest();
+  setSecurityPathsConfig({ workspaceRoot: ws });
+  try {
+    writeFileSync(join(ws, "a.txt"), "alpha", "utf-8");
+    writeFileSync(join(ws, "b.txt"), "beta", "utf-8");
+    // Move out of the workspace: only the source deletion is visible in our tree.
+    const beforeOut = snapshotDirTree(ws);
+    renameSync(join(ws, "a.txt"), join(outside, "a.txt"));
+    const outDiff = diffDirTree(beforeOut, snapshotDirTree(ws));
+    assert.deepEqual(outDiff.map((d) => [d.abs.split(/[\\/]/).pop(), d.op]), [["a.txt", "delete"]], "moved-out source must be reported as delete");
+    // Move inside the workspace: delete old path + write new path.
+    const beforeIn = snapshotDirTree(ws);
+    renameSync(join(ws, "b.txt"), join(ws, "b-renamed.txt"));
+    const inDiff = diffDirTree(beforeIn, snapshotDirTree(ws));
+    const byBase = Object.fromEntries(inDiff.map((d) => [d.abs.split(/[\\/]/).pop(), d.op]));
+    assert.equal(byBase["b.txt"], "delete");
+    assert.equal(byBase["b-renamed.txt"], "write");
   } finally {
     _resetSecurityPathsConfigForTest();
     try { rmSync(base, { recursive: true, force: true }); } catch {}
