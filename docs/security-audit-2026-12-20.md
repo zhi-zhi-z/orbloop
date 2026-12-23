@@ -446,3 +446,7 @@ third-party penetration test.
 
 - `tests2`: 539 / 539 pass / 0 skip; `tests/`: 15/15; typecheck / dead:check / audit:imports (0) / audit:catches (1 ≤ baseline 1) clean; soak 120+20; mutation 11/11.
 - Coverage: **83.17% lines / 75.46% branches / 84.03% functions**; **65** gates (new `mcp/output.ts`); repl 65.62/76.61/87.25 (1929 lines); daily-cost 92.72/89.47/100; command-actions 90.86/79.32/95.83.
+
+## Verification (v1.24.2)
+
+- MCP near-boundary follow-up: paging decision uses the final formatted output (UNTRUSTED wrapper + injection warning + paging footer), not raw body length; 7950-char MCP body must page and stay ≤8000. Tests 539/539; coverage **83.18% lines / 75.49% branches / 84.03% functions**; 65 gates; repl 65.62/76.55/87.25.

@@ -190,8 +190,10 @@ export function formatMcpResultForTool(
   const source = `mcp:${serverName}`;
   const text = serializeMcpResult(result);
   const sanitized = sanitizeExternalContent(text, source);
-  const body = sanitized.stripped ? "" : sanitized.body;
-  if (body.length <= MCP_RESULT_MAX_CHARS) return formatSanitizedExternal(source, sanitized);
+  // Budget the FINAL formatted output (wrapper + warning + body): a 7.95KB body
+  // plus UNTRUSTED markers can exceed the 8KB tool cap too, so decide on `full`.
+  const full = formatSanitizedExternal(source, sanitized);
+  if (full.length <= MCP_RESULT_MAX_CHARS) return full;
   const entry = store.put(source, toolName, sanitized);
   if (!entry) return uncachedHead(source, sanitized, MCP_RESULT_MAX_CHARS);
   return renderMcpPage(entry, 0, MCP_RESULT_MAX_CHARS).output;

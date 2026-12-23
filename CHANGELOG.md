@@ -8,6 +8,19 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 > **v1.24.1 — bugfix patch**: fixes four invariants found in review (read-only latch fail-open, MCP output data loss, mv/rename file-index ghosts, corrupt daily-cost permanent fallback). No new product surface.
 
+> **v1.24.2 — small MCP budget follow-up**: page decisions now count the final wrapped output (UNTRUSTED markers, warnings, paging footer), so near-8KB MCP results cannot be head/tail-cut by the 8KB tool layer without a paging handle.
+
+## [1.24.2] — 2026-12-23
+
+### Highlights
+
+- **MCP 8KB 边界补齐**：`formatMcpResultForTool` 现在按**最终格式化输出**（`[UNTRUSTED ...]` 头、注入告警、分页 footer 全部计入）是否超过 8KB 来决定是否进入分页；此前 7.95KB body + wrapper 可能总长 > 8KB，却因 body ≤ 8KB 直接返回，随后被 `sanitizeToolOutput` 的 8KB 通用上限头尾截断而没有分页入口（仍有静默丢失边缘）。现在超限即进入 `ouroboros:mcp_read_result` 分页。
+- 回归测试：7950 字符 MCP body + JSON/wrapper 超 8KB 时必须分页且最终输出 ≤ 8000；9000 字符无损取回仍通过。
+
+### Verification
+
+- `tests2` 539/539；总覆盖 **83.18% lines / 75.49% branches / 84.03% functions**；65 gates；mutation 11/11；legacy 15/15。
+
 ## [1.24.1] — 2026-12-23
 
 ### Highlights（用户可见）
