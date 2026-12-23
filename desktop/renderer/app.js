@@ -1,0 +1,892 @@
+// Ouroboros Desktop MVP renderer: plain DOM, no build step, no innerHTML for
+// server/model content. Talks only to the tokenized local server + SSE.
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const TOKEN = new URLSearchParams(location.search).get("token") || "";
+const isElectron = !!(window.desktopShell && window.desktopShell.electron);
+let keySeq = 0;
+const nextKey = () => `k${++keySeq}`;
+
+const state = {
+  workspace: "",
+  sessionId: "",
+  sessions: [],
+  files: [],
+  chat: [],
+  history: [],
+  liveAssistant: null,
+  toolById: new Map(),
+  busy: false,
+  queryId: null,
+  queryStartedAt: 0,
+  status: null,
+  usage: null,
+  context: null,
+  pendingPermissions: [],
+  pendingAsks: [],
+  activeFile: null,
+  activeView: "files",
+  viewer: null,
+  connected: false,
+  filesTimer: null,
+  countdownTimer: null,
+  toastTimer: null,
+};
+
+function h(tag, props, ...children) {
+  const e = document.createElement(tag);
+  if (props) {
+    for (const [k, v] of Object.entries(props)) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === "class") e.className = v;
+      else if (k === "text") e.textContent = String(v);
+      else if (k === "dataset") Object.assign(e.dataset, v);
+      else if (k.startsWith("on") && typeof v === "function") e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v === true ? "" : String(v));
+    }
+  }
+  for (const c of children.flat()) {
+    if (c === undefined || c === null || c === false) continue;
+    e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return e;
+}
+
+async function api(path, body) {
+  const res = await fetch(`${path}?token=${encodeURIComponent(TOKEN)}`, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "Content-Type": "application/json", "X-Desktop-Token": TOKEN },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let data = null;
+  try { data = await res.json(); } catch { data = { error: `HTTP ${res.status}` }; }
+  if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
+  return data;
+}
+
+function toast(msg, ms = 3200) {
+  const t = $("toast");
+  t.textContent = String(msg);
+  t.hidden = false;
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+
+function showBanner(msg) {
+  const b = $("banner");
+  b.textContent = String(msg || "未知错误");
+  b.hidden = false;
+}
+function clearBanner() { $("banner").hidden = true; $("banner").textContent = ""; }
+
+function setConn(text, cls = "") {
+  const e = $("conn-state");
+  e.textContent = text;
+  e.className = `conn ${cls}`;
+}
+
+function shorten(s, n = 120) {
+  const t = String(s ?? "").replace(/\s+/g, " ").trim();
+  return t.length > n ? t.slice(0, n) + "…" : t;
+}
+function fmtInt(n) { return Number.isFinite(Number(n)) ? Math.round(Number(n)).toLocaleString("en-US") : "0"; }
+function fmtSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+function fmtUsd(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return "n/a";
+  return `$${v < 0.01 ? v.toFixed(5) : v.toFixed(3)}`;
+}
+function fmtTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16);
+  return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+function relativePath(p) {
+  const root = String(state.workspace || state.status?.workspace?.root || "").replace(/[\\/]+$/, "");
+  const s = String(p ?? "");
+  if (root && (s === root || s.startsWith(root + "/") || s.startsWith(root + "\\"))) {
+    return s.slice(root.length).replace(/^[\\/]+/, "") || s;
+  }
+  return s;
+}
+function baseName(p) { return String(p ?? "").split(/[\\/]/).pop() || p; }
+
+// ---- chat model -------------------------------------------------------------
+function chatFromHistory(messages) {
+  const out = [];
+  for (const m of messages || []) {
+    if (!m || typeof m !== "object") continue;
+    if (m.role === "user") {
+      out.push({ kind: "user", key: nextKey(), text: String(m.content ?? "") });
+    } else if (m.role === "assistant") {
+      const text = String(m.content ?? "");
+      if (text.trim()) out.push({ kind: "assistant", key: nextKey(), text });
+      if (Array.isArray(m.toolCalls) && m.toolCalls.length) {
+        out.push({ kind: "note", key: nextKey(), text: `调用工具：${m.toolCalls.map((tc) => tc?.function?.name || tc?.name || "tool").join(", ")}` });
+      }
+    } else if (m.role === "tool") {
+      out.push({ kind: "tool", key: nextKey(), id: null, name: m.toolName || m.fqn || m.name || "tool", args: null, output: String(m.content ?? ""), success: m.success !== false, running: false });
+    } else if (m.role === "system") {
+      out.push({ kind: "note", key: nextKey(), text: String(m.content ?? "") });
+    }
+  }
+  return out;
+}
+
+function scrollChatIfNearBottom(force = false) {
+  const c = $("chat");
+  const near = c.scrollHeight - c.scrollTop - c.clientHeight < 140;
+  if (force || near) c.scrollTop = c.scrollHeight;
+}
+
+function toolCard(item) {
+  const cls = item.running ? "running" : item.success === false ? "error" : "success";
+  const status = item.running ? "运行中…" : item.success === false ? "失败" : "完成";
+  const card = h("div", { class: `tool-card ${cls}`, dataset: { tool: item.id || item.key } },
+    h("div", { class: "tool-head" },
+      h("span", { class: "tool-dot" }),
+      h("span", { class: "tool-name", text: String(item.name || "tool") }),
+      h("span", { class: "tool-state", text: status }),
+    ),
+  );
+  if (item.args !== null && item.args !== undefined) {
+    let argsText;
+    try { argsText = typeof item.args === "string" ? item.args : JSON.stringify(item.args, null, 2); } catch { argsText = String(item.args); }
+    card.append(h("details", {}, h("summary", { text: "参数" }), h("pre", { text: shorten(argsText, 5000) })));
+  }
+  if (item.output !== undefined && item.output !== null && String(item.output).length > 0) {
+    card.append(h("details", { open: item.success === false ? true : undefined }, h("summary", { text: item.success === false ? "错误 / 输出" : "输出" }), h("pre", { text: shorten(String(item.output), 10000) })));
+  }
+  return card;
+}
+
+function renderChat() {
+  const box = $("messages");
+  const c = $("chat");
+  const near = c.scrollHeight - c.scrollTop - c.clientHeight < 140;
+  box.replaceChildren();
+  if (state.chat.length === 0) {
+    box.append(h("div", { class: "empty-state" },
+      h("h3", { text: "开始一个任务" }),
+      h("div", { text: "你会在这里看到流式回复、工具调用与结果。右侧可以查看改动文件与 diff，权限请求会以弹窗出现。" }),
+    ));
+    return;
+  }
+  for (const item of state.chat) {
+    if (item.kind === "user") {
+      box.append(h("div", { class: "msg-row user" }, h("div", { class: "bubble" }, h("div", { class: "bubble-text", text: item.text }))));
+    } else if (item.kind === "assistant") {
+      const bubble = h("div", { class: `bubble${item.streaming ? " streaming" : ""}` },
+        h("div", { class: "msg-meta", text: item.streaming ? "Ouroboros · 生成中…" : "Ouroboros" }),
+        h("div", { class: "bubble-text", text: item.text || (item.streaming ? "…" : "") }),
+      );
+      box.append(h("div", { class: "msg-row assistant", dataset: { key: item.key } }, bubble));
+    } else if (item.kind === "note") {
+      box.append(h("div", { class: "note-row", text: item.text }));
+    } else if (item.kind === "tool") {
+      box.append(toolCard(item));
+    }
+  }
+  if (near) c.scrollTop = c.scrollHeight;
+}
+
+function appendAssistantDelta(delta) {
+  if (!state.liveAssistant) {
+    state.liveAssistant = { kind: "assistant", key: nextKey(), text: "", streaming: true };
+    state.chat.push(state.liveAssistant);
+    renderChat();
+    scrollChatIfNearBottom();
+  }
+  state.liveAssistant.text += String(delta ?? "");
+  const node = document.querySelector(`.msg-row.assistant[data-key="${state.liveAssistant.key}"] .bubble-text`);
+  if (node) { node.textContent = state.liveAssistant.text; scrollChatIfNearBottom(); }
+  else { renderChat(); scrollChatIfNearBottom(); }
+}
+
+function finishLiveAssistant(text) {
+  if (state.liveAssistant) {
+    if (typeof text === "string" && text.length > 0) state.liveAssistant.text = text;
+    state.liveAssistant.streaming = false;
+    state.liveAssistant = null;
+  }
+}
+
+function updateComposer() {
+  const busy = !!state.busy;
+  $("send-btn").disabled = busy || !$("input").value.trim();
+  $("cancel-btn").hidden = !busy;
+  $("composer-hint").textContent = busy ? "运行中… 可在右侧查看文件改动，权限请求会弹窗" : "Enter 发送 · Shift+Enter 换行";
+}
+
+// ---- sessions / status / files ---------------------------------------------
+function renderSidebar() {
+  $("workspace").textContent = state.workspace || "";
+  $("workspace").title = state.workspace || "";
+  const list = $("session-list");
+  list.replaceChildren();
+  if (!state.sessions.length) {
+    list.append(h("div", { class: "note-row", text: "暂无历史会话" }));
+  }
+  for (const s of state.sessions) {
+    const title = s.title || s.preview || s.id?.slice(0, 12) || "未命名会话";
+    const item = h("button", {
+      class: `session-item${s.id === state.sessionId ? " active" : ""}`,
+      disabled: state.busy && s.id !== state.sessionId,
+      title: title,
+      onclick: () => switchSession(s.id),
+    },
+      h("div", { class: "s-title" }, h("span", { text: shorten(title, 30) }), h("span", { text: s.resumable ? "●" : "○" })),
+      h("div", { class: "s-sub", text: shorten(s.preview || "", 70) }),
+      h("div", { class: "s-meta", text: `${s.msgCount ?? 0} 条 · ${fmtTime(s.updatedAt || s.createdAt)}${s.owner?.name ? " · " + s.owner.name : ""}` }),
+    );
+    list.append(item);
+  }
+  $("new-session").disabled = !!state.busy;
+  $("refresh-sessions").disabled = !!state.busy;
+  const active = state.sessions.find((s) => s.id === state.sessionId);
+  const title = active?.title || active?.preview || (state.sessionId ? `会话 ${state.sessionId.slice(0, 12)}` : "新会话");
+  $("session-title").textContent = shorten(title, 60);
+  $("session-title").title = title;
+  $("session-sub").textContent = `${state.sessionId ? state.sessionId.slice(0, 22) : "尚未开始"} · ${relativePath(state.workspace)}`;
+}
+
+function statusChip(text, cls = "") { return h("span", { class: `chip ${cls}`, text }); }
+
+function renderStatus() {
+  const wrap = $("status-chips");
+  wrap.replaceChildren();
+  const status = state.status || {};
+  const provider = status.model?.provider || "";
+  const model = status.model?.name || status.model?.model || "";
+  wrap.append(statusChip(model ? `${provider ? provider + "/" : ""}${model}` : "模型未配置"));
+  const last = state.usage || status.usage?.last || null;
+  const cumulative = status.usage?.cumulative || null;
+  const lastTokens = Number(last?.totalTokens ?? (typeof last === "number" ? last : 0));
+  const cumTokens = Number(cumulative?.totalTokens ?? 0);
+  if (lastTokens || cumTokens) wrap.append(statusChip(cumTokens ? `tokens ${fmtInt(cumTokens)}` : `tokens ${fmtInt(lastTokens)}`));
+  const ctx = state.context || status.context || {};
+  const win = Number(ctx.ctxWin || 0);
+  const usage = Number(ctx.ctxUsage || 0);
+  if (win > 0) {
+    const pct = Math.max(0, Math.min(100, Math.round(usage * 100)));
+    const fillCls = pct >= 85 ? "danger" : pct >= 65 ? "warn" : "";
+    wrap.append(h("span", { class: "chip ctx-chip", title: `上下文 ${fmtInt(usage * win)} / ${fmtInt(win)}` },
+      h("span", { text: "ctx" }),
+      h("span", { class: "ctx-track" }, h("span", { class: `ctx-fill ${fillCls}`, style: `width:${pct}%` })),
+      h("span", { text: `${pct}%` }),
+    ));
+  }
+  const cost = status.cost || null;
+  const limits = status.limits || null;
+  if (cost && typeof cost.dayUsd === "number") {
+    const cap = Number(limits?.maxDailyUsd || 0);
+    wrap.append(statusChip(`cost ${fmtUsd(cost.dayUsd)}${cap > 0 ? " / " + fmtUsd(cap) : ""}`));
+  }
+  if (status.permissionMode) wrap.append(statusChip(`mode ${status.permissionMode}`));
+  const busy = state.busy || status.busy;
+  wrap.append(statusChip(busy ? (status.state === "reasoning" ? "思考中…" : "运行中…") : "空闲", busy ? "warn" : ""));
+  if (status.queued > 0) wrap.append(statusChip(`排队 ${status.queued}`));
+}
+
+function fileOpLabel(op) { return String(op || "write"); }
+
+function renderFiles() {
+  const list = $("file-list");
+  list.replaceChildren();
+  if (!state.files.length) {
+    list.append(h("div", { class: "note-row", text: "本轮暂无文件改动" }));
+    return;
+  }
+  const files = [...state.files].sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
+  for (const f of files) {
+    const op = fileOpLabel(f.op);
+    list.append(h("button", {
+      class: `file-item${state.activeFile?.path === f.path ? " active" : ""}`,
+      title: f.path,
+      onclick: () => openFile(f),
+    },
+      h("div", { class: "file-name", text: baseName(f.path) }),
+      h("div", { class: "file-meta" },
+        h("span", { class: `op ${op}`, text: op }),
+        h("span", { text: relativePath(f.path) }),
+        h("span", { text: fmtSize(f.size) }),
+      ),
+    ));
+  }
+}
+
+function switchInspectorTab(view) {
+  state.activeView = view === "viewer" ? "viewer" : "files";
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === state.activeView));
+  $("file-panel").hidden = state.activeView !== "files";
+  $("viewer-panel").hidden = state.activeView !== "viewer";
+}
+
+function renderViewer() {
+  const head = $("viewer-head");
+  const body = $("viewer-body");
+  head.replaceChildren();
+  body.replaceChildren();
+  const v = state.viewer;
+  if (!v) {
+    body.append(h("div", { class: "note-row", text: "从「改动文件」里选择一个文件查看 diff 或预览。" }));
+    return;
+  }
+  head.append(
+    h("div", { class: "viewer-path", text: relativePath(v.path) }),
+    h("div", { class: "viewer-source", text: `${v.source || ""}${v.note ? " · " + v.note : ""}` }),
+  );
+  if (v.loading) { body.append(h("div", { class: "note-row", text: "加载中…" })); return; }
+  if (v.kind === "error") { body.append(h("div", { class: "note-row", text: `无法加载：${v.error || "未知错误"}` })); return; }
+  if (v.kind === "diff") {
+    if (v.note) body.append(h("div", { class: "viewer-note", text: v.note }));
+    const pre = h("pre", { class: "diff" });
+    const lines = String(v.diff || "").split("\n");
+    const cap = 2500;
+    for (let i = 0; i < Math.min(lines.length, cap); i++) {
+      const line = lines[i];
+      const cls = line.startsWith("@@") ? "hunk" : line.startsWith("+++") || line.startsWith("---") ? "meta" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "";
+      pre.append(h("div", { class: `diff-line ${cls}`, text: line }));
+    }
+    if (lines.length > cap) pre.append(h("div", { class: "diff-line meta", text: `… 仅显示前 ${cap} 行` }));
+    body.append(pre);
+    return;
+  }
+  if (v.kind === "preview") {
+    const p = v.preview || {};
+    if (v.note) body.append(h("div", { class: "viewer-note", text: v.note }));
+    if (p.error && p.kind === "missing") { body.append(h("div", { class: "viewer-note", text: `文件不可用：${p.error}` })); return; }
+    if (p.isImage && typeof p.dataUrl === "string" && p.dataUrl.startsWith("data:image/")) {
+      body.append(h("img", { class: "preview-image", src: p.dataUrl, alt: p.name || "preview" }));
+      if (p.truncated) body.append(h("div", { class: "viewer-note", text: "图片较大，已按上限截断显示。" }));
+      return;
+    }
+    if (p.kind === "text") {
+      if (p.truncated) body.append(h("div", { class: "viewer-note", text: "文本超过 64KB，仅显示前 64KB。" }));
+      body.append(h("pre", { class: "preview", text: String(p.preview ?? "") }));
+      return;
+    }
+    body.append(h("div", { class: "viewer-note", text: String(p.preview || "此文件不支持内联预览。") }));
+    return;
+  }
+  body.append(h("div", { class: "note-row", text: "没有可用视图。" }));
+}
+
+function viewerFromPreview(p, note = "") {
+  const merged = { ...(p || {}) };
+  return { kind: "preview", preview: merged, source: "当前文件预览", note };
+}
+
+async function openFile(f) {
+  if (!f || !f.path) return;
+  state.activeFile = f;
+  state.activeView = "viewer";
+  state.viewer = { path: f.path, name: f.name, op: f.op, loading: true, source: "加载中" };
+  switchInspectorTab("viewer");
+  renderFiles();
+  renderViewer();
+  const wantedPath = f.path;
+  let result = null;
+  try {
+    const d = await api("/api/file-diff", { path: wantedPath });
+    if (d && d.baseline && d.ok && d.diff) {
+      result = { kind: "diff", diff: d.diff, source: "会话基线 diff（非 git 也可用）", note: d.truncated ? "diff 已截断" : "" };
+    } else if (d && d.baseline && d.ok && d.unchanged) {
+      result = { kind: "diff", diff: "", source: "会话基线 diff", note: "自基线以来内容无变化" };
+    } else if (d && d.baseline && d.ok === false) {
+      result = { kind: "preview", preview: null, source: "会话基线", note: `基线不可用：${d.error || "文件过大/二进制/不可读"}，回退到当前预览`, fallback: true };
+    }
+  } catch { /* old engine or no baseline: fall through */ }
+  if (!result || result.fallback) {
+    try {
+      const g = await api("/api/git-diff", { path: wantedPath });
+      const diff = [g?.staged, g?.worktree].filter(Boolean).join("\n");
+      if (diff && diff.trim()) {
+        result = { kind: "diff", diff, source: "git diff", note: "当前工作区 vs HEAD（会话前既有改动也包含在内）" };
+      }
+    } catch { /* not a git repo */ }
+  }
+  if (!result) {
+    try {
+      const p = await api("/api/preview", { path: wantedPath });
+      result = viewerFromPreview(p, "未找到会话基线/git diff；显示当前文件预览（无法判断改了什么）");
+    } catch (e) {
+      result = { kind: "error", error: String(e?.message || e), source: "预览" };
+    }
+  }
+  if (state.activeFile?.path !== wantedPath) return;
+  state.viewer = { path: wantedPath, name: f.name, op: f.op, ...result };
+  renderViewer();
+}
+
+async function refreshFilesNow() {
+  try {
+    const r = await api("/api/files");
+    state.files = Array.isArray(r.files) ? r.files : [];
+    renderFiles();
+    if (state.activeFile && !state.files.some((f) => f.path === state.activeFile.path)) {
+      // File was deleted or is no longer in the index: keep viewer but flag stale.
+      state.viewer = { ...(state.viewer || {}), note: "文件已不在会话文件索引中（可能已删除）" };
+      renderViewer();
+    }
+  } catch { /* index refresh is best-effort */ }
+}
+function scheduleRefreshFiles() {
+  clearTimeout(state.filesTimer);
+  state.filesTimer = setTimeout(refreshFilesNow, 250);
+}
+
+async function switchSession(id) {
+  if (!id || id === state.sessionId) return;
+  if (state.busy) { toast("当前有任务在运行，先停止后再切换会话"); return; }
+  setConn("切换中…");
+  try {
+    const r = await api("/api/session/switch", { id });
+    state.activeFile = null; state.viewer = null; switchInspectorTab("files");
+    applySnapshot(r.snapshot, { replaceChat: true });
+    clearBanner();
+    setConn("已连接", "ok");
+  } catch (e) { showBanner(`切换会话失败：${e.message}`); setConn("已连接", "ok"); }
+}
+
+async function newSession() {
+  if (state.busy) { toast("当前有任务在运行，先停止后再新建会话"); return; }
+  setConn("新建会话…");
+  try {
+    const r = await api("/api/session/new", {});
+    state.activeFile = null; state.viewer = null; switchInspectorTab("files");
+    applySnapshot(r.snapshot, { replaceChat: true });
+    clearBanner(); setConn("已连接", "ok");
+  } catch (e) { showBanner(`新建会话失败：${e.message}`); setConn("已连接", "ok"); }
+}
+
+function applySnapshot(snap, { replaceChat = true } = {}) {
+  if (!snap) return;
+  if (snap.workspace) state.workspace = snap.workspace;
+  if (snap.sessionId) state.sessionId = snap.sessionId;
+  if (Array.isArray(snap.sessions)) state.sessions = snap.sessions;
+  if (Array.isArray(snap.files)) state.files = snap.files;
+  if (snap.status) state.status = snap.status;
+  if (snap.status?.context) state.context = snap.status.context;
+  if (Array.isArray(snap.history)) state.history = snap.history;
+  state.busy = !!snap.busy;
+  state.queryId = snap.queryId || null;
+  state.pendingPermissions = Array.isArray(snap.pendingPermissions) ? snap.pendingPermissions : [];
+  state.pendingAsks = Array.isArray(snap.pendingAsks) ? snap.pendingAsks : [];
+  if (replaceChat) {
+    state.chat = chatFromHistory(snap.history || []);
+    state.liveAssistant = null;
+    state.toolById.clear();
+  }
+  renderSidebar(); renderStatus(); renderChat(); renderFiles(); renderViewer(); updateComposer(); renderModal();
+}
+
+// ---- permission / ask modals ------------------------------------------------
+function fallbackSummary(req) {
+  const args = req.args && typeof req.args === "object" ? req.args : {};
+  let target = "";
+  if (typeof args.command === "string") target = args.command;
+  else if (typeof args.path === "string") target = args.path;
+  else if (typeof args.url === "string") target = args.url;
+  else { try { target = JSON.stringify(args); } catch { target = String(args); } }
+  target = shorten(target, 220);
+  return {
+    tool: req.tool, title: `Permission: ${String(req.tool || "tool").replace(/^ouroboros_/, "")}`,
+    risk: req.caution ? "caution" : "dangerous",
+    summary: `${String(req.tool || "tool")}: ${target}`,
+    target, details: [], preview: null, caution: req.caution || null,
+    explicitOnly: !!req.explicitOnly, truncated: false, redacted: false,
+  };
+}
+
+function clearCountdown() { clearInterval(state.countdownTimer); state.countdownTimer = null; }
+
+function closeModal() { clearCountdown(); $("modal-root").replaceChildren(); }
+
+function activePermission() { return state.pendingPermissions[0] || null; }
+function activeAsk() { return state.pendingAsks[0] || null; }
+
+function renderModal() {
+  const root = $("modal-root");
+  clearCountdown();
+  root.replaceChildren();
+  const req = activePermission();
+  if (req) return renderPermissionModal(req);
+  const ask = activeAsk();
+  if (ask) return renderAskModal(ask);
+  return undefined;
+}
+
+function renderPermissionModal(req) {
+  const s = req.summary || fallbackSummary(req);
+  const explicitOnly = !!(req.explicitOnly ?? s.explicitOnly);
+  const root = $("modal-root");
+  const countdown = h("span", { class: "countdown", id: "perm-countdown" });
+  const buttons = [];
+  const finish = async (allow, scope) => {
+    buttons.forEach((b) => { b.disabled = true; });
+    try {
+      await api("/api/permission", { id: req.id, allow, scope });
+      state.pendingPermissions = state.pendingPermissions.filter((p) => p.id !== req.id);
+      renderModal();
+      if (!allow) toast("已拒绝该工具调用");
+    } catch (e) { buttons.forEach((b) => { b.disabled = false; }); toast(`提交失败：${e.message}`); }
+  };
+  const deny = h("button", { class: "btn-deny", text: "拒绝（Esc）", onclick: () => finish(false) });
+  const once = h("button", { class: "btn-allow", text: "允许一次", onclick: () => finish(true, "one-shot") });
+  buttons.push(deny, once);
+  const foot = h("div", { class: "modal-foot" }, countdown, h("span", { class: "spacer" }), deny, once);
+  if (!explicitOnly) {
+    const sess = h("button", { class: "btn-allow session", text: "本会话允许此工具", onclick: () => finish(true, "session") });
+    const all = h("button", { class: "btn-allow all", text: "本会话全部允许", onclick: () => finish(true, "all") });
+    buttons.push(sess, all);
+    foot.append(sess, all);
+  }
+  const body = h("div", { class: "modal-body" });
+  if (s.caution || req.caution) body.append(h("div", { class: "caution-box", text: `⚠ ${s.caution || req.caution}` }));
+  if (explicitOnly) body.append(h("div", { class: "explicit-box", text: "此操作被 caution 策略标记：必须每次明确批准，不能“本会话始终允许”。" }));
+  if (s.target) {
+    body.append(h("div", { class: "target-label", text: s.risk === "caution" ? "需要确认的目标" : "目标" }));
+    body.append(h("div", { class: "target-box", text: s.target }));
+  }
+  if (Array.isArray(s.details) && s.details.length) {
+    const dl = h("dl", { class: "detail-grid" });
+    for (const d of s.details) { dl.append(h("dt", { text: d.label }), h("dd", { text: d.value })); }
+    body.append(dl);
+  }
+  if (s.preview) body.append(h("pre", { class: "modal-preview", text: s.preview }));
+  if (s.redacted || s.truncated) body.append(h("div", { class: "viewer-note", text: `${s.redacted ? "敏感字段已脱敏。" : ""}${s.truncated ? "预览已截断。" : ""}` }));
+  const dialog = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": "权限确认" },
+    h("div", { class: "modal-head" },
+      h("div", {}, h("div", { class: "modal-title", text: s.title || "需要权限" }), h("div", { class: "modal-sub", text: s.summary || String(req.tool || "") })),
+      h("span", { class: `risk-badge ${s.risk === "caution" ? "caution" : "dangerous"}`, text: s.risk === "caution" ? "CAUTION" : "DANGEROUS" }),
+    ),
+    body, foot,
+  );
+  root.append(h("div", { class: "modal-mask" }, dialog));
+  const expiresAt = Number(req.expiresAt) || Date.now() + 120_000;
+  const tick = () => {
+    const left = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+    countdown.textContent = left > 0 ? `${left}s 后自动拒绝` : "已超时，等待拒绝…";
+  };
+  tick();
+  state.countdownTimer = setInterval(tick, 500);
+}
+
+function renderAskModal(req) {
+  const root = $("modal-root");
+  const questions = Array.isArray(req.questions) ? req.questions : [];
+  const controls = [];
+  const body = h("div", { class: "modal-body" });
+  if (req.context) body.append(h("div", { class: "note-row", text: String(req.context) }));
+  for (const q of questions) {
+    const options = Array.isArray(q.options) ? q.options : [];
+    const wrap = h("div", { class: "ask-q" });
+    wrap.append(h("label", { text: q.question || q.id || "问题" }));
+    if (options.length) {
+      const sel = h("select", { "aria-label": q.question || "选项" }, h("option", { value: "", text: "请选择…" }));
+      options.forEach((o, i) => sel.append(h("option", { value: String(i), text: String(o) })));
+      const ta = h("textarea", { rows: "2", placeholder: "补充或自定义回答（可选）" });
+      wrap.append(sel, ta);
+      controls.push({ q, sel, ta, options });
+    } else {
+      const ta = h("textarea", { rows: "3", placeholder: "输入回答" });
+      wrap.append(ta);
+      controls.push({ q, sel: null, ta, options });
+    }
+    body.append(wrap);
+  }
+  const finish = async (cancelled) => {
+    let answers = [];
+    if (!cancelled) {
+      for (const c of controls) {
+        const custom = c.ta.value.trim();
+        const idx = c.sel && c.sel.value !== "" ? Number(c.sel.value) : -1;
+        const answer = custom || (idx >= 0 ? String(c.options[idx]) : "");
+        if (!answer) { toast("请回答每个问题，或选择跳过"); return; }
+        answers.push({ id: c.q.id || "q", answer, ...(idx >= 0 && !custom ? { optionIndex: idx } : {}) });
+      }
+    }
+    try {
+      await api("/api/ask", cancelled ? { id: req.id, cancelled: true } : { id: req.id, answers });
+      state.pendingAsks = state.pendingAsks.filter((a) => a.id !== req.id);
+      renderModal();
+    } catch (e) { toast(`提交失败：${e.message}`); }
+  };
+  const skip = h("button", { class: "btn-deny", text: "跳过（Esc）", onclick: () => finish(true) });
+  const submit = h("button", { class: "btn-allow", text: "提交回答", onclick: () => finish(false) });
+  const dialog = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": "Agent 提问" },
+    h("div", { class: "modal-head" }, h("div", {}, h("div", { class: "modal-title", text: "Agent 需要你回答" }), h("div", { class: "modal-sub", text: "模型调用 ask_user 等待你的输入" }))),
+    body,
+    h("div", { class: "modal-foot" }, h("span", { class: "spacer" }), skip, submit),
+  );
+  root.append(h("div", { class: "modal-mask" }, dialog));
+}
+
+// ---- notifications ----------------------------------------------------------
+function notifyHidden(title, body) {
+  if (isElectron || !document.hidden) return;
+  try {
+    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      new Notification(title, { body: shorten(body, 180) });
+    }
+  } catch { /* notification is best-effort */ }
+}
+
+function setupNotificationButton() {
+  const btn = $("enable-notifications");
+  if (isElectron || typeof Notification === "undefined") { btn.hidden = true; return; }
+  btn.hidden = Notification.permission !== "default";
+  btn.onclick = async () => {
+    try { await Notification.requestPermission(); } catch { /* denied */ }
+    btn.hidden = true;
+  };
+}
+
+// ---- engine events ----------------------------------------------------------
+function handleEngineEvent(ev) {
+  if (!ev || typeof ev !== "object") return;
+  switch (ev.type) {
+    case "ready":
+      if (ev.sessionId) state.sessionId = String(ev.sessionId);
+      renderSidebar();
+      break;
+    case "history":
+      state.history = Array.isArray(ev.messages) ? ev.messages : [];
+      if (!state.busy) {
+        state.chat = chatFromHistory(state.history);
+        state.liveAssistant = null;
+        state.toolById.clear();
+        renderChat();
+      }
+      break;
+    case "session_list":
+      state.sessions = Array.isArray(ev.sessions) ? ev.sessions : [];
+      renderSidebar();
+      break;
+    case "files":
+      state.files = Array.isArray(ev.files) ? ev.files : [];
+      renderFiles();
+      break;
+    case "status":
+      state.status = ev;
+      if (ev.context) state.context = ev.context;
+      renderStatus();
+      break;
+    case "usage":
+      state.usage = ev;
+      if (typeof ev.ctxUsage === "number") state.context = { ctxUsage: ev.ctxUsage, ctxWin: ev.ctxWin || state.context?.ctxWin || 0 };
+      renderStatus();
+      break;
+    case "context":
+      state.context = ev;
+      renderStatus();
+      break;
+    case "state":
+      if (ev.state === "idle") { state.busy = false; state.queryId = null; updateComposer(); }
+      renderStatus();
+      break;
+    case "text_delta":
+      appendAssistantDelta(ev.delta);
+      break;
+    case "tool_use_start": {
+      finishLiveAssistant();
+      const item = { kind: "tool", key: nextKey(), id: ev.id, name: ev.name || "tool", args: null, output: undefined, success: undefined, running: true };
+      state.toolById.set(ev.id, item);
+      state.chat.push(item);
+      renderChat();
+      scrollChatIfNearBottom(true);
+      break;
+    }
+    case "tool_use_stop": {
+      const item = state.toolById.get(ev.id);
+      if (item) { item.args = ev.args ?? ev.parsedArgs ?? null; item.name = ev.name || item.name; renderChat(); }
+      break;
+    }
+    case "tool_result": {
+      let item = state.toolById.get(ev.toolCallId);
+      if (!item) {
+        item = { kind: "tool", key: nextKey(), id: ev.toolCallId, name: ev.name || ev.fqn || "tool", args: null, running: false };
+        state.toolById.set(ev.toolCallId, item);
+        state.chat.push(item);
+      }
+      item.name = ev.name || ev.fqn || item.name;
+      item.success = !!ev.success;
+      item.output = ev.success ? ev.output : (ev.error || ev.output || "failed");
+      item.running = false;
+      renderChat();
+      scrollChatIfNearBottom();
+      scheduleRefreshFiles();
+      break;
+    }
+    case "file_written":
+      scheduleRefreshFiles();
+      if (state.activeFile && state.activeFile.path === ev.path) {
+        // Re-open after the batch settles, not for every intermediate event.
+        clearTimeout(state.filesTimer);
+        state.filesTimer = setTimeout(() => { if (state.activeFile) openFile(state.activeFile); }, 450);
+      }
+      break;
+    case "permission_request":
+      if (!state.pendingPermissions.some((p) => p.id === ev.id)) state.pendingPermissions.push(ev);
+      renderModal(); renderSidebar();
+      notifyHidden("Ouroboros — 需要权限", (ev.summary?.title || ev.tool || "permission") + (ev.summary?.target ? `：${ev.summary.target}` : ""));
+      break;
+    case "permission_resolved":
+      state.pendingPermissions = state.pendingPermissions.filter((p) => p.id !== ev.id);
+      renderModal();
+      break;
+    case "permission_timeout":
+      state.pendingPermissions = state.pendingPermissions.filter((p) => p.id !== ev.id);
+      renderModal(); toast("权限请求超时，已自动拒绝");
+      break;
+    case "ask_request":
+      if (!state.pendingAsks.some((a) => a.id === ev.id)) state.pendingAsks.push(ev);
+      renderModal();
+      notifyHidden("Ouroboros — 需要你的回答", ev.questions?.[0]?.question || "Agent 在等待你的输入");
+      break;
+    case "ask_timeout":
+      state.pendingAsks = state.pendingAsks.filter((a) => a.id !== ev.id);
+      renderModal();
+      break;
+    case "done": {
+      finishLiveAssistant(ev.text);
+      const wasBusy = state.busy;
+      state.busy = false; state.queryId = null;
+      if (ev.cancelled) state.chat.push({ kind: "note", key: nextKey(), text: "已停止本轮运行。" });
+      renderChat(); renderSidebar(); updateComposer(); renderStatus();
+      scheduleRefreshFiles();
+      api("/api/status").then((r) => { if (r.status) { state.status = r.status; if (r.status.context) state.context = r.status.context; renderStatus(); } }).catch(() => {});
+      api("/api/sessions").then((r) => { if (Array.isArray(r.sessions)) { state.sessions = r.sessions; renderSidebar(); } }).catch(() => {});
+      if (wasBusy) notifyHidden("Ouroboros — 已完成", ev.text || "本轮运行结束");
+      break;
+    }
+    case "error": {
+      state.chat.push({ kind: "note", key: nextKey(), text: `⚠ ${ev.message || "engine error"}` });
+      renderChat();
+      if (state.busy && (!ev.id || ev.id === state.queryId)) { state.busy = false; state.queryId = null; finishLiveAssistant(); }
+      updateComposer(); renderStatus();
+      showBanner(ev.message || "engine error");
+      break;
+    }
+    case "notify":
+      toast(ev.message || "notify");
+      notifyHidden("Ouroboros", ev.message || "通知");
+      break;
+    default:
+      break;
+  }
+}
+
+function connectEvents() {
+  let es;
+  try { es = new EventSource(`/events?token=${encodeURIComponent(TOKEN)}`); }
+  catch (e) { setConn(`SSE 不可用：${e.message}`, "bad"); return; }
+  es.onopen = () => { state.connected = true; setConn("已连接（本地）", "ok"); };
+  es.onmessage = (msg) => {
+    let data;
+    try { data = JSON.parse(msg.data); } catch { return; }
+    if (data.kind === "snapshot") {
+      if (!state.busy || !data.snapshot?.busy) applySnapshot(data.snapshot, { replaceChat: !state.busy });
+      else { state.sessions = data.snapshot.sessions || state.sessions; state.status = data.snapshot.status || state.status; renderSidebar(); renderStatus(); }
+    } else if (data.kind === "event") {
+      handleEngineEvent(data.event);
+    } else if (data.kind === "engine_exit") {
+      state.busy = false; state.queryId = null;
+      if (data.snapshot) state.sessions = data.snapshot.sessions || state.sessions;
+      setConn("engine 已退出", "bad");
+      showBanner("engine 进程已退出，可切换会话或刷新重连。");
+      renderSidebar(); updateComposer(); renderStatus();
+    }
+  };
+  es.onerror = () => { state.connected = false; setConn("连接中断，重连中…", "bad"); };
+  state.sse = es;
+}
+
+// ---- actions ----------------------------------------------------------------
+async function sendMessage() {
+  const input = $("input");
+  const text = input.value.trim();
+  if (!text || state.busy) return;
+  const id = `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  state.chat.push({ kind: "user", key: nextKey(), text });
+  state.busy = true; state.queryId = id; state.queryStartedAt = Date.now();
+  state.liveAssistant = null;
+  input.value = "";
+  clearBanner();
+  renderChat(); updateComposer(); renderStatus(); scrollChatIfNearBottom(true);
+  try {
+    const r = await api("/api/query", { text, id });
+    if (r.id) state.queryId = r.id;
+  } catch (e) {
+    state.busy = false; state.queryId = null;
+    showBanner(`发送失败：${e.message}`);
+    updateComposer(); renderStatus();
+  }
+}
+
+async function cancelRun() {
+  try { await api("/api/cancel", {}); toast("已请求停止…"); }
+  catch (e) { toast(`取消失败：${e.message}`); }
+}
+
+async function refreshSessions() {
+  try {
+    const r = await api("/api/sessions");
+    state.sessions = r.sessions || [];
+    renderSidebar();
+  } catch (e) { toast(`刷新会话失败：${e.message}`); }
+}
+
+async function boot() {
+  setupNotificationButton();
+  $("input").addEventListener("input", updateComposer);
+  $("input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMessage(); }
+  });
+  $("send-btn").onclick = sendMessage;
+  $("cancel-btn").onclick = cancelRun;
+  $("new-session").onclick = newSession;
+  $("refresh-sessions").onclick = refreshSessions;
+  $("refresh-files").onclick = refreshFilesNow;
+  document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => switchInspectorTab(b.dataset.view); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const req = activePermission();
+    if (req) {
+      e.preventDefault();
+      api("/api/permission", { id: req.id, allow: false }).then(() => {
+        state.pendingPermissions = state.pendingPermissions.filter((p) => p.id !== req.id);
+        renderModal();
+      }).catch((err) => toast(err.message));
+      return;
+    }
+    const ask = activeAsk();
+    if (ask) {
+      e.preventDefault();
+      api("/api/ask", { id: ask.id, cancelled: true }).then(() => {
+        state.pendingAsks = state.pendingAsks.filter((a) => a.id !== ask.id);
+        renderModal();
+      }).catch((err) => toast(err.message));
+    }
+  });
+  renderChat(); renderStatus(); renderFiles(); renderViewer(); updateComposer();
+  try {
+    const snap = await api("/api/snapshot");
+    if (snap.workspace) state.workspace = snap.workspace;
+    applySnapshot(snap, { replaceChat: true });
+    connectEvents();
+  } catch (e) {
+    setConn("连接失败", "bad");
+    showBanner(`无法连接本地桌面服务：${e.message}`);
+  }
+}
+
+boot();

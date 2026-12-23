@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 30
     env:
       CI: "1"
+      # Desktop bridge tests run under plain Node; no Electron GUI binary needed in CI.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -49,6 +51,8 @@ jobs:
         run: npm run test:coverage
         env:
           OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci
+      - name: Desktop bridge/API tests
+        run: npm run test:desktop
       # Short deterministic soak on every push: catches history/memory/telemetry
       # regressions without network or API keys. The nightly workflow runs 500.
       - run: npm run test:soak
@@ -73,6 +77,7 @@ jobs:
     timeout-minutes: 30
     env:
       CI: "1"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -95,6 +100,8 @@ jobs:
       - run: npm run test:tests2
         env:
           OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci-linux
+      - name: Desktop bridge/API tests
+        run: npm run test:desktop
       - run: npm run test:soak
         env:
           OUROBOROS_SOAK_TURNS: "60"

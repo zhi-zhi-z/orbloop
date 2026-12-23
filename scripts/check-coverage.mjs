@@ -72,6 +72,9 @@ export const THRESHOLDS = {
   "src/security/permission-ask.ts": { lines: 65, branches: 80, functions: 90 },
   "src/runtime/tool-handlers.ts": { lines: 90, branches: 55, functions: 95 },
   "src/session/control.ts": { lines: 75, branches: 50, functions: 90 },
+  // v1.25 desktop protocol/review modules.
+  "src/security/permission-summary.ts": { lines: 85, branches: 70, functions: 80 },
+  "src/session/file-diff.ts": { lines: 90, branches: 80, functions: 90 },
   // Experimental / not-production-recommended surfaces: low baseline gates so
   // coverage cannot silently regress while the README flags them explicitly.
   "src/mcp/client.ts": { lines: 85, branches: 60, functions: 90 },

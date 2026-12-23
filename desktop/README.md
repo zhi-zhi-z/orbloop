@@ -1,0 +1,48 @@
+# Ouroboros Desktop MVP
+
+A small first-party desktop client for supervising the existing agent engine. It drives `src/engine.ts` over the JSONL protocol; it does **not** reimplement the agent loop or import `repl.ts` into the renderer.
+
+## Run
+
+```bash
+# 1. local web mode (opens the default browser; tokenized localhost URL)
+npm run desktop
+# or headless/printing the URL only:
+node desktop/server.mjs --workspace "D:/path/to/project"
+
+# 2. native window + tray + OS notifications
+npm run desktop:electron -- --workspace "D:/path/to/project"
+
+# tests (real engine child with deterministic test providers)
+npm run test:desktop
+```
+
+- `--workspace <dir>` (or `OUROBOROS_DESKTOP_WORKSPACE`) selects the project/workspace; it defaults to the current directory. Config/API keys come from the environment / `.env` as in the CLI (run from the repo root or set the usual env vars).
+- `--port 0` picks a random loopback port; the server binds `127.0.0.1` and prints a per-launch tokenized URL. The token is required for the page, SSE and all `/api/*` requests.
+- `desktop:web` / `npm run desktop` needs no Electron binary. `desktop:electron` uses the Electron devDependency; `desktop/launch-electron.mjs` removes a host `ELECTRON_RUN_AS_NODE` variable so the GUI actually opens. In CI, `ELECTRON_SKIP_BINARY_DOWNLOAD=1` is used because only the Node-side bridge tests run there.
+- Closing the Electron window hides it to the tray; the engine keeps running so a background query can finish and notify. Tray → **退出** or process exit actually stops the child. In browser mode, keep the browser page open (notifications also require the page to be open and notification permission).
+
+## What is in the MVP
+
+- **Chat stream**: `text_delta`, tool cards with arguments/results, cancel, history replay on resume/switch, text-only safe rendering (no `innerHTML` for model/server content).
+- **Readable permission dialog**: title, risk badge, target, caution reason, details, bounded preview, countdown to expiry; **Deny (default) / Allow once**, plus session/all scopes only when not `explicitOnly`; Esc = deny. `permission_timeout`/`permission_resolved` close the dialog; no auto-approval. `ask_request` gets its own question/options modal with Skip.
+- **File review**: changed-files list (`session_files` + live `file_written`); click a file for a session baseline unified diff (captured for direct write/edit/rm, including non-git folders), else `git diff`, else bounded current-file preview (`file_preview`; images as data URLs, binary/missing states). Baseline is in-memory only (lost on engine restart) — after restart git diff/preview remain, otherwise the UI says no baseline. No file restore/undo.
+- **Sessions**: list from `session_list`, new session, switch sessions (`continue <id>` + pinned `OUROBOROS_SESSION_ID` so the same id and transcript are reused; a switch is refused while a query is running). One active session per window.
+- **Status bar**: model provider/name, cumulative/last tokens, context occupancy bar (`ctxUsage/ctxWin`), daily cost/limit, permission mode, busy/queued state. Refreshed by `status` + live `usage/context/state` events.
+- **Away notifications**: Electron main sends an OS notification on completion/error/permission-needed/ask-needed when the window is unfocused/minimized; click focuses the window. Browser mode uses the Web Notifications API when the page is hidden and permission is granted. Notifications never auto-approve a permission.
+- **Freeze scope**: no settings platform, KB/skills/workflows/groups editors, mobile/cloud/multi-user, auto-update/signing, remote access, new tools or channels. See `docs/desktop-mvp-plan.md` for the scope and gaps.
+
+## Safety notes
+
+- Local only: HTTP server binds `127.0.0.1`; random token; page/API/SSE authenticated; CSP restricts scripts to self and images to self/data; Electron uses `contextIsolation`, no `nodeIntegration`, blocks navigation/window-open, and disallows remote content.
+- Permission dialogs show a **redacted, bounded summary** (`security/permission-summary.ts`) — raw args are kept out of the display; `explicitOnly` (caution-confirm) never offers "always allow all". All decisions still pass through the engine's central permission/JIT gates.
+- Background runs still obey `ask` mode: if a permission is needed while you are away, the app notifies you, waits up to the engine timeout (120s default), then **denies** and the run continues with the blocked result. Do not use `bypass` to make unattended runs "just work".
+- The engine child is owned by the desktop process. If the app is fully quit (tray Quit / killed), runs stop; use the CLI/daemon if you need true detached background jobs.
+
+## Files
+
+- `bridge.mjs` — `EngineBridge`: spawn/resume/switch engine children, event ring, request helpers, session/files/status/file-op methods.
+- `server.mjs` — tokenized local HTTP + SSE server and CLI entry.
+- `renderer/` — `index.html`, `styles.css`, `app.js` (plain DOM, no build).
+- `electron-main.cjs`, `preload.cjs`, `launch-electron.mjs`, `assets/icon.png` — native shell, tray and OS notifications.
+- `tests/desktop.test.mjs` — auth/snapshot/chat/status/preview/new-switch and permission/file_diff API integration against the real engine child.

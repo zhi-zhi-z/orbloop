@@ -92,3 +92,21 @@ test("askLocked serializes concurrent prompts through _permChain", async () => {
   assert.deepEqual(order, [0, 1]);
   assert.ok(state._permChain instanceof Promise);
 });
+
+test("desktop delegate receives caution + explicitOnly for the readable permission dialog", async () => {
+  const { state } = makeState();
+  state.services.config.security.cautionPolicy = "confirm";
+  let seen: { caution?: string; explicitOnly?: boolean } | null = null;
+  state.services.permissionDelegate = async (_tool: string, _args: any, caution?: string, explicitOnly?: boolean) => {
+    seen = { caution, explicitOnly };
+    return true;
+  };
+  const asker = createPermissionAsker(deps(state, new Map()));
+  assert.equal(await asker.ask("ouroboros_bash", { command: "rm x" }, null, "recursive delete inside workspace"), true);
+  assert.equal(seen!.caution, "recursive delete inside workspace");
+  assert.equal(seen!.explicitOnly, true);
+  seen = null;
+  assert.equal(await asker.ask("ouroboros_write", { path: "a" }), true);
+  assert.equal(seen!.caution, undefined);
+  assert.equal(seen!.explicitOnly, false);
+});

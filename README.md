@@ -33,7 +33,7 @@ CLI-native AI agent with full terminal integration. Built with TypeScript, runs 
 | **Recipes 自动学习**（[recipes/auto-learn.ts](src/recipes/auto-learn.ts)、[recipes/session-learn.ts](src/recipes/session-learn.ts)、[recipes/recipe-save.ts](src/recipes/recipe-save.ts)） | 自动生成/更新的 workflow 属于模型产物；session-learn 覆盖低、默认关闭/按需启用 | 人工审查生成的 recipe；不要让其自动执行写入/外发步骤；生产环境关闭自动学习 |
 
 
-**Current release: v1.24.3 — robustness patch（打磨周期内，不新增功能）.** 在 v1.24.1/v1.24.2 的四项不变量修复之上：WeChat 也走单向只读 latch、权限策略只剩 canonical 一份；`reportError` 相同错误合并去重、非 git 目录 `git diff` 不再刷 stderr；新增零依赖 explicit-`any` AST 审计（`audit:any`，464 基线 / 新增即失败）。Release notes / 升级注意见 [CHANGELOG.md](CHANGELOG.md)。
+**Current release: v1.25.0 — Desktop MVP（首个官方桌面客户端；产品新功能冻结只对桌面 MVP 开窗）.** 在既有 `src/engine.ts` JSONL 协议上新增本地 tokenized server + SSE 桥、会话列表/切换、流式聊天与工具卡片、**可读权限确认**（title/risk/target/caution/preview/倒计时；`explicitOnly` 不提供始终允许）、**非 git 也能看的 write/edit/rm 基线 diff** 与 git/preview 回退、模型/token/上下文/费用状态栏、Electron 托盘与后台完成/权限通知。最小可用范围、明确非目标与残余缺口见 [desktop/README.md](desktop/README.md) 与 [docs/desktop-mvp-plan.md](docs/desktop-mvp-plan.md)；细节见 [CHANGELOG.md](CHANGELOG.md)。
 
 **从这里开始：** [安全边界（先读）](#安全边界先读--security-boundary--read-first) · [非生产推荐清单](#非生产推荐--experimental-not-production-recommended) · [Quick Start](#quick-start) · [内置工具](#built-in-tools) · [权限模式](#permission-modes--local-config-ui) · [Testing / 维护者](#testing-ci--observability) · [Changelog](CHANGELOG.md)
 
@@ -74,6 +74,21 @@ ourob
 ```
 
 **前置条件：** Node.js >= 22.0.0
+
+---
+
+## Desktop MVP (v1.25.0)
+
+```bash
+npm run desktop                  # 本地 web 桌面（打开默认浏览器，127.0.0.1 + 每次启动随机 token）
+npm run desktop:electron         # Electron 窗口 + 托盘 + 系统通知（需已安装 Electron 二进制）
+npm run test:desktop             # 真实 engine 子进程的 bridge/server 集成测试（2 条，无需 Electron GUI）
+npm run desktop:electron -- --workspace "D:/path/to/project"
+```
+
+六项最小能力：**聊天流**（streaming text + 工具卡片/结果 + 取消）、**看得清的权限确认**（风险/目标/谨慎原因/预览/倒计时 + Deny 默认 + Allow once；Esc=拒绝）、**改动可审阅**（改动文件列表 + 会话基线 diff / git diff / 预览）、**会话列表与切换**（`continue` + pinned `OUROBOROS_SESSION_ID`，运行中拒绝切换）、**状态栏**（模型/token/上下文占用/费用/权限模式/忙碌状态）、**不在键盘前的通知**（Electron 未聚焦/最小化时完成、权限、提问通知；不自动批准）。Windows/Linux CI 都跑 bridge/server 测试；Electron GUI 不进入 CI。
+
+边界与未做：只本地 `127.0.0.1` + token + CSP/contextIsolation；**不**做文件恢复/撤销、设置平台、KB/群组/工作流编辑器、移动/云端/多用户、自动更新/签名、远程访问或新工具/通道。后台运行依赖桌面进程/tray 存活；`ask` 模式下无人应答的权限会在 120s 超时后**拒绝**（可 `OUROBOROS_PERMISSION_TIMEOUT_MS` 覆盖，范围 200ms–10min，测试用）。write/edit/rm 的 pre-image 仅内存、进程重启丢失；bash 的非 git 改动只能看当前预览/git diff；切换会话会重启 engine 子进程并重放 transcript。详见 [desktop/README.md](desktop/README.md)。
 
 ---
 
@@ -497,9 +512,9 @@ OUROBOROS_SOAK_GROUP_CYCLES=50 npm run test:soak:groups
 OUROBOROS_SOAK_REPORT=soak-report.json OUROBOROS_SOAK_GROUP_REPORT=soak-groups-report.json npm run test:soak
 ```
 
-- **CI** (`.github/workflows/test.yml`): **Windows + Linux** jobs on every push/PR. Windows: typecheck, `audit:imports`, dead:check, empty-catch ratchet, legacy tests, **`test:coverage` with per-module gates**, 60-turn loop soak + 20 3-member group cycles; soak artifacts uploaded. Linux: typecheck, imports, dead, ratchet, legacy, tests2, 60-turn/20-cycle soak (no coverage). Nightly (`soak.yml`): 500-turn soak + coverage + mutation. Coverage gates therefore run on PRs, not only nightly.
+- **CI** (`.github/workflows/test.yml`): **Windows + Linux** jobs on every push/PR. Windows: typecheck, `audit:imports`, dead:check, empty-catch ratchet, `audit:any`, legacy tests, **`test:coverage` with per-module gates**, `test:desktop`, 60-turn loop soak + 20 3-member group cycles; soak artifacts uploaded. Linux: typecheck, imports, dead, ratchet, any, legacy, tests2, `test:desktop`, 60-turn/20-cycle soak (no coverage). Electron binary download is skipped in CI (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`) because only Node-side desktop bridge tests run there. Nightly (`soak.yml`): 500-turn soak + coverage + mutation.
 - **Nightly soak** (`.github/workflows/soak.yml`): 500 scripted turns + 50 3-member group cycles (150 turns) at 03:00 UTC, plus manual `workflow_dispatch` with a custom turn count; also runs `npm run test:coverage` (with per-module gates), `npm run test:mutation`, and uploads the coverage report artifact.
-- **Coverage baseline** (2026-12-23, `tests2` **546 tests** on v1.24.3; 0 skipped): **83.20% lines / 75.61% branches / 83.88% functions** overall; **65 per-module gates** — includes `repl.ts` (ratchet floor 60/65/70; actual 65.62/76.55/87.25; 1929 lines), `engine.ts` subprocess coverage (70/35/60; 77.88/42.17/70.58), `mcp/output.ts` (85/70/85; paging/cache), the extracted `tui/render`, `tools/output`, `security/permission-ask`, `runtime/tool-handlers`, `session/control`, and low-baseline gates for experimental wechat/mcp/skills/recipes modules. Per-module table and test inventory: [tests2/README.md](tests2/README.md). `npm run typecheck` checks `src` + tests via `tsconfig.tests.json`; `npm run dead:check` is a blocking knip check; `npm run audit:catches` is a blocking empty-catch ratchet (baseline **1** — only reportError's self-guard; previously 65); `npm run audit:any` is a zero-dependency AST explicit-`any` ratchet (baseline **464 occurrences / 61 files**; existing debt warn-equivalent, any new occurrence fails; no ESLint stack); `npm run audit:imports` is a blocking unused-import check (0 findings); mutation 11/11; legacy 15/15; soak 120+20. `error-report.ts` full-run coverage is 86.31/94.64/60 (standalone 100/95/100; c8 multi-child merge drops helper paths); gate 80/75/55.
+- **Coverage baseline** (2026-12-23, `tests2` **574 tests** on v1.25.0; 0 skipped; plus **2** desktop bridge/server tests): **83.72% lines / 76.13% branches / 84.19% functions** overall; **67 per-module gates** — includes `repl.ts` (ratchet floor 60/65/70; actual 66.61/75.4/87.25), `engine.ts` subprocess coverage (70/35/60; 81.16/47.51/76.47), `mcp/output.ts` (85/70/85; paging/cache), new `security/permission-summary.ts` (85/70/80; 93.04/80/87.5), new `session/file-diff.ts` (90/80/90; 95.31/88.34/95.65), the extracted `tui/render`, `tools/output`, `security/permission-ask` (72.22/89.09/100), `runtime/tool-handlers`, `session/control`, and low-baseline gates for experimental wechat/mcp/skills/recipes modules. Per-module table and test inventory: [tests2/README.md](tests2/README.md). `npm run typecheck` checks `src` + tests via `tsconfig.tests.json`; `npm run dead:check` is a blocking knip check; `npm run audit:catches` is a blocking empty-catch ratchet (baseline **1** — only reportError's self-guard; previously 65); `npm run audit:any` is a zero-dependency AST explicit-`any` ratchet (baseline **464 occurrences / 61 files**; existing debt warn-equivalent, any new occurrence fails; no ESLint stack); `npm run audit:imports` is a blocking unused-import check (0 findings); mutation 11/11; legacy 15/15; soak 120+20. `error-report.ts` full-run coverage is 86.31/94.64/60 (standalone 100/95/100; c8 multi-child merge drops helper paths); gate 80/75/55.
 - **Runtime telemetry**: `/metrics` prints LLM calls/tokens/cache hit, tool success/latency, compression triggers, errors, heap and audit ring stats.
 - **Cross-instance metrics**: each instance publishes a small snapshot to `instances/<sessionId>/metrics.json` (every 10s, at turn end, and on exit; atomic rename, counters + bounded latency samples, never audit payloads/prompts). `/api/metrics` is now an **aggregate view**: self in-memory metrics + live instances (liveness from `instances/<id>.json` heartbeat), with stale/exited instances listed separately and excluded from the aggregate unless `?includeStale=1`. Percentiles are recomputed from merged samples; rates/cache hit from summed numerators/denominators. `?scope=self` keeps the old flat single-instance shape. Dead snapshots older than 24h are pruned; inbox files are untouched.
 - **Dynamic context budget**: the post-history dynamic block has a hard cap (default 6000 chars; `OUROBOROS_DYNAMIC_PROMPT_BUDGET`) using `packSections` priorities (group/inbox → resume → subtasks → memory → skills → failures → recent). Cuts carry a visible truncation mark; inbox shows the newest 20 messages and explicitly reports omitted older ones.

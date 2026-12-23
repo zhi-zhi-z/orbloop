@@ -1,0 +1,137 @@
+// Minimal Electron shell for the Ouroboros Desktop MVP. It starts the same
+// local-only server used by `npm run desktop` and loads it in a sandboxed
+// BrowserWindow. Closing the window hides to tray so a background run can
+// finish and notify; tray menu -> Quit actually stops the engine child.
+const { app, BrowserWindow, Notification, Tray, Menu, nativeImage, dialog } = require("electron");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+
+let win = null;
+let tray = null;
+let desktop = null;
+let isQuitting = false;
+let stopping = false;
+
+function workspaceArg() {
+  const args = process.argv.slice(1);
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--workspace" && args[i + 1]) return args[i + 1];
+    if (String(args[i]).startsWith("--workspace=")) return String(args[i]).slice("--workspace=".length);
+  }
+  return process.env.OUROBOROS_DESKTOP_WORKSPACE || process.cwd();
+}
+
+function focusWindow() {
+  if (!win) return;
+  try {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  } catch { /* window may be closing */ }
+}
+
+function notify(title, body) {
+  try {
+    if (typeof Notification.isSupported === "function" && !Notification.isSupported()) return;
+    if (win && win.isFocused() && !win.isMinimized()) return;
+    const n = new Notification({ title: String(title), body: String(body || "").replace(/\s+/g, " ").slice(0, 240) });
+    n.on("click", focusWindow);
+    n.show();
+  } catch { /* OS notification is best-effort */ }
+}
+
+function attachNotifications(bridge) {
+  bridge.on("event", (ev) => {
+    if (!ev || typeof ev !== "object") return;
+    const focused = !!win && win.isFocused() && !win.isMinimized();
+    if (ev.type === "done" && !focused) {
+      notify("Ouroboros — 已完成", ev.text || "本轮运行结束");
+    } else if (ev.type === "error" && !focused) {
+      notify("Ouroboros — 出错", ev.message || "engine error");
+    } else if (ev.type === "permission_request" && !focused) {
+      const s = ev.summary || {};
+      notify("Ouroboros — 需要权限", `${s.title || ev.tool || "permission"}${s.target ? `：${s.target}` : ""}`);
+    } else if (ev.type === "ask_request" && !focused) {
+      notify("Ouroboros — 需要你的回答", ev.questions?.[0]?.question || "Agent 在等待你的输入");
+    } else if (ev.type === "notify") {
+      notify("Ouroboros", ev.message || "通知");
+    }
+  });
+}
+
+function createTray() {
+  try {
+    const icon = nativeImage.createFromPath(path.join(__dirname, "assets", "icon.png"));
+    tray = new Tray(icon);
+    tray.setToolTip("Ouroboros — Desktop");
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: "显示 Ouroboros", click: focusWindow },
+      { type: "separator" },
+      { label: "退出", click: () => { isQuitting = true; app.quit(); } },
+    ]));
+    tray.on("click", focusWindow);
+  } catch { /* tray is optional; window + notifications still work */ }
+}
+
+async function createWindow() {
+  const { createDesktopServer } = await import(pathToFileURL(path.join(__dirname, "server.mjs")).href);
+  desktop = await createDesktopServer({ workspace: workspaceArg(), port: 0 });
+  attachNotifications(desktop.bridge);
+
+  win = new BrowserWindow({
+    width: 1460,
+    height: 900,
+    minWidth: 980,
+    minHeight: 640,
+    title: "Ouroboros — Desktop",
+    backgroundColor: "#0f1115",
+    icon: path.join(__dirname, "assets", "icon.png"),
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      webSecurity: true,
+    },
+  });
+  const allowedOrigin = new URL(desktop.url).origin;
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (event, url) => {
+    try { if (new URL(url).origin !== allowedOrigin) event.preventDefault(); }
+    catch { event.preventDefault(); }
+  });
+  win.on("close", (event) => {
+    if (!isQuitting) {
+      // Keep the app/tray alive so a background query can finish and notify.
+      event.preventDefault();
+      win.hide();
+    }
+  });
+  win.on("closed", () => { win = null; });
+  await win.loadURL(desktop.url);
+  createTray();
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => focusWindow());
+  app.whenReady().then(async () => {
+    try { app.setAppUserModelId("com.ouroboros.desktop"); } catch { /* not Windows */ }
+    try { await createWindow(); }
+    catch (err) {
+      try { dialog.showErrorBox("Ouroboros desktop failed to start", String(err?.stack || err)); } catch { /* no GUI */ }
+      app.exit(1);
+    }
+  });
+  app.on("window-all-closed", () => { /* tray/mac keep alive; use tray Quit */ });
+  app.on("activate", () => { focusWindow(); });
+  app.on("before-quit", (event) => {
+    if (stopping) return;
+    event.preventDefault();
+    isQuitting = true;
+    stopping = true;
+    Promise.resolve(desktop?.close?.()).catch(() => {}).finally(() => { app.quit(); });
+  });
+}

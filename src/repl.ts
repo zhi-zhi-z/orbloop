@@ -207,7 +207,7 @@ const askBudget = createAskTurnBudget(); // per-turn ask count/target cap (reset
 /** Decision returned by the permission delegate; mirrors the CLI y/a/A/n prompt. */
 /** Attach a decision callback for dangerous-tool prompts (desktop engine child).
  *  Without a delegate, the existing "non-interactive stdin → deny" fallback applies. */
-export function setPermissionDelegate(delegate: ((toolName: string, args: any) => Promise<PermissionDecision>) | null): void {
+export function setPermissionDelegate(delegate: ((toolName: string, args: any, caution?: string, explicitOnly?: boolean) => Promise<PermissionDecision>) | null): void {
   runtimeState.services.permissionDelegate = delegate;
 }
 

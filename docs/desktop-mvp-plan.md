@@ -1,6 +1,6 @@
 # Desktop MVP plan — freeze features, make the agent usable to supervise
 
-Status: **analysis / proposal (v1.24.3)**. No desktop code is in this repository yet; `src/engine.ts` is the JSONL child protocol and `src/engine/api.ts` is its API layer. This document is the scope boundary for the next phase.
+Status: **implemented in v1.25.0** (the analysis below is kept as the scope boundary; see "Implementation record" at the end for what landed, deltas and gaps). `src/engine.ts` remains the JSONL child protocol; the first-party client lives in `desktop/`.
 
 ## Decision
 
@@ -66,3 +66,16 @@ Suggested exit criteria: a user can start a session, watch streaming + tool call
 - Non-git diff needs pre-images; retrofitting after UI work would force a protocol change — do it in P1 or explicitly mark non-git diff as preview-only.
 - Background runs in `ask` mode will block on permissions; the honest behavior is notify + timeout/deny, not silent bypass. Pre-approve only via explicit mode/session grant.
 - Electron adds a separate dependency/build/release surface; keep it out of `src/` coverage gates, with its own typecheck/tests, and keep the engine protocol as the only integration boundary.
+
+## Implementation record (v1.25.0, 2026-12-23)
+
+**Delivered** — all six capabilities have a working local web path and an Electron shell:
+
+- `desktop/bridge.mjs` owns one `src/engine.ts` child per active session (spawn via `tsx` with `OUROBOROS_ENGINE=1`; strip inherited `OUROBOROS_SESSION_ID`/`OUROBOROS_AGENT_ID` for a new session). Switching to an existing session uses **`continue <id>` + pinned `OUROBOROS_SESSION_ID=<id>`** so the **same** id/transcript is reused; bare `resume <id>` intentionally forks history into a fresh id, so the proposal's "spawn resume <id>" wording was corrected in implementation. Switching/new-session is refused while busy. `stop()` sends `exit` and waits up to 1.8s for finalize/save (a 150ms cutoff broke resume by leaving session dirs unsaved).
+- `desktop/server.mjs`: 127.0.0.1 HTTP + SSE, random per-launch token on page/API/SSE, static renderer assets, Node built-ins only; `desktop/renderer/` is plain DOM with no build step and text-only rendering.
+- Engine additions: `permission_request` (`summary`, `caution`, `explicitOnly`, `expiresAt`), `permission_resolved`, `permission_timeout`; `status` snapshot; `file_diff`; pre-images captured for allowed direct `write`/`edit`/`rm` in `tool-batch`. `src/security/permission-summary.ts` produces redacted, bounded titles/targets/details/previews; `src/session/file-diff.ts` is a bounded memory-only baseline store + unified diff.
+- UI: chat streaming/tool cards/cancel/history, session sidebar/new/switch, permission and ask modals (Deny default/Esc, Allow once; session/all hidden for `explicitOnly`; countdown; timeout closes and denies), file list + baseline diff → git diff → preview fallback, status bar (model/tokens/context/cost/mode), Electron tray + hide-to-tray + unfocused OS notifications, browser notification fallback in web mode.
+
+**Verification** — `tests2` 574/574, overall 83.72/76.13/84.19, 67 gates (new `permission-summary.ts` and `file-diff.ts` gated); `desktop/tests` 2/2 (auth, snapshot, chat stream, status, preview, new/switch with history replay; permission over API, allow-once write, file_diff review); typecheck/imports/catches/dead/any green; mutation 11/11; legacy 15/15; soak 120+20. A hidden Electron window smoke verified connect → permission modal → allow → write → final text → files → diff with 0 console errors (not part of CI; Electron GUI is manual opt-in).
+
+**Deferred / not claimed** — no file restore/undo; baselines are memory-only and write/edit/rm-only (bash in non-git folders falls back to preview/git diff); one active engine/session per window; Electron GUI/tray/OS notifications are not CI-tested; no packaging, signing, auto-update, remote access, settings/KB/group/workflow editors, or mobile/cloud; browser notifications need the page alive. See `desktop/README.md` and `CHANGELOG.md` for the user-facing boundary.

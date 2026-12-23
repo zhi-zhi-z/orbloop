@@ -12,6 +12,40 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 > **v1.24.3 — robustness follow-up**: WeChat now installs the one-way read-only base too; reportError coalesces repeats and session.resume treats non-git folders as expected; a zero-dependency explicit-`any` ratchet is now in CI (464 occurrences baselined; new ones fail). No new product features, no ESLint stack added.
 
+> **v1.25.0 — Desktop MVP**: the one explicitly opened window in the product-feature freeze delivers a minimal usable local desktop client over the existing `src/engine.ts` JSONL protocol: streaming chat/tool cards, readable permissions, reviewable file diffs, session list/switch, status bar, and away notifications. It also adds three additive engine protocol pieces (permission clarity, `status`, non-git file diff). No new tools/channels/providers/automation; no file restore, settings platform, cloud/mobile, or auto-update. After this release the freeze resumes for product features.
+
+## [1.25.0] — 2026-12-23
+
+### Highlights
+
+- **First-party desktop MVP (`desktop/`)** — local HTTP/SSE server + `EngineBridge` + plain-DOM renderer + Electron shell, all driving the existing `src/engine.ts` child (no second agent loop, no `repl.ts` in the renderer):
+  - Chat stream with text deltas, tool start/stop/result cards, cancel, history replay and switching/new sessions; session switches use `continue <id>` with a pinned `OUROBOROS_SESSION_ID` so the same id + transcript are reused (bare `resume` deliberately loads history into a fresh id). One active session; switch is refused while a query runs.
+  - Readable permission dialog: title, risk, target, caution reason, details, bounded/redacted preview, countdown, Deny (default/Esc) + Allow once; session/all scopes hidden for `explicitOnly`; ask_user questions/options modal; timeouts close the dialog and **deny**.
+  - Review: changed files list + session baseline unified diff (write/edit/rm pre-images, works in non-git folders), falling back to git diff then bounded file preview (text/images/binary/missing). No restore/undo; baseline is in-memory and lost on engine restart.
+  - Status bar (model, tokens, context bar, daily cost/limit, permission mode, busy/queued), Electron tray + hide-to-tray, OS notifications for completion/error/permission/ask while unfocused, browser notifications in web mode when hidden; never auto-approves.
+  - Local-only security: `127.0.0.1`, random per-launch token for page/API/SSE, CSP, text-only DOM rendering, Electron `contextIsolation`/no `nodeIntegration`, navigation/window-open denied; permission display redacts secrets and bounds length.
+- **Engine protocol additions (additive)**:
+  - `permission_request` now includes `summary` (`{tool,title,risk,summary,target,details,preview,caution,explicitOnly,truncated,redacted}`), `caution`, `explicitOnly`, `expiresAt`; emits `permission_resolved` and `permission_timeout`; the permission delegate now receives `(tool,args,caution,explicitOnly)`. `src/security/permission-summary.ts` builds safe readable summaries (redaction + caps; never throws). `OUROBOROS_PERMISSION_TIMEOUT_MS` (200ms–10min) overrides the 120s test/backstop timeout; timed-out requests still deny.
+  - New `{cmd:"status"}` → `status` event: `sessionId`, model provider/name, persistent usage + cost, cost limits, context occupancy, permission mode, workspace, busy/queued/state. UI also keeps using live `usage`/`context`/`state` events.
+  - New `{cmd:"file_diff",path}` → `file_diff` event backed by `src/session/file-diff.ts`: bounded, session-scoped, memory-only pre-image baselines captured for direct `write`/`edit`/`rm` in `tool-batch` (first capture wins). Non-git write/edit/rm changes now get a unified diff; binary/oversized/unreadable baselines return `ok:false` explicitly. Caps: 256 KiB/file, 256 files/session, 8 MiB total, 200 KiB diff.
+- **Freeze note**: v1.25.0 is the only feature window; no new tools/channels/providers/config editors/workflow/KB/group editors, settings platform, mobile/cloud/multi-user, auto-update/signing, remote access or file restore. Continue with bug/security/docs/test fixes and the existing desktop surface only unless a new explicit decision reopens features.
+
+### Upgrade / 升级注意
+
+- Desktop is an opt-in local app; running `npm install` now also fetches Electron (devDependency). `npm run desktop` (web mode) does not need the Electron binary; CI sets `ELECTRON_SKIP_BINARY_DOWNLOAD=1` and only runs the Node-side bridge/server tests (`npm run test:desktop`).
+- Permission display is now summarized/redacted; raw args remain in the engine event for protocol compatibility, but the MVP renderer never shows raw args instead of the summary. `explicitOnly` (caution-confirm) cannot be session/all allowed in the dialog; the central engine permission/JIT gates are unchanged.
+- `OUROBOROS_PERMISSION_TIMEOUT_MS` only affects the desktop engine child's permission backstop. Unanswered requests deny; they never auto-approve.
+- Non-git diffs are only available for direct write/edit/rm actions and only while the engine process lives; bash edits in non-git folders still fall back to preview/git. No file restore/undo.
+- Background notifications require the desktop app (or browser page in web mode) to stay alive. If the app is fully quit, runs stop; use the CLI/daemon for detached jobs.
+
+### 内部实现 / Verification
+
+- New backend: `src/security/permission-summary.ts`, `src/session/file-diff.ts`; `src/runtime/state.ts` + `src/security/permission-ask.ts` + `src/repl.ts` pass `caution`/`explicitOnly` through; `src/runtime/tool-batch.ts` captures pre-images before allowed write/edit/rm; `src/engine.ts` adds summary/timeout/resolved events, `status` and `file_diff`.
+- New desktop: `desktop/bridge.mjs` (spawn/continue/stop, event buffer, request helpers, pending permissions/asks, session/files/status/file ops), `desktop/server.mjs` (tokenized page/API/SSE, 127.0.0.1), `desktop/renderer/{index.html,styles.css,app.js}`, `desktop/electron-main.cjs`, `desktop/preload.cjs`, `desktop/launch-electron.mjs`, `desktop/assets/icon.png`, `desktop/tests/desktop.test.mjs`, `desktop/README.md`.
+- Tests: `tests2/permission-summary.test.ts` (4), `tests2/desktop-protocol.test.ts` (2, incl. timeout deny + file_diff + deny/allow), `tests2/file-diff.test.ts` (21), `permission-ask` delegate propagation (+1), `desktop/tests/desktop.test.mjs` (2: auth/snapshot/chat/status/preview/session new-switch; permission/file_diff). Electron hidden-window smoke verified renderer connect → permission modal → allow-once write → streaming final text → file list → baseline diff with 0 console errors (not CI; Electron GUI not run in CI).
+- **指标**：`tests2` **574 / 574 pass / 0 skip / 0 fail**；总覆盖 **83.72% lines / 76.13% branches / 84.19% functions**；**67 gates**；`audit:any` baseline **464 / 61 files**（新增代码 0 新增 any，未改基线）；`error-report.ts` 86.31/94.64/60；`permission-summary.ts` 93.04/80/87.5；`file-diff.ts` 95.31/88.34/95.65；`engine.ts` 81.16/47.51/76.47；`repl.ts` 66.61/75.4/87.25；空 catch 1；mutation 11/11；legacy 15/15；soak 120+20；desktop tests 2/2；typecheck/audit:imports/audit:catches/dead:check 绿。
+- 远端 CI/Release 见发布后的 workflow 运行；本地证据见本次 v1.25.0 发布步骤。
+
 ## [1.24.3] — 2026-12-23
 
 ### Highlights

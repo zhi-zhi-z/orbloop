@@ -1,0 +1,297 @@
+// EngineBridge: one desktop session -> one src/engine.ts JSONL child.
+// Node built-ins only. Used by desktop/server.mjs and Electron main.
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { createInterface } from "node:readline";
+import { randomUUID } from "node:crypto";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const DESKTOP_DIR = resolve(fileURLToPath(new URL(".", import.meta.url)));
+export const REPO_ROOT = resolve(DESKTOP_DIR, "..");
+const TSX_CLI = join(REPO_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
+const ENGINE_ENTRY = join(REPO_ROOT, "src", "engine.ts");
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export class EngineBridge extends EventEmitter {
+  constructor(opts = {}) {
+    super();
+    this.repoRoot = opts.repoRoot ?? REPO_ROOT;
+    this.cwd = opts.cwd ?? this.repoRoot;
+    this.workspace = resolve(opts.workspace ?? process.env.OUROBOROS_DESKTOP_WORKSPACE ?? opts.cwd ?? process.cwd());
+    this.env = opts.env ?? {};
+    this.child = null;
+    this.events = [];
+    this.history = [];
+    this.sessions = [];
+    this.files = [];
+    this.status = null;
+    this.sessionId = null;
+    this.busy = false;
+    this.queryId = null;
+    this.pendingPermissions = new Map();
+    this.pendingAsks = new Map();
+    this.stderrLog = "";
+    this._closing = false;
+  }
+
+  snapshot() {
+    return {
+      sessionId: this.sessionId,
+      history: this.history,
+      sessions: this.sessions,
+      files: this.files,
+      status: this.status,
+      busy: this.busy,
+      queryId: this.queryId,
+      pendingPermissions: [...this.pendingPermissions.values()],
+      pendingAsks: [...this.pendingAsks.values()],
+      workspace: this.workspace,
+      engineAlive: !!this.child,
+    };
+  }
+
+  send(cmd) {
+    if (!this.child || !this.child.stdin || this.child.stdin.destroyed) throw new Error("engine is not running");
+    this.child.stdin.write(JSON.stringify(cmd) + "\n");
+  }
+
+  async waitFor(predicate, { from = 0, timeoutMs = 20_000, label = "event" } = {}) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const hit = this.events.slice(from).find(predicate);
+      if (hit) return hit;
+      if (!this.child) {
+        const late = this.events.slice(from).find(predicate);
+        if (late) return late;
+        throw new Error(`engine exited while waiting for ${label}`);
+      }
+      await sleep(25);
+    }
+    throw new Error(`timeout waiting for ${label}; recent=${JSON.stringify(this.events.slice(-6))}`);
+  }
+
+  async request(cmd, predicate, opts = {}) {
+    const from = this.events.length;
+    this.send(cmd);
+    return this.waitFor(predicate ?? ((e) => e.type === cmd.cmd), { from, ...opts });
+  }
+
+  _handleEvent(ev) {
+    if (!ev || typeof ev !== "object") return;
+    this.events.push(ev);
+    if (this.events.length > 4000) this.events.splice(0, this.events.length - 4000);
+    if (ev.type === "ready") {
+      this.sessionId = String(ev.sessionId ?? "");
+      this.busy = false;
+      this.queryId = null;
+    } else if (ev.type === "history") {
+      this.history = Array.isArray(ev.messages) ? ev.messages : [];
+      if (ev.sessionId) this.sessionId = String(ev.sessionId);
+    } else if (ev.type === "session_list") {
+      this.sessions = Array.isArray(ev.sessions) ? ev.sessions : [];
+    } else if (ev.type === "files") {
+      if (!ev.sessionId || ev.sessionId === this.sessionId) this.files = Array.isArray(ev.files) ? ev.files : [];
+    } else if (ev.type === "status") {
+      this.status = ev;
+    } else if (ev.type === "permission_request") {
+      if (ev.id) this.pendingPermissions.set(ev.id, ev);
+    } else if (ev.type === "permission_resolved" || ev.type === "permission_timeout") {
+      if (ev.id) this.pendingPermissions.delete(ev.id);
+    } else if (ev.type === "ask_request") {
+      if (ev.id) this.pendingAsks.set(ev.id, ev);
+    } else if (ev.type === "ask_timeout") {
+      if (ev.id) this.pendingAsks.delete(ev.id);
+    } else if (ev.type === "done") {
+      if (!this.queryId || ev.id === this.queryId) { this.busy = false; this.queryId = null; }
+    } else if (ev.type === "error") {
+      if (ev.id && ev.id === this.queryId) { this.busy = false; this.queryId = null; }
+    } else if (ev.type === "state" && ev.state === "idle") {
+      this.busy = false;
+      this.queryId = null;
+    }
+    this.emit("event", ev);
+  }
+
+  _spawn(args, pinnedSessionId = null) {
+    if (!this.child) {
+      const env = {
+        ...process.env,
+        ...this.env,
+        OUROBOROS_ENGINE: "1",
+        OUROBOROS_WORKSPACE_ROOT: this.workspace,
+      };
+      // Never inherit the host's pinned identity for a fresh/session-switched
+      // engine. A switch pins the selected session explicitly below.
+      delete env.OUROBOROS_SESSION_ID;
+      delete env.OUROBOROS_AGENT_ID;
+      if (pinnedSessionId) env.OUROBOROS_SESSION_ID = String(pinnedSessionId);
+      // Electron can host Node children via its bundled Node runtime.
+      if (process.versions && process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
+      const child = spawn(process.execPath, [TSX_CLI, ENGINE_ENTRY, ...args], {
+        cwd: this.cwd,
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      this.child = child;
+      this._closing = false;
+      this.stderrLog = "";
+      const rl = createInterface({ input: child.stdout, terminal: false });
+      rl.on("line", (line) => {
+        try {
+          const ev = JSON.parse(line);
+          this._handleEvent(ev);
+        } catch {
+          // A non-JSON log line on stdout is a protocol violation; keep it visible.
+          this.stderrLog += `[stdout] ${line}\n`;
+          this.stderrLog = this.stderrLog.slice(-20_000);
+        }
+      });
+      child.stderr.on("data", (d) => {
+        this.stderrLog += String(d);
+        this.stderrLog = this.stderrLog.slice(-20_000);
+      });
+      child.on("exit", (code, signal) => {
+        if (this.child === child) this.child = null;
+        this.busy = false;
+        this.queryId = null;
+        this.pendingPermissions.clear();
+        this.pendingAsks.clear();
+        if (!this._closing) this.emit("exit", { code, signal });
+      });
+      child.on("error", (err) => {
+        this.stderrLog += `[spawn-error] ${err?.message ?? err}\n`;
+        this.emit("engine-error", err);
+      });
+    }
+    return this.child;
+  }
+
+  /** Start a fresh engine (no sessionId) or resume an existing session. */
+  async start({ sessionId = null } = {}) {
+    await this.stop();
+    this.events = [];
+    this.history = [];
+    this.files = [];
+    this.status = null;
+    this.sessionId = null;
+    this.busy = false;
+    this.queryId = null;
+    this.pendingPermissions.clear();
+    this.pendingAsks.clear();
+    this._closing = false;
+    // `continue` + pinned OUROBOROS_SESSION_ID reuses the SAME session id and
+    // replays its transcript (bare `resume` intentionally loads history into a
+    // fresh id; that would make a desktop "switch" silently fork the session).
+    const args = sessionId ? ["continue", String(sessionId)] : [];
+    this._spawn(args, sessionId);
+    const ready = await this.waitFor((e) => e.type === "ready", { timeoutMs: 60_000, label: "ready" });
+    this.sessionId = String(ready.sessionId ?? "");
+    if (sessionId) {
+      // Resumed engines emit history right after ready; empty sessions may not.
+      await this.waitFor((e) => e.type === "history", { timeoutMs: 2500, label: "history" }).catch(() => {});
+    }
+    await this.refreshStatus().catch(() => {});
+    await this.refreshSessions().catch(() => {});
+    await this.refreshFiles().catch(() => {});
+    return this.snapshot();
+  }
+
+  async stop() {
+    this._closing = true;
+    const child = this.child;
+    this.child = null;
+    this.busy = false;
+    this.queryId = null;
+    this.pendingPermissions.clear();
+    this.pendingAsks.clear();
+    if (child) {
+      try { child.stdin.write(JSON.stringify({ cmd: "exit" }) + "\n"); } catch { /* pipe already closed */ }
+      // Give the engine time to run finalizeQuery()/saveSessionState(); a hard
+      // 150ms cutoff can leave the session dir missing and break resume.
+      await new Promise((resolveExit) => {
+        let settled = false;
+        const done = () => { if (!settled) { settled = true; clearTimeout(timer); resolveExit(); } };
+        const timer = setTimeout(done, 1800);
+        child.once("exit", done);
+        child.once("error", done);
+      });
+      try { child.kill(); } catch { /* already exited */ }
+    }
+    this._closing = false;
+  }
+
+  async switchSession(id) {
+    if (this.busy) throw new Error("A query is running. Cancel it before switching sessions.");
+    if (!id) throw new Error("session id is required");
+    return this.start({ sessionId: id });
+  }
+
+  async newSession() {
+    if (this.busy) throw new Error("A query is running. Cancel it before starting a new session.");
+    return this.start({ sessionId: null });
+  }
+
+  async query(text, id = randomUUID()) {
+    const t = String(text ?? "").trim();
+    if (!t) throw new Error("message is empty");
+    if (this.busy) throw new Error("A query is already running");
+    this.busy = true;
+    this.queryId = id;
+    this.send({ cmd: "query", id, text: t });
+    this.emit("query", { id, text: t });
+    return id;
+  }
+
+  cancel() {
+    this.send({ cmd: "cancel" });
+  }
+
+  decidePermission(id, allow, scope = "one-shot") {
+    const cleanScope = scope === "all" || scope === "session" ? scope : "one-shot";
+    this.send({ cmd: "permission_decision", reqId: String(id), allow: !!allow, scope: cleanScope });
+  }
+
+  answerAsk(id, answers, cancelled = false) {
+    if (cancelled) this.send({ cmd: "ask_answer", reqId: String(id), cancelled: true, reason: "user_cancel" });
+    else this.send({ cmd: "ask_answer", reqId: String(id), cancelled: false, answers: answers ?? [] });
+  }
+
+  async refreshStatus() {
+    const ev = await this.request({ cmd: "status" }, (e) => e.type === "status", { timeoutMs: 10_000 });
+    this.status = ev;
+    return ev;
+  }
+
+  async refreshSessions() {
+    const ev = await this.request({ cmd: "session_list" }, (e) => e.type === "session_list", { timeoutMs: 15_000 });
+    this.sessions = Array.isArray(ev.sessions) ? ev.sessions : [];
+    return this.sessions;
+  }
+
+  async refreshFiles() {
+    const ev = await this.request({ cmd: "session_files" }, (e) => e.type === "files", { timeoutMs: 20_000 });
+    this.files = Array.isArray(ev.files) ? ev.files : [];
+    return this.files;
+  }
+
+  async filePreview(path) {
+    return this.request({ cmd: "file_preview", path }, (e) => e.type === "file_preview", { timeoutMs: 30_000, label: "file_preview" });
+  }
+
+  async gitFileDiff(path) {
+    return this.request({ cmd: "git_file_diff", path }, (e) => e.type === "git_file_diff", { timeoutMs: 30_000, label: "git_file_diff" });
+  }
+
+  async fileDiff(path) {
+    return this.request({ cmd: "file_diff", path }, (e) => e.type === "file_diff", { timeoutMs: 20_000, label: "file_diff" });
+  }
+
+  async forkSession() {
+    const ev = await this.request({ cmd: "session_fork" }, (e) => e.type === "session_forked", { timeoutMs: 30_000 });
+    if (ev?.ok && ev.newSessionId) await this.refreshSessions().catch(() => {});
+    return ev;
+  }
+}

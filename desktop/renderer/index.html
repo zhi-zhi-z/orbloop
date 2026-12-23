@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'">
+  <title>Ouroboros — Desktop</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <div class="brand">Ouroboros <small>desktop mvp</small></div>
+      <div class="workspace" id="workspace" title="workspace"></div>
+      <div class="side-actions">
+        <button id="new-session" class="primary" title="开始新会话">＋ 新会话</button>
+        <button id="refresh-sessions" class="ghost" title="刷新会话列表">⟳</button>
+      </div>
+      <div class="section-label">会话</div>
+      <div id="session-list" class="session-list"></div>
+      <div class="sidebar-foot">
+        <button id="enable-notifications" class="ghost" hidden>开启桌面通知</button>
+        <div id="conn-state" class="conn">连接中…</div>
+      </div>
+    </aside>
+
+    <main id="main">
+      <header id="topbar">
+        <div class="title-wrap">
+          <div id="session-title" class="session-title">新会话</div>
+          <div id="session-sub" class="session-sub"></div>
+        </div>
+        <div class="status-chips" id="status-chips"></div>
+      </header>
+      <div id="banner" class="banner" hidden></div>
+      <section id="chat" aria-live="polite"><div id="messages"></div></section>
+      <footer id="composer">
+        <textarea id="input" rows="2" placeholder="输入任务…（Enter 发送，Shift+Enter 换行）" aria-label="消息"></textarea>
+        <div class="composer-actions">
+          <span id="composer-hint" class="hint"></span>
+          <button id="cancel-btn" class="danger" hidden>停止</button>
+          <button id="send-btn" class="primary">发送</button>
+        </div>
+      </footer>
+    </main>
+
+    <aside id="inspector">
+      <div class="inspector-head">
+        <div class="tabs">
+          <button class="tab active" data-view="files">改动文件</button>
+          <button class="tab" data-view="viewer">预览 / Diff</button>
+        </div>
+        <button id="refresh-files" class="ghost" title="刷新文件">⟳</button>
+      </div>
+      <div id="file-panel">
+        <div id="file-list" class="file-list"><div class="empty-state">本轮暂无文件改动</div></div>
+      </div>
+      <div id="viewer-panel" hidden>
+        <div id="viewer-head"></div>
+        <div id="viewer-body"></div>
+      </div>
+    </aside>
+  </div>
+  <div id="modal-root"></div>
+  <div id="toast" class="toast" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>

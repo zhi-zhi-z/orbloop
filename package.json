@@ -1,6 +1,6 @@
 {
   "name": "ouroboros-agent",
-  "version": "1.24.3",
+  "version": "1.25.0",
   "description": "CLI-native AI agent framework — ReAct engine, 30+ tools, memory, skills, WeChat bot. The terminal is the operating system.",
   "type": "module",
   "main": "src/repl.ts",
@@ -10,6 +10,7 @@
   "files": [
     "src/",
     "bin/",
+    "desktop/",
     ".ouroboros/",
     "notify.bat",
     "README.md",
@@ -32,7 +33,11 @@
     "test:soak:groups": "tsx tests2/soak-groups.ts",
     "test:coverage": "c8 --reporter=text --reporter=json-summary --reporter=html --reports-dir=coverage tsx tests2/run-all.ts && node scripts/check-coverage.mjs",
     "test:mutation": "node scripts/security-mutation-check.mjs",
-    "test:smoke": "tsx tests2/smoke-multi.ts && tsx tests2/smoke-groups.ts"
+    "test:smoke": "tsx tests2/smoke-multi.ts && tsx tests2/smoke-groups.ts",
+    "desktop": "node desktop/server.mjs --open",
+    "desktop:web": "node desktop/server.mjs --open",
+    "desktop:electron": "node desktop/launch-electron.mjs",
+    "test:desktop": "node --test desktop/tests/desktop.test.mjs"
   },
   "repository": {
     "type": "git",
@@ -69,6 +74,7 @@
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.0.0",
     "c8": "^12.0.0",
+    "electron": "^45.8.2",
     "knip": "^6.57.0",
     "typescript": "^5.7.0"
   }

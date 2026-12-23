@@ -17,7 +17,7 @@ interface PermissionAskerState {
   _permChain: Promise<unknown>;
   services: {
     config?: { security?: { cautionPolicy?: unknown } } | null;
-    permissionDelegate?: ((toolName: string, args: any) => Promise<PermissionDecision>) | null;
+    permissionDelegate?: ((toolName: string, args: any, caution?: string, explicitOnly?: boolean) => Promise<PermissionDecision>) | null;
     jitPermissions?: { request(agentId: string, tool: string, reason: string, scope: "one-shot" | "session" | "persistent", ttlMs?: number): JitToken | null } | null;
   };
 }
@@ -80,7 +80,7 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
     // desktop's allow/session/all decision onto the same JIT tokens + permissionCache.
     if (state.services.permissionDelegate) {
       let decision: PermissionDecision = false;
-      try { decision = await state.services.permissionDelegate(toolName, args); }
+      try { decision = await state.services.permissionDelegate(toolName, args, caution, explicitOnly); }
       catch (e) { reportError("security.permission-ask", e); return false; }
       if (explicitOnly) {
         if (decision === false) return false;

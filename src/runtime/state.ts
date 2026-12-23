@@ -79,7 +79,7 @@ interface ActiveAgent {
 }
 
 type AutonomyRunner = (input: string, opts?: { source?: "user" | "autonomous" }) => void;
-type PermissionDelegate = (toolName: string, args: Record<string, unknown>) => Promise<boolean | "session" | "all">;
+type PermissionDelegate = (toolName: string, args: Record<string, unknown>, caution?: string, explicitOnly?: boolean) => Promise<boolean | "session" | "all">;
 type AskUserDelegate = (questions: any[], context?: string) => Promise<any>;
 
 interface PersistentUsageState {

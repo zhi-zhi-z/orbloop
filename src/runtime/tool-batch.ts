@@ -31,6 +31,7 @@ import type { AgentGroup, Membership } from "../coordination/groups.js";
 import type { PlanItem } from "../orchestration/task-tree.js";
 import type { FormattedMessage } from "../types/messages.js";
 import type { TaskStatus } from "../types/orchestration.js";
+import { captureFileBefore } from "../session/file-diff.js";
 
 type ToolArgs = Record<string, unknown>;
 interface ToolCallLike { id: string; name: string; args: ToolArgs }
@@ -160,6 +161,18 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
     if (item.dangerous) {
       item.allowed = await input.askPermission(item.fqn.replace(/:/g, "_"), item.tc.args, item.cautionReason);
     }
+  }
+
+  // Pre-images for direct write/edit/rm operations: the desktop can review a
+  // non-git change via file_diff even when git diff has no baseline. First
+  // capture per (session,path) wins; capture is bounded and never throws.
+  for (const item of plan) {
+    if (!item.allowed || item.blocked || item.autonomyBlocked || item.autonomyDangerBlocked) continue;
+    if (!/:(write|edit|rm)$/.test(item.fqn)) continue;
+    const p = item.tc.args && typeof item.tc.args.path === "string" ? item.tc.args.path : "";
+    if (!p) continue;
+    try { captureFileBefore(input.sessionId, resolvePath(p)); }
+    catch (e) { reportError("runtime.tool-batch", e); }
   }
 
   // IN boxes — all upfront, original order (byte-identical to serial loop)

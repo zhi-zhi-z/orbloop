@@ -41,6 +41,7 @@ import {
   setBackgroundBusy,
   startAutonomyController,
   finalizeQuery,
+  runtimeState,
 } from "./repl.js";
 import {
   engineTaskTree,
@@ -67,6 +68,9 @@ import {
 } from "./engine/api.js";
 import { rebuildTaskTreeFromTranscript } from "./orchestration/task-tree.js";
 import type { EngineEvent, PermissionDecision, AskUserAnswer, AskOutcome } from "./repl.js";
+import { summarizePermission } from "./security/permission-summary.js";
+import { getCostLimits } from "./runtime/cost.js";
+import { fileDiffSince } from "./session/file-diff.js";
 
 // ---- protocol types ---------------------------------------------------------
 
@@ -76,6 +80,7 @@ type EngineCommand =
   | { cmd: "permission_decision"; reqId: string; allow: boolean; scope?: "one-shot" | "session" | "all" }
   | { cmd: "ask_answer"; reqId: string; cancelled?: boolean; reason?: "user_cancel" | "timeout"; answers?: AskUserAnswer[] }
   | { cmd: "config_get" }
+  | { cmd: "status" }
   | {
       cmd: "config_set";
       config?: Record<string, unknown>;
@@ -140,6 +145,7 @@ type EngineCommand =
   | { cmd: "workspace_get" }
   | { cmd: "workspace_set"; dir?: string }
   | { cmd: "file_preview"; path?: string }
+  | { cmd: "file_diff"; path?: string }
   | { cmd: "session_files"; sessionId?: string }
   | { cmd: "translate"; id?: string; text?: string; target?: "zh" | "en" }
   | { cmd: "exit" };
@@ -162,21 +168,32 @@ function emitContextOccupancy(): void {
 
 const pendingPermissions = new Map<string, (d: PermissionDecision) => void>();
 /** 120s backstop so a desktop that never answers doesn't hang the agent forever. */
-const PERMISSION_TIMEOUT_MS = 120_000;
+const PERMISSION_TIMEOUT_MS = (() => {
+  const n = Number(process.env.OUROBOROS_PERMISSION_TIMEOUT_MS);
+  return Number.isFinite(n) && n >= 200 && n <= 600_000 ? n : 120_000;
+})();
 
 function attachPermissionDelegate(handle: EngineHandle): void {
-  setPermissionDelegate(async (toolName, args) => {
+  setPermissionDelegate(async (toolName, args, caution, explicitOnly) => {
     const reqId = randomUUID();
+    const summary = summarizePermission(toolName, args, caution, { explicitOnly: !!explicitOnly });
     return await new Promise<PermissionDecision>((resolveDecision) => {
       const timer = setTimeout(() => {
         pendingPermissions.delete(reqId);
+        emit({ type: "permission_timeout", id: reqId, tool: toolName });
         resolveDecision(false); // timeout → deny (matches headless non-TTY fallback)
       }, PERMISSION_TIMEOUT_MS);
       pendingPermissions.set(reqId, (d) => {
         clearTimeout(timer);
         resolveDecision(d);
       });
-      emit({ type: "permission_request", id: reqId, tool: toolName, args });
+      emit({
+        type: "permission_request", id: reqId, tool: toolName, args,
+        ...(caution ? { caution } : {}),
+        explicitOnly: !!explicitOnly,
+        expiresAt: Date.now() + PERMISSION_TIMEOUT_MS,
+        summary,
+      });
     });
   });
 }
@@ -185,8 +202,10 @@ function handlePermissionDecision(cmd: Extract<EngineCommand, { cmd: "permission
   const resolveDecision = pendingPermissions.get(cmd.reqId);
   if (!resolveDecision) { emit({ type: "error", message: `unknown permission request: ${cmd.reqId}` }); return; }
   pendingPermissions.delete(cmd.reqId);
+  emit({ type: "permission_resolved", id: cmd.reqId, allow: !!cmd.allow, scope: cmd.scope ?? "one-shot" });
   resolveDecision(cmd.allow ? (cmd.scope === "all" ? "all" : cmd.scope === "session" ? "session" : true) : false);
 }
+
 
 // ---- ask_user delegation ----------------------------------------------------
 // Mirrors the permission delegate but for the model-invocable ask_user tool. The
@@ -695,6 +714,26 @@ async function serve(handle: EngineHandle): Promise<void> {
         }
         break;
       }
+      case "status": {
+        const modelCfg = (handle.config?.model ?? {}) as unknown as Record<string, unknown>;
+        const ctx = engineContextOccupancy();
+        emit({
+          type: "status",
+          sessionId: handle.sessionId,
+          model: { provider: String(modelCfg.provider ?? ""), name: String(modelCfg.name ?? modelCfg.model ?? "") },
+          usage: { ...handle.persistentUsage(), cost: runtimeState.persistentUsage.cost },
+          cost: runtimeState.persistentUsage.cost,
+          limits: getCostLimits(handle.config?.cost),
+          context: ctx,
+          permissionMode: runtimeState.permissionMode,
+          workspace: engineGetWorkspace(),
+          busy: queryBusy,
+          queued: queryQueue.length,
+          state: queryBusy ? "reasoning" : "idle",
+          updatedAt: Date.now(),
+        });
+        break;
+      }
       case "balance": {
         void (async () => {
           const m = (handle.config?.model ?? {}) as unknown as Record<string, unknown>;
@@ -838,6 +877,10 @@ async function serve(handle: EngineHandle): Promise<void> {
           const r = engineFilePreview(cmd.path ?? "");
           emit({ type: "file_preview", ...r });
         })();
+        break;
+      }
+      case "file_diff": {
+        emit({ type: "file_diff", ...fileDiffSince(handle.sessionId, String(cmd.path ?? "")) });
         break;
       }
       case "session_files": {
