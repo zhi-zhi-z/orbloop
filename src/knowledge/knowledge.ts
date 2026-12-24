@@ -84,11 +84,11 @@ export function listKnowledge(): KnowledgeBaseInfo[] {
             const st = statSync(join(dir, f.name));
             size = st.size;
             mtime = st.mtimeMs;
-          } catch  (__ouroborosErr) { reportError("knowledge.knowledge", __ouroborosErr);  /* unreadable file → zeroed stats */ }
+          } catch  (__orbloopErr) { reportError("knowledge.knowledge", __orbloopErr);  /* unreadable file → zeroed stats */ }
           return { name: f.name, size, mtime };
         })
         .sort((a, b) => b.mtime - a.mtime);
-    } catch  (__ouroborosErr) { reportError("knowledge.knowledge", __ouroborosErr);  /* unreadable KB → empty file list */ }
+    } catch  (__orbloopErr) { reportError("knowledge.knowledge", __orbloopErr);  /* unreadable KB → empty file list */ }
     out.push({ name: d.name, fileCount: files.length, files });
   }
   out.sort((a, b) => a.name.localeCompare(b.name));

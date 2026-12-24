@@ -93,7 +93,7 @@ export function engineRewind(checkpointId: string): { ok: boolean; checkpointId:
     if (!res.success) return { ok: false, checkpointId, messagesRestored: 0, error: res.error || "rewind failed" };
     engineCtx().state.conversationHistory.length = 0;
     engineCtx().state.conversationHistory.push(...stateRef.messages);
-    try { saveSessionStatePersist(engineCtx().state); } catch  (__ouroborosErr) { reportError("engine.api", __ouroborosErr); }
+    try { saveSessionStatePersist(engineCtx().state); } catch  (__orbloopErr) { reportError("engine.api", __orbloopErr); }
     return { ok: true, checkpointId, messagesRestored: res.messagesRestored, messages: stateRef.messages, durable: res.durable, ...(res.transcriptBackupPath ? { transcriptBackupPath: res.transcriptBackupPath } : {}), ...(res.warning ? { warning: res.warning } : {}) };
   } catch (e: any) {
     return { ok: false, checkpointId, messagesRestored: 0, error: e?.message ?? String(e) };
@@ -126,7 +126,7 @@ export function engineClearHistory(sid: string): { ok: boolean; live?: boolean; 
     // Rebuild the file index from the fresh (empty) transcript next time it is
     // asked for — otherwise its byte watermark still points into the archived file.
     resetSessionFileIndex(engineCtx().state.sessionId);
-    try { saveSessionStatePersist(engineCtx().state); } catch  (__ouroborosErr) { reportError("engine.api", __ouroborosErr); }
+    try { saveSessionStatePersist(engineCtx().state); } catch  (__orbloopErr) { reportError("engine.api", __orbloopErr); }
   }
   return { ok: true, live: own };
 }
@@ -214,7 +214,7 @@ export function engineDeleteMemory(id: string): { ok: boolean; error?: string } 
 }
 
 /** Desktop `workflow_list` / `recipe_list` — the shared workflow registry (recipes
- *  persist as project workflows in .ouroboros/skills/workflows/, so both lists
+ *  persist as project workflows in .orbloop/skills/workflows/, so both lists
  *  draw from the same registry). */
 export function engineListWorkflows(): any[] {
   try {

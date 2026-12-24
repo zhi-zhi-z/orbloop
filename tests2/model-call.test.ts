@@ -21,8 +21,8 @@ function baseInput(overrides: Record<string, any> = {}): any {
         return (async function* () {
           yield { type: "text_delta", delta: "hel" };
           yield { type: "text_delta", delta: "lo" };
-          yield { type: "tool_use_start", id: "t1", name: "ouroboros:read" };
-          yield { type: "tool_use_stop", id: "t1", name: "ouroboros:read", parsedArgs: { path: "a.txt" } };
+          yield { type: "tool_use_start", id: "t1", name: "orbloop:read" };
+          yield { type: "tool_use_stop", id: "t1", name: "orbloop:read", parsedArgs: { path: "a.txt" } };
           yield { type: "usage", totalTokens: 100, promptTokens: 60, completionTokens: 40, cacheHitTokens: 20, cacheMissTokens: 10 };
         })();
       },
@@ -32,7 +32,7 @@ function baseInput(overrides: Record<string, any> = {}): any {
     temperature: 0.3,
     maxTokens: 123,
     thinking: "auto",
-    tools: [{ type: "function", function: { name: "ouroboros_read" } }],
+    tools: [{ type: "function", function: { name: "orbloop_read" } }],
     toolChoice: "auto",
     prefixHash: "abc123",
     isAutonomous: false,
@@ -64,7 +64,7 @@ test("successful stream: request fields, callbacks order, usage/telemetry/persis
 
   assert.equal(res.aborted, false);
   assert.equal(res.turnText, "hello");
-  assert.deepEqual(res.toolCalls, [{ id: "t1", name: "ouroboros:read", args: { path: "a.txt" } }]);
+  assert.deepEqual(res.toolCalls, [{ id: "t1", name: "orbloop:read", args: { path: "a.txt" } }]);
   assert.deepEqual(res.turnUsage, { promptTokens: 60, completionTokens: 40, totalTokens: 100, cacheHitTokens: 20, cacheMissTokens: 10 });
   assert.equal(res.llmMs, 123);
   assert.equal(res.autonomousTokens, 0);
@@ -81,8 +81,8 @@ test("successful stream: request fields, callbacks order, usage/telemetry/persis
   assert.deepEqual(events, [
     "text:hel",
     "text:lo",
-    "start:t1:ouroboros:read",
-    "stop:t1:ouroboros:read:{\"path\":\"a.txt\"}",
+    "start:t1:orbloop:read",
+    "stop:t1:orbloop:read:{\"path\":\"a.txt\"}",
     "usage:{\"totalTokens\":100,\"promptTokens\":60,\"completionTokens\":40,\"cacheHitTokens\":20,\"cacheMissTokens\":10}",
     "streamComplete",
     "tokens:100",
@@ -95,7 +95,7 @@ test("successful stream: request fields, callbacks order, usage/telemetry/persis
   assert.equal(input._request.signal.aborted, false, "normal completion does not abort");
 
   assert.deepEqual(logEvents.map((e: any) => e[0]), ["TOOL_CALL", "LLM_RESPONSE_COMPLETE"]);
-  assert.deepEqual(logEvents[0][1], { id: "t1", name: "ouroboros:read", args: { path: "a.txt" } });
+  assert.deepEqual(logEvents[0][1], { id: "t1", name: "orbloop:read", args: { path: "a.txt" } });
   assert.equal(logEvents[1][1].prefixHash, "abc123");
   assert.equal(logEvents[1][1].finishReason, "tool_calls");
   assert.deepEqual(logEvents[1][1].usage, res.turnUsage);

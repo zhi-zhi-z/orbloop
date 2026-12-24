@@ -57,7 +57,7 @@ export function resumeSession(
   let meta: any = {};
   try {
     meta = JSON.parse(readFileSync(metaPath, "utf-8"));
-  } catch  (__ouroborosErr) { reportError("session.resume", __ouroborosErr);  /* continue */ }
+  } catch  (__orbloopErr) { reportError("session.resume", __orbloopErr);  /* continue */ }
 
   // Replay transcript to rebuild messages (bounded to the tail window for huge
   // transcripts; truncation is surfaced below instead of pretending it is full).

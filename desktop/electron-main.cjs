@@ -1,4 +1,4 @@
-// Minimal Electron shell for the Ouroboros Desktop MVP. It starts the same
+// Minimal Electron shell for the Orbloop Desktop MVP. It starts the same
 // local-only server used by `npm run desktop` and loads it in a sandboxed
 // BrowserWindow. Closing the window hides to tray so a background run can
 // finish and notify; tray menu -> Quit actually stops the engine child.
@@ -18,7 +18,7 @@ function workspaceArg() {
     if (args[i] === "--workspace" && args[i + 1]) return args[i + 1];
     if (String(args[i]).startsWith("--workspace=")) return String(args[i]).slice("--workspace=".length);
   }
-  return process.env.OUROBOROS_DESKTOP_WORKSPACE || process.cwd();
+  return process.env.ORBLOOP_DESKTOP_WORKSPACE || process.cwd();
 }
 
 function focusWindow() {
@@ -45,16 +45,16 @@ function attachNotifications(bridge) {
     if (!ev || typeof ev !== "object") return;
     const focused = !!win && win.isFocused() && !win.isMinimized();
     if (ev.type === "done" && !focused) {
-      notify("Ouroboros — 已完成", ev.text || "本轮运行结束");
+      notify("Orbloop — 已完成", ev.text || "本轮运行结束");
     } else if (ev.type === "error" && !focused) {
-      notify("Ouroboros — 出错", ev.message || "engine error");
+      notify("Orbloop — 出错", ev.message || "engine error");
     } else if (ev.type === "permission_request" && !focused) {
       const s = ev.summary || {};
-      notify("Ouroboros — 需要权限", `${s.title || ev.tool || "permission"}${s.target ? `：${s.target}` : ""}`);
+      notify("Orbloop — 需要权限", `${s.title || ev.tool || "permission"}${s.target ? `：${s.target}` : ""}`);
     } else if (ev.type === "ask_request" && !focused) {
-      notify("Ouroboros — 需要你的回答", ev.questions?.[0]?.question || "Agent 在等待你的输入");
+      notify("Orbloop — 需要你的回答", ev.questions?.[0]?.question || "Agent 在等待你的输入");
     } else if (ev.type === "notify") {
-      notify("Ouroboros", ev.message || "通知");
+      notify("Orbloop", ev.message || "通知");
     }
   });
 }
@@ -63,9 +63,9 @@ function createTray() {
   try {
     const icon = nativeImage.createFromPath(path.join(__dirname, "assets", "icon.png"));
     tray = new Tray(icon);
-    tray.setToolTip("Ouroboros — Desktop");
+    tray.setToolTip("Orbloop — Desktop");
     tray.setContextMenu(Menu.buildFromTemplate([
-      { label: "显示 Ouroboros", click: focusWindow },
+      { label: "显示 Orbloop", click: focusWindow },
       { type: "separator" },
       { label: "退出", click: () => { isQuitting = true; app.quit(); } },
     ]));
@@ -83,7 +83,7 @@ async function createWindow() {
     height: 900,
     minWidth: 980,
     minHeight: 640,
-    title: "Ouroboros — Desktop",
+    title: "Orbloop — Desktop",
     backgroundColor: "#0f1115",
     icon: path.join(__dirname, "assets", "icon.png"),
     webPreferences: {
@@ -118,10 +118,10 @@ if (!gotLock) {
 } else {
   app.on("second-instance", () => focusWindow());
   app.whenReady().then(async () => {
-    try { app.setAppUserModelId("com.ouroboros.desktop"); } catch { /* not Windows */ }
+    try { app.setAppUserModelId("com.orbloop.desktop"); } catch { /* not Windows */ }
     try { await createWindow(); }
     catch (err) {
-      try { dialog.showErrorBox("Ouroboros desktop failed to start", String(err?.stack || err)); } catch { /* no GUI */ }
+      try { dialog.showErrorBox("Orbloop desktop failed to start", String(err?.stack || err)); } catch { /* no GUI */ }
       app.exit(1);
     }
   });

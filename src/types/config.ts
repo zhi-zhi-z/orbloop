@@ -1,5 +1,5 @@
 // =============================================================================
-// Ouroboros Config — The constitution (Phase 5 extended)
+// Orbloop Config — The constitution (Phase 5 extended)
 // =============================================================================
 
 import type { SkillImport } from "./skills.js";
@@ -106,10 +106,10 @@ interface SecurityConfig {
   allowedWritePaths?: string[];      // prefix-matched paths allowed even outside workspaceRoot
   promptInjection?: PromptInjectionMode; // how to handle suspected prompt-injection in external content
   /** Bash caution policy: confirm (default: explicit approval even in bypass),
-   *  warn (advisory only) or block (hard deny). Env: OUROBOROS_CAUTION_POLICY. */
+   *  warn (advisory only) or block (hard deny). Env: ORBLOOP_CAUTION_POLICY. */
   cautionPolicy?: "warn" | "confirm" | "block";
   /** Allow read/grep/search on secret-like files (.env, keys, credentials).
-   *  Default false; env override: OUROBOROS_ALLOW_SECRET_READS=1. */
+   *  Default false; env override: ORBLOOP_ALLOW_SECRET_READS=1. */
   allowSecretReads?: boolean;
 }
 
@@ -135,7 +135,7 @@ export interface CostConfig {
   maxDailyUsd?: number;
 }
 
-export interface OuroborosConfig {
+export interface OrbloopConfig {
   version: number;
   // Legacy: single model config (auto-converted during loading)
   model: ModelConfig;
@@ -162,7 +162,7 @@ export interface OuroborosConfig {
   cost: CostConfig;
 }
 
-export type PartialOuroborosConfig = Partial<{
+export type PartialOrbloopConfig = Partial<{
   version: number;
   model: Partial<ModelConfig>;
   providers: ProviderConfig[];

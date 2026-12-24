@@ -3,7 +3,7 @@
 // Covers the domain modules extracted from repl.ts.
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -15,7 +15,7 @@ import { dispatchSlash } from "../src/cli/slash/index.js";
 import type { SlashContext } from "../src/cli/slash/context.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-slash-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 function makeCtx(overrides: Record<string, any> = {}): { ctx: SlashContext; out: string[]; state: any; calls: any[] } {
   const out: string[] = [];
@@ -143,7 +143,7 @@ test("/sessions /session /checkpoint /tasks /history", async () => {
   mkdirSync(join(HOME, "sessions"), { recursive: true });
   await run("/session target", ctx);
   assert.ok(out.some((l) => l.includes("In-process session switching is disabled")));
-  assert.ok(out.some((l) => l.includes("ourob continue target")));
+  assert.ok(out.some((l) => l.includes("orbloop continue target")));
 });
 
 test("/instances /groups /group-sync /send", async () => {

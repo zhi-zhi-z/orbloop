@@ -13,7 +13,7 @@ if "%WEBHOOK%"=="" (
 )
 
 set CONTENT=%~1
-if "%CONTENT%"=="" set CONTENT=Ouroboros 任务已完成 ✅
+if "%CONTENT%"=="" set CONTENT=Orbloop 任务已完成 ✅
 
 echo 发送企业微信通知...
 echo 内容: %CONTENT%

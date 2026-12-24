@@ -2,7 +2,7 @@ import { reportError } from "../util/error-report.js";
 
 // =============================================================================
 // Inbox — cross-instance message passing via the filesystem
-// Messages land in ~/.ouroboros/instances/<target>/inbox/<uuid>.json.
+// Messages land in ~/.orbloop/instances/<target>/inbox/<uuid>.json.
 // Three message types:
 //   note  — fire-and-forget, surfaced to the LLM once (stamped readAt) via the
 //           system prompt on the next query.
@@ -83,12 +83,12 @@ export class Inbox {
   /** Monotonic per-sender timestamp: multiple sends in the same ms keep order. */
   private lastSentAt = 0;
 
-  /** rootDir overrides ~/.ouroboros/instances — used by tests to isolate to a temp dir. */
+  /** rootDir overrides ~/.orbloop/instances — used by tests to isolate to a temp dir. */
   constructor(me: { sessionId: string; name: string; device: string }, rootDir?: string) {
     this.rootDir = rootDir ?? INSTANCES_DIR();
     this.inboxDir = join(this.rootDir, me.sessionId, "inbox");
     this.sender = { sessionId: me.sessionId, name: me.name, device: me.device };
-    try { mkdirSync(this.inboxDir, { recursive: true }); } catch  (__ouroborosErr) { reportError("coordination.inbox", __ouroborosErr);  /* best-effort */ }
+    try { mkdirSync(this.inboxDir, { recursive: true }); } catch  (__orbloopErr) { reportError("coordination.inbox", __orbloopErr);  /* best-effort */ }
   }
 
   /** Runtime display-name rename — new outgoing messages carry the new sender name. */
@@ -162,7 +162,7 @@ export class Inbox {
           writeFileSync(join(this.inboxDir, f), JSON.stringify(msg, null, 2), "utf-8");
         }
         out.push(msg);
-      } catch  (__ouroborosErr) { reportError("coordination.inbox", __ouroborosErr);  /* corrupt message — skip */ }
+      } catch  (__orbloopErr) { reportError("coordination.inbox", __orbloopErr);  /* corrupt message — skip */ }
     }
     // Chronological; ties (same-ms sends) break on id so the order is stable
     // regardless of readdir order.
@@ -187,7 +187,7 @@ export class Inbox {
       const msg = JSON.parse(readFileSync(p, "utf-8")) as InboxMessage;
       msg.readAt = Date.now();
       writeFileSync(p, JSON.stringify(msg, null, 2), "utf-8");
-    } catch  (__ouroborosErr) { reportError("coordination.inbox", __ouroborosErr);  /* best-effort */ }
+    } catch  (__orbloopErr) { reportError("coordination.inbox", __orbloopErr);  /* best-effort */ }
   }
 
   /**
@@ -219,7 +219,7 @@ export class Inbox {
       try {
         m.readAt = Date.now();
         writeFileSync(join(this.inboxDir, `${m.id}.json`), JSON.stringify(m, null, 2), "utf-8");
-      } catch  (__ouroborosErr) { reportError("coordination.inbox", __ouroborosErr);  /* best-effort */ }
+      } catch  (__orbloopErr) { reportError("coordination.inbox", __orbloopErr);  /* best-effort */ }
     }
     return msgs.length;
   }

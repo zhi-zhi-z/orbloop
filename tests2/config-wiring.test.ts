@@ -13,11 +13,11 @@ import { setSelectedWorkspace } from "../src/security/paths.js";
 const tool = (fqn: string) => builtinTools.find((t: any) => t.fqn === fqn);
 
 test("toolAliases resolve colon/underscore spellings; config has no dead contextMerge", () => {
-  const aliases = { "my_read": "ouroboros:read", "shell": "ouroboros:bash", "ouroboros_ls": "ouroboros:ls" };
-  assert.equal(resolveToolAlias("my_read", aliases), "ouroboros:read");
-  assert.equal(resolveToolAlias("my:read", aliases), "ouroboros:read");
-  assert.equal(resolveToolAlias("shell", aliases), "ouroboros:bash");
-  assert.equal(resolveToolAlias("ouroboros_ls", aliases), "ouroboros:ls");
+  const aliases = { "my_read": "orbloop:read", "shell": "orbloop:bash", "orbloop_ls": "orbloop:ls" };
+  assert.equal(resolveToolAlias("my_read", aliases), "orbloop:read");
+  assert.equal(resolveToolAlias("my:read", aliases), "orbloop:read");
+  assert.equal(resolveToolAlias("shell", aliases), "orbloop:bash");
+  assert.equal(resolveToolAlias("orbloop_ls", aliases), "orbloop:ls");
   assert.equal(resolveToolAlias("unmapped", aliases), "unmapped");
   assert.equal(resolveToolAlias("x", undefined), "x");
   const d: any = getDefaults();
@@ -26,7 +26,7 @@ test("toolAliases resolve colon/underscore spellings; config has no dead context
 });
 
 test("virtualization.bash.enabled=false actually blocks bash", async () => {
-  const bash = tool("ouroboros:bash");
+  const bash = tool("orbloop:bash");
   configureBashRuntime({ enabled: false });
   try {
     const r: any = await bash.execute({ command: "echo should-not-run" }, {});
@@ -37,7 +37,7 @@ test("virtualization.bash.enabled=false actually blocks bash", async () => {
 
 test("bash default cwd follows selected workspace (not process.cwd)", async () => {
   const base = mkdtempSync(join(tmpdir(), "ouro-cwd-"));
-  const bash = tool("ouroboros:bash");
+  const bash = tool("orbloop:bash");
   configureBashRuntime({ enabled: true, timeoutMs: 15_000 });
   setSelectedWorkspace(base);
   try {

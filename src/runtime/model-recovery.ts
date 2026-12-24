@@ -104,6 +104,6 @@ export async function recoverFromModelError(input: ModelRecoveryInput): Promise<
   try {
     input.memoryStorage?.write({ fact: `Avoid: ${rootCause}`, category: "correction", scope: `project:${input.sessionId}`, source: { agentId: "coordinator", sessionId: input.sessionId }, confidence: "auto_high" } as any);
     input.memoryStorage?.flushToDisk?.();
-  } catch  (__ouroborosErr) { reportError("runtime.model-recovery", __ouroborosErr);  /* memory persistence must not mask the original failure */ }
+  } catch  (__orbloopErr) { reportError("runtime.model-recovery", __orbloopErr);  /* memory persistence must not mask the original failure */ }
   return { action: "break", recoveryAttempts };
 }

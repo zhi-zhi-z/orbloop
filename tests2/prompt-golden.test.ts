@@ -7,7 +7,7 @@
 //   UPDATE_PROMPT_FIXTURE=1 npx tsx --test tests2/prompt-golden.test.ts
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -16,11 +16,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "./helpers/tsx-spawn.js";
 
-process.env.OUROBOROS_DATA_HOME = mkdtempSync(join(tmpdir(), "ouro-golden-"));
+process.env.ORBLOOP_DATA_HOME = mkdtempSync(join(tmpdir(), "ouro-golden-"));
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
-assert.ok(seam, "test seam must be exposed when OUROBOROS_TEST=1");
+const seam = (globalThis as any).__orbloopTest;
+assert.ok(seam, "test seam must be exposed when ORBLOOP_TEST=1");
 
 const FIXTURE = join(REPO_ROOT, "tests2", "fixtures", "turn-prompt-golden.json");
 const TIME_RE = /Current time: [^\n]+/g;

@@ -21,7 +21,7 @@ export function withConcurrency<T>(
     const worker = async () => {
       while (next < n) {
         const i = next++; // claimed synchronously — no await gap, no double-claim
-        try { await fn(items[i], i); } catch  (__ouroborosErr) { reportError("util.concurrency", __ouroborosErr);  /* per-item errors handled inside fn */ }
+        try { await fn(items[i], i); } catch  (__orbloopErr) { reportError("util.concurrency", __orbloopErr);  /* per-item errors handled inside fn */ }
         done++;
         if (done === n) resolve();
       }

@@ -16,7 +16,7 @@ import { EventBus } from "../src/bus/event-bus.js";
 import { dataPath } from "../src/data-home.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-skill-registry-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 function skillMd(body: string): string {
   return `---\nname: conflict-skill\ndescription: conflict test skill\ntools:\n  - Read\n---\n\n${body}`;
@@ -48,7 +48,7 @@ test("compareVersions: numeric segments and pre-release ordering", () => {
 test("discover: project skill replaces user skill; duplicate project+import is deduped", async () => {
   const project = mkdtempSync(join(tmpdir(), "ouro-skill-proj-"));
   const userDir = join(dataPath("skills"), "conflict-skill");
-  const projectSkills = join(project, ".ouroboros", "skills", "conflict-skill");
+  const projectSkills = join(project, ".orbloop", "skills", "conflict-skill");
   mkdirSync(userDir, { recursive: true });
   mkdirSync(projectSkills, { recursive: true });
   writeFileSync(join(userDir, "SKILL.md"), skillMd("USER BODY"), "utf-8");
@@ -56,7 +56,7 @@ test("discover: project skill replaces user skill; duplicate project+import is d
 
   const config = {
     mcpServers: [],
-    skillImports: [{ adapter: "claude-code", path: join(project, ".ouroboros", "skills") }],
+    skillImports: [{ adapter: "claude-code", path: join(project, ".orbloop", "skills") }],
   } as any;
   const registry = new SkillRegistry(new EventBus("test-session"), "test-session");
   await registry.discover(config, project);

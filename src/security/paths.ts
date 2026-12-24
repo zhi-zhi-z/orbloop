@@ -60,13 +60,13 @@ export function isInsideSelectedWorkspace(path: string): boolean {
   return target === root || target.startsWith(root + "/");
 }
 
-/** `.ouroboros/workspace/` under the project root (or selected workspace) is a
+/** `.orbloop/workspace/` under the project root (or selected workspace) is a
  *  task-scratch area and never needs a permission prompt. */
 export function isScratchWorkspacePath(path: string): boolean {
   const target = norm(path);
   const roots = [getWorkspaceRoot(), ...(selectedWorkspace ? [selectedWorkspace] : [])];
   for (const root of roots) {
-    const scratch = norm(join(root, ".ouroboros", "workspace"));
+    const scratch = norm(join(root, ".orbloop", "workspace"));
     if (target === scratch || target.startsWith(scratch + "/")) return true;
   }
   return false;
@@ -173,8 +173,8 @@ export function isSystemWriteBlocked(path: string): string | null {
 }
 
 // Workspace metadata / agent-control files that write/edit/rm may never touch
-// through the file tools. `.ouroboros/workspace` is the explicit scratch exception.
-const PROTECTED_WRITE_SEGMENTS = new Set([".git", ".ouroboros", ".claude", ".env"]);
+// through the file tools. `.orbloop/workspace` is the explicit scratch exception.
+const PROTECTED_WRITE_SEGMENTS = new Set([".git", ".orbloop", ".claude", ".env"]);
 
 /** Returns a reason when a write/edit/delete targets workspace control metadata. */
 export function protectedWriteReason(path: string): string | null {
@@ -199,7 +199,7 @@ export function protectedDeleteReason(path: string): string | null {
   const target = norm(path);
   const segments = target.split("/");
   for (const seg of segments) {
-    if (seg === ".git" || seg === ".ouroboros" || seg === "node_modules") {
+    if (seg === ".git" || seg === ".orbloop" || seg === "node_modules") {
       return `protected path (${seg})`;
     }
   }

@@ -9,8 +9,8 @@ import { MemoryStorage } from "../src/memory/storage.js";
 
 test("MemoryStorage.write throws when both atomic and fallback persistence fail", () => {
   const home = mkdtempSync(join(tmpdir(), "ouro-memfail-"));
-  const old = process.env.OUROBOROS_DATA_HOME;
-  process.env.OUROBOROS_DATA_HOME = home;
+  const old = process.env.ORBLOOP_DATA_HOME;
+  process.env.ORBLOOP_DATA_HOME = home;
   try {
     const storage = new MemoryStorage(join(home, "project"), "s1");
     const workingPath = (storage as any).workingPath as string;
@@ -23,7 +23,7 @@ test("MemoryStorage.write throws when both atomic and fallback persistence fail"
       "persistence failure must surface to the caller",
     );
   } finally {
-    if (old === undefined) delete process.env.OUROBOROS_DATA_HOME; else process.env.OUROBOROS_DATA_HOME = old;
+    if (old === undefined) delete process.env.ORBLOOP_DATA_HOME; else process.env.ORBLOOP_DATA_HOME = old;
     try { rmSync(home, { recursive: true, force: true }); } catch {}
   }
 });

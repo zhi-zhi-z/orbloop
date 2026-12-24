@@ -1,5 +1,5 @@
 // =============================================================================
-// Ouroboros Config Loader — 4-level resolution & merging
+// Orbloop Config Loader — 4-level resolution & merging
 // Hierarchy (low to high): system → user → project → env
 // =============================================================================
 
@@ -9,8 +9,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import yaml from "js-yaml";
 import type {
-  OuroborosConfig,
-  PartialOuroborosConfig,
+  OrbloopConfig,
+  PartialOrbloopConfig,
   PermissionMode,
 } from "../types/config.js";
 import { getDefaults } from "./defaults.js";
@@ -21,13 +21,13 @@ const __dirname = dirname(__filename);
 /**
  * Load and merge config from all 4 levels.
  */
-export function loadConfig(projectDir?: string): OuroborosConfig {
+export function loadConfig(projectDir?: string): OrbloopConfig {
   const defaults = getDefaults();
 
   // Level 1: System config (lowest priority)
   const systemPath = process.platform === "win32"
-    ? join(process.env["PROGRAMDATA"] ?? "C:\\ProgramData", "ouroboros", "config.yaml")
-    : "/etc/ouroboros/config.yaml";
+    ? join(process.env["PROGRAMDATA"] ?? "C:\\ProgramData", "orbloop", "config.yaml")
+    : "/etc/orbloop/config.yaml";
   const systemConfig = loadYamlFile(systemPath);
 
   // Level 2: User config
@@ -36,8 +36,8 @@ export function loadConfig(projectDir?: string): OuroborosConfig {
 
   // Level 3: Project config
   const projectPath = projectDir
-    ? join(projectDir, ".ouroboros", "config.yaml")
-    : join(process.cwd(), ".ouroboros", "config.yaml");
+    ? join(projectDir, ".orbloop", "config.yaml")
+    : join(process.cwd(), ".orbloop", "config.yaml");
   const projectConfig = loadYamlFile(projectPath);
 
   // Level 4: Environment variables (highest priority)
@@ -49,19 +49,19 @@ export function loadConfig(projectDir?: string): OuroborosConfig {
   merged = deepMerge(merged, projectConfig);
   merged = deepMerge(merged, envConfig);
 
-  return merged as OuroborosConfig;
+  return merged as OrbloopConfig;
 }
 
 /**
  * Load a single YAML config file. Returns empty object if file doesn't exist.
  */
-function loadYamlFile(path: string): PartialOuroborosConfig {
+function loadYamlFile(path: string): PartialOrbloopConfig {
   try {
     if (!existsSync(path)) return {};
     const raw = readFileSync(path, "utf-8");
     const parsed = yaml.load(raw);
     if (typeof parsed === "object" && parsed !== null) {
-      return parsed as PartialOuroborosConfig;
+      return parsed as PartialOrbloopConfig;
     }
     return {};
   } catch (err) {
@@ -76,20 +76,20 @@ function loadYamlFile(path: string): PartialOuroborosConfig {
 /**
  * Extract config overrides from environment variables.
  */
-function loadEnvConfig(): PartialOuroborosConfig {
-  const config: PartialOuroborosConfig = {};
+function loadEnvConfig(): PartialOrbloopConfig {
+  const config: PartialOrbloopConfig = {};
 
-  const model = process.env["OUROBOROS_MODEL"];
-  const provider = process.env["OUROBOROS_PROVIDER"];
-  const maxTokens = process.env["OUROBOROS_MAX_TOKENS"];
-  const contextWindow = process.env["OUROBOROS_CONTEXT_WINDOW"];
-  const temperature = process.env["OUROBOROS_TEMPERATURE"];
-  const apiEndpoint = process.env["OUROBOROS_API_ENDPOINT"];
-  const apiKeyEnv = process.env["OUROBOROS_API_KEY_ENV"];
-  const permissionMode = process.env["OUROBOROS_PERMISSION_MODE"];
-  const theme = process.env["OUROBOROS_THEME"];
-  const colorLevel = process.env["OUROBOROS_COLOR_LEVEL"];
-  const animation = process.env["OUROBOROS_ANIMATION"];
+  const model = process.env["ORBLOOP_MODEL"];
+  const provider = process.env["ORBLOOP_PROVIDER"];
+  const maxTokens = process.env["ORBLOOP_MAX_TOKENS"];
+  const contextWindow = process.env["ORBLOOP_CONTEXT_WINDOW"];
+  const temperature = process.env["ORBLOOP_TEMPERATURE"];
+  const apiEndpoint = process.env["ORBLOOP_API_ENDPOINT"];
+  const apiKeyEnv = process.env["ORBLOOP_API_KEY_ENV"];
+  const permissionMode = process.env["ORBLOOP_PERMISSION_MODE"];
+  const theme = process.env["ORBLOOP_THEME"];
+  const colorLevel = process.env["ORBLOOP_COLOR_LEVEL"];
+  const animation = process.env["ORBLOOP_ANIMATION"];
 
   if (model || provider || maxTokens || contextWindow || temperature || apiEndpoint || apiKeyEnv) {
     config.model = {};
@@ -164,8 +164,8 @@ function deepMerge<T extends Record<string, unknown>>(
  */
 export function getProjectConfigPath(projectDir?: string): string {
   return projectDir
-    ? join(projectDir, ".ouroboros", "config.yaml")
-    : join(process.cwd(), ".ouroboros", "config.yaml");
+    ? join(projectDir, ".orbloop", "config.yaml")
+    : join(process.cwd(), ".orbloop", "config.yaml");
 }
 
 /**

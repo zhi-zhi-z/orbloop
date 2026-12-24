@@ -1,8 +1,8 @@
 // =============================================================================
 // Agent-group registry unit tests.
 // Mirrors blackboard.test.ts: each test gets a fresh temp dir via the
-// OUROBOROS_DATA_HOME override (dataPath reads it at call time — see
-// src/data-home.ts), so nothing touches the real ~/.ouroboros.
+// ORBLOOP_DATA_HOME override (dataPath reads it at call time — see
+// src/data-home.ts), so nothing touches the real ~/.orbloop.
 //
 // Run: npx tsx tests/groups.test.ts
 // =============================================================================
@@ -39,7 +39,7 @@ import {
 /** Fresh temp data home; the env override is read at call time by dataPath(). */
 function tempHome(): string {
   const dir = mkdtempSync(join(tmpdir(), "ouro-grp-"));
-  process.env.OUROBOROS_DATA_HOME = dir;
+  process.env.ORBLOOP_DATA_HOME = dir;
   return dir;
 }
 
@@ -425,22 +425,22 @@ test("isCrossGroupToolCall: gate rules", () => {
   assert.ok(me);
 
   // ungrouped sender → no gate (legacy multi-open behavior)
-  assert.equal(isCrossGroupToolCall("ouroboros:send_message", { target: SID("c"), message: "hi" }, null), false);
+  assert.equal(isCrossGroupToolCall("orbloop:send_message", { target: SID("c"), message: "hi" }, null), false);
 
   // not a send_message tool → no dynamic gate (static dangerous applies)
-  assert.equal(isCrossGroupToolCall("ouroboros:bash", { command: "x" }, me), false);
+  assert.equal(isCrossGroupToolCall("orbloop:bash", { command: "x" }, me), false);
 
   // empty target → no gate
-  assert.equal(isCrossGroupToolCall("ouroboros:send_message", { message: "hi" }, me), false);
+  assert.equal(isCrossGroupToolCall("orbloop:send_message", { message: "hi" }, me), false);
 
   // same-group target → auto-allow
-  assert.equal(isCrossGroupToolCall("ouroboros:send_message", { target: SID("b"), message: "hi" }, me), false);
+  assert.equal(isCrossGroupToolCall("orbloop:send_message", { target: SID("b"), message: "hi" }, me), false);
 
   // cross-group target → gate
-  assert.equal(isCrossGroupToolCall("ouroboros:send_message", { target: SID("c"), message: "hi" }, me), true);
+  assert.equal(isCrossGroupToolCall("orbloop:send_message", { target: SID("c"), message: "hi" }, me), true);
 
   // ungrouped (external) target → gate
-  assert.equal(isCrossGroupToolCall("ouroboros:send_message", { target: SID("z"), message: "hi" }, me), true);
+  assert.equal(isCrossGroupToolCall("orbloop:send_message", { target: SID("z"), message: "hi" }, me), true);
 
   // claude-code namespace alias gated too
   assert.equal(isCrossGroupToolCall("claude-code:send_message", { target: SID("c"), message: "hi" }, me), true);

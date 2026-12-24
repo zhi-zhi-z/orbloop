@@ -65,7 +65,7 @@ export async function autoVerify(workDir: string, modifiedFiles: string[]): Prom
         errors: (stdout || "").split("\n").map((l) => l.trim()).filter((l) => /error/i.test(l)).slice(0, 15),
       };
     }
-  } catch  (__ouroborosErr) { reportError("verify.auto-verify", __ouroborosErr);  /* no package.json — nothing to run */ }
+  } catch  (__orbloopErr) { reportError("verify.auto-verify", __orbloopErr);  /* no package.json — nothing to run */ }
 
   return { ran: false, pass: true, summary: "", errors: [] };
 }

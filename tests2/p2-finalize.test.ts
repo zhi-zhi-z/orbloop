@@ -7,8 +7,8 @@
 //   · members cannot call group_report.
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
-process.env.OUROBOROS_ENGINE = "1";
+process.env.ORBLOOP_TEST = "1";
+process.env.ORBLOOP_ENGINE = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -18,11 +18,11 @@ import { join } from "node:path";
 import { createGroup, addMember, setGroupAutonomy } from "../src/coordination/groups.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-p2-finalize-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 const repl = await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
-assert.ok(seam, "test seam must be exposed when OUROBOROS_TEST=1");
+const seam = (globalThis as any).__orbloopTest;
+assert.ok(seam, "test seam must be exposed when ORBLOOP_TEST=1");
 
 const LEAD = "lead-f1-session";
 const MEMBER = "member-f1-session";

@@ -9,7 +9,7 @@ import { redactSecrets } from "../src/security/redact.js";
 import { builtinTools } from "../src/tools/builtin-tools.js";
 import { _resetSecurityPathsConfigForTest, setSecurityPathsConfig, setSelectedWorkspace } from "../src/security/paths.js";
 
-const readTool = builtinTools.find((t: any) => t.fqn === "ouroboros:read")!;
+const readTool = builtinTools.find((t: any) => t.fqn === "orbloop:read")!;
 
 test("redactSecrets covers PEM, cloud/provider tokens, JWT, Basic and URL creds", () => {
   const pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA1234567890abcdef\nabcdef1234567890\n-----END RSA PRIVATE KEY-----";

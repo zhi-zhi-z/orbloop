@@ -24,10 +24,10 @@ jobs:
     env:
       CI: "1"
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-      OUROBOROS_SOAK_TURNS: ${{ github.event.inputs.turns || '500' }}
-      OUROBOROS_SOAK_GROUP_CYCLES: "50"
-      OUROBOROS_SOAK_REPORT: soak-report.json
-      OUROBOROS_SOAK_GROUP_REPORT: soak-groups-report.json
+      ORBLOOP_SOAK_TURNS: ${{ github.event.inputs.turns || '500' }}
+      ORBLOOP_SOAK_GROUP_CYCLES: "50"
+      ORBLOOP_SOAK_REPORT: soak-report.json
+      ORBLOOP_SOAK_GROUP_REPORT: soak-groups-report.json
     steps:
       - uses: actions/checkout@v7
         with:

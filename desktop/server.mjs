@@ -223,13 +223,13 @@ export async function createDesktopServer(opts = {}) {
 }
 
 function parseCli(argv) {
-  const out = { open: false, port: 0, workspace: process.env.OUROBOROS_DESKTOP_WORKSPACE || process.cwd() };
+  const out = { open: false, port: 0, workspace: process.env.ORBLOOP_DESKTOP_WORKSPACE || process.cwd() };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--open") out.open = true;
     else if (a === "--port") out.port = Number(argv[++i] ?? 0) || 0;
     else if (a === "--workspace") out.workspace = argv[++i] ?? out.workspace;
-    else if (a === "--data-home") process.env.OUROBOROS_DATA_HOME = argv[++i] ?? process.env.OUROBOROS_DATA_HOME;
+    else if (a === "--data-home") process.env.ORBLOOP_DATA_HOME = argv[++i] ?? process.env.ORBLOOP_DATA_HOME;
   }
   return out;
 }
@@ -238,7 +238,7 @@ const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(imp
 if (isMain) {
   const cli = parseCli(process.argv.slice(2));
   createDesktopServer({ workspace: cli.workspace, port: cli.port }).then(async (desktop) => {
-    process.stdout.write(`\nOuroboros desktop (local only)\n  ${desktop.url}\n  workspace: ${desktop.bridge.workspace}\n\n`);
+    process.stdout.write(`\nOrbloop desktop (local only)\n  ${desktop.url}\n  workspace: ${desktop.bridge.workspace}\n\n`);
     if (cli.open) desktop.openUrl(desktop.url);
     const stop = async () => { try { await desktop.close(); } catch { /* closing */ } process.exit(0); };
     process.on("SIGINT", stop);

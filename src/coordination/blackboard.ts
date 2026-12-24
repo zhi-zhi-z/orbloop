@@ -2,7 +2,7 @@ import { reportError } from "../util/error-report.js";
 
 // =============================================================================
 // Blackboard — cross-instance status sharing via the filesystem
-// Every running Ouroboros writes ~/.ouroboros/instances/<sessionId>.json so
+// Every running Orbloop writes ~/.orbloop/instances/<sessionId>.json so
 // other instances know who is alive, what they're working on, and where they
 // are (device field keeps the format forward-compatible with the Jarvis-style
 // star topology: phones / glasses / hub agents all register the same shape).
@@ -58,11 +58,11 @@ export class Blackboard {
   private cached: InstanceInfo | null;
   private lastWriteDigest = "";
 
-  /** rootDir overrides ~/.ouroboros/instances — used by tests to isolate to a temp dir. */
+  /** rootDir overrides ~/.orbloop/instances — used by tests to isolate to a temp dir. */
   constructor(sessionId: string, init: { name: string; device: string }, rootDir?: string) {
     this.sessionId = sessionId;
     this.dir = rootDir ?? dataPath("instances");
-    try { mkdirSync(this.dir, { recursive: true }); } catch  (__ouroborosErr) { reportError("coordination.blackboard", __ouroborosErr);  /* best-effort */ }
+    try { mkdirSync(this.dir, { recursive: true }); } catch  (__orbloopErr) { reportError("coordination.blackboard", __orbloopErr);  /* best-effort */ }
     this.path = join(this.dir, `${sessionId}.json`);
     this.cached = {
       version: 1,
@@ -154,9 +154,9 @@ export class Blackboard {
       if (!info || !info.sessionId) continue;
       const age = now - (info.heartbeat || 0);
       if (info.state === "exited") {
-        if (age > EXITED_GRACE_MS) { try { unlinkSync(join(dir, f)); } catch  (__ouroborosErr) { reportError("coordination.blackboard", __ouroborosErr); } continue; }
+        if (age > EXITED_GRACE_MS) { try { unlinkSync(join(dir, f)); } catch  (__orbloopErr) { reportError("coordination.blackboard", __orbloopErr); } continue; }
       } else if (age > STALE_MS) {
-        try { unlinkSync(join(dir, f)); } catch  (__ouroborosErr) { reportError("coordination.blackboard", __ouroborosErr); } continue;
+        try { unlinkSync(join(dir, f)); } catch  (__orbloopErr) { reportError("coordination.blackboard", __orbloopErr); } continue;
       }
       out.push(info);
     }
@@ -169,6 +169,6 @@ export class Blackboard {
       const tmp = `${this.path}.tmp`;
       writeFileSync(tmp, JSON.stringify(this.cached, null, 2), "utf-8");
       renameSync(tmp, this.path); // atomic replace
-    } catch  (__ouroborosErr) { reportError("coordination.blackboard", __ouroborosErr);  /* never throw */ }
+    } catch  (__orbloopErr) { reportError("coordination.blackboard", __orbloopErr);  /* never throw */ }
   }
 }

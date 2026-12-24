@@ -1,7 +1,7 @@
 // =============================================================================
 // Inbox unit tests — cross-instance message passing.
 // Run: npx tsx tests/inbox.test.ts
-// Uses a temp dir via the rootDir override; never touches the real ~/.ouroboros.
+// Uses a temp dir via the rootDir override; never touches the real ~/.orbloop.
 // =============================================================================
 
 import { test } from "node:test";

@@ -1,6 +1,6 @@
 # Contributing / 参与贡献
 
-感谢愿意改进 Ouroboros。这个仓库是**本地可信工具，不是沙箱**；参与前请先读 [SECURITY.md](SECURITY.md) 与 [README 安全边界](README.md#安全边界先读--security-boundary--read-first)。
+感谢愿意改进 Orbloop。这个仓库是**本地可信工具，不是沙箱**；参与前请先读 [SECURITY.md](SECURITY.md) 与 [README 安全边界](README.md#安全边界先读--security-boundary--read-first)。
 
 ## 当前范围（v1.25.x）
 
@@ -19,7 +19,7 @@
   ```
 
   `npm install` / `npm ci` 会安装 Electron（约 160MB，仅桌面原生壳需要）。只跑 CLI、web 桌面或测试时可设置 `ELECTRON_SKIP_BINARY_DOWNLOAD=1`；`npm run desktop` 不依赖 Electron 二进制。
-- 本地数据默认写到 `~/.ouroboros`（或 `OUROBOROS_DATA_HOME`）；测试使用临时目录和确定性 provider，不调用真实模型。
+- 本地数据默认写到 `~/.orbloop`（或 `ORBLOOP_DATA_HOME`）；测试使用临时目录和确定性 provider，不调用真实模型。
 
 ## 本地验证
 
@@ -56,7 +56,7 @@ npm run test:soak
 
 1. 从最新 `main` 开分支；保持变更聚焦，尽量一 PR 一件事。
 2. 填写 `.github/PULL_REQUEST_TEMPLATE.md`，列出实际跑过的命令和结果。
-3. 不要提交：`.env`/`.env.*`、`.ouroboros/sessions/`、`.claude/`、`.trae/`、`node_modules/`、`coverage/`、个人路径/截图中的密钥、真实 transcript。`.gitignore` 只是第一道防线，提交前请自行检查 `git diff --cached`。
+3. 不要提交：`.env`/`.env.*`、`.orbloop/sessions/`、`.claude/`、`.trae/`、`node_modules/`、`coverage/`、个人路径/截图中的密钥、真实 transcript。`.gitignore` 只是第一道防线，提交前请自行检查 `git diff --cached`。
 4. 安全问题不要走私开 Issue/PR；按 [SECURITY.md](SECURITY.md) 通过 GitHub Security Advisories 私下报告。普通 bug 请用 Issue 表单。
 5. 提交即表示你同意以仓库的 [MIT License](LICENSE) 发布你的贡献。
 

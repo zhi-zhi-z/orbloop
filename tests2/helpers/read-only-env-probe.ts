@@ -6,11 +6,11 @@ import {
   isHeadlessToolAllowed, isReadOnlyToolsetLocked,
 } from "../../src/security/headless-policy.js";
 
-process.env.OUROBOROS_READ_ONLY = "1";
-setHeadlessToolAllowlist(["ouroboros:read", "ouroboros:bash"]);
+process.env.ORBLOOP_READ_ONLY = "1";
+setHeadlessToolAllowlist(["orbloop:read", "orbloop:bash"]);
 clearHeadlessToolAllowlist();
 process.stdout.write(JSON.stringify({
   locked: isReadOnlyToolsetLocked(),
-  read: isHeadlessToolAllowed("ouroboros:read"),
-  bash: isHeadlessToolAllowed("ouroboros:bash"),
+  read: isHeadlessToolAllowed("orbloop:read"),
+  bash: isHeadlessToolAllowed("orbloop:bash"),
 }));

@@ -31,7 +31,7 @@ export class OpenClawAdapter implements SkillAdapter {
           const manifest = JSON.parse(readFileSync(manifestPath, "utf-8")) as OpenClawManifest;
           const contract = this.buildContract(manifest, path);
           if (contract) contracts.push(contract);
-        } catch  (__ouroborosErr) { reportError("skills.adapters.openclaw", __ouroborosErr);  /* */ }
+        } catch  (__orbloopErr) { reportError("skills.adapters.openclaw", __orbloopErr);  /* */ }
       }
     }
 
@@ -48,11 +48,11 @@ export class OpenClawAdapter implements SkillAdapter {
               const manifest = JSON.parse(readFileSync(mp, "utf-8")) as OpenClawManifest;
               const contract = this.buildContract(manifest, subDir);
               if (contract) contracts.push(contract);
-            } catch  (__ouroborosErr) { reportError("skills.adapters.openclaw", __ouroborosErr);  /* */ }
+            } catch  (__orbloopErr) { reportError("skills.adapters.openclaw", __orbloopErr);  /* */ }
           }
         }
       }
-    } catch  (__ouroborosErr) { reportError("skills.adapters.openclaw", __ouroborosErr);  /* */ }
+    } catch  (__orbloopErr) { reportError("skills.adapters.openclaw", __orbloopErr);  /* */ }
 
     return contracts;
   }
@@ -67,7 +67,7 @@ export class OpenClawAdapter implements SkillAdapter {
 
     // Load instructions file if present
     if (existsSync(instructionsFile)) {
-      try { systemPrompt = readFileSync(instructionsFile, "utf-8"); } catch  (__ouroborosErr) { reportError("skills.adapters.openclaw", __ouroborosErr);  /* */ }
+      try { systemPrompt = readFileSync(instructionsFile, "utf-8"); } catch  (__orbloopErr) { reportError("skills.adapters.openclaw", __orbloopErr);  /* */ }
     }
 
     return {

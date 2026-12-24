@@ -9,7 +9,7 @@
 // Run: npx tsx --test tests/workflow-engine.test.ts
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

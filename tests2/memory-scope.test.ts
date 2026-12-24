@@ -12,10 +12,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryStorage } from "../src/memory/storage.js";
 
-process.env.OUROBOROS_DATA_HOME = mkdtempSync(join(tmpdir(), "ouro-scope-"));
+process.env.ORBLOOP_DATA_HOME = mkdtempSync(join(tmpdir(), "ouro-scope-"));
 
 test("memory: another session cannot read, forget, or delete this session's facts", () => {
-  const project = join(process.env.OUROBOROS_DATA_HOME!, "proj");
+  const project = join(process.env.ORBLOOP_DATA_HOME!, "proj");
   const a = new MemoryStorage(project, "s1");
   const b = new MemoryStorage(project, "s2");
   a.write({ fact: "alpha secret", category: "general", scope: "session:s1", source: { agentId: "a", sessionId: "s1" }, confidence: "auto_high" });
@@ -33,11 +33,11 @@ test("memory: another session cannot read, forget, or delete this session's fact
 
 function projectMemDir(project: string): string {
   const hash = createHash("md5").update(project).digest("hex").slice(0, 16);
-  return join(process.env.OUROBOROS_DATA_HOME!, "memory", "projects", hash);
+  return join(process.env.ORBLOOP_DATA_HOME!, "memory", "projects", hash);
 }
 
 test("memory: new facts are written to per-session files", () => {
-  const project = join(process.env.OUROBOROS_DATA_HOME!, "proj-per-session");
+  const project = join(process.env.ORBLOOP_DATA_HOME!, "proj-per-session");
   const a = new MemoryStorage(project, "s1");
   const b = new MemoryStorage(project, "s2");
   a.write({ fact: "alpha s1", category: "general", scope: "session:s1", source: { agentId: "a", sessionId: "s1" }, confidence: "auto_high" });
@@ -57,7 +57,7 @@ test("memory: new facts are written to per-session files", () => {
 });
 
 test("memory: legacy shared facts stay readable and are adopted on edit", () => {
-  const project = join(process.env.OUROBOROS_DATA_HOME!, "proj-legacy");
+  const project = join(process.env.ORBLOOP_DATA_HOME!, "proj-legacy");
   const dir = projectMemDir(project);
   mkdirSync(dir, { recursive: true });
   const legacy = {

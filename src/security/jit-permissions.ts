@@ -47,7 +47,7 @@ export class JitPermissionManager {
   /** Env override wins; otherwise reuse the persisted 0o600 secret so tokens
    *  survive a process restart; first boot creates it without clobbering races. */
   private loadOrCreateSecret(): string {
-    const env = process.env["OUROBOROS_JIT_SECRET"];
+    const env = process.env["ORBLOOP_JIT_SECRET"];
     if (env && env.trim()) return env.trim();
     let existing: string | undefined;
     if (existsSync(this.secretPath)) {

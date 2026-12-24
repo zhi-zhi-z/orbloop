@@ -41,7 +41,7 @@ Status: **Phases 1–8 + v1.20–v1.24 extractions complete** (current v1.24.1).
 - `src/security/permission-ask.ts` — permission mode/cache/desktop delegate/caution/JIT grants/TTY prompt; state + jitTokens + write/stdin/stdout injected (`createPermissionAsker`).
 - `src/runtime/tool-handlers.ts` — `load_skill` paging, `ask` dedupe/budget/reply wait, `group_report`; state + askBudget + recentAsks + emitEngine injected.
 - `src/session/control.ts` — `setInstanceName`, `writeCurrentMetrics`, `sessionGcTick`, `finalizeQuery`; telemetry + callbacks injected.
-- `src/security/headless-policy.ts` — canonical `READ_ONLY_TOOL_FQNS` + `enableReadOnlyToolset`; WeChat allowlist now aliases it; `OUROBOROS_READ_ONLY=1` installs it at repl module init.
+- `src/security/headless-policy.ts` — canonical `READ_ONLY_TOOL_FQNS` + `enableReadOnlyToolset`; WeChat allowlist now aliases it; `ORBLOOP_READ_ONLY=1` installs it at repl module init.
 - Empty catches: all 65 except `util/error-report.ts` self-guard converted to `reportError(scope, err)`; ratchet baseline 66→1.
 - any reduction (priority files): prompt 33→3, tool-batch 29→3, repl 73→68; src total 362→314. New modules use injected interfaces.
 
@@ -56,7 +56,7 @@ Status: **Phases 1–8 + v1.20–v1.24 extractions complete** (current v1.24.1).
 | `src/session/file-index.ts` | `sessions`, `bindings`, hash caches/maps | Pre-existing process-local file-index caches; list() existence-checks entries. |
 | `src/coordination/*` | file-backed registries/maps (groups, inbox, blackboard, file locks) | Shared via dataHome file protocol; not in-memory cross-process state. |
 | `src/runtime/daily-cost.ts` | none | File-backed global daily bucket; lock serializes read-modify-write. |
-| `src/security/headless-policy.ts` | `allowlist` (Set or null) | Set at repl init for `OUROBOROS_READ_ONLY=1` or by WeChat shared runtime; central ToolExecutor gate. |
+| `src/security/headless-policy.ts` | `allowlist` (Set or null) | Set at repl init for `ORBLOOP_READ_ONLY=1` or by WeChat shared runtime; central ToolExecutor gate. |
 | `src/tui/render.ts`, `tools/output.ts`, `permission-ask.ts`, `tool-handlers.ts`, `session/control.ts` | none module-level (instances/closures created by repl) | Explicit-deps factories; no repl imports. |
 | `src/session/persist.ts`, `coord-window.ts`, `bash-sandbox-factory.ts`, `mcp/policy.ts` | none | Stateless functions; state passed or file-backed. |
 | `src/runtime/autonomy.ts` | none module-level mutable (controller closure is constructed in repl; immutable tool set) | Explicit deps; no repl import. |
@@ -166,7 +166,7 @@ src/runtime/state.ts     # explicit session/turn state object (replaces module g
 
 ### Phase 7 — error recovery extraction + secret-file policy (done, v1.7.0)
 - `runtime/model-recovery.ts` (107 lines) owns classification/root-cause/fatal auth+balance/context rollback/transient backoff/content switch/max-recovery failure memory; `queryLoop` catch only cleans up and delegates.
-- `security/secrets.ts` + `guardRead`/grep walker deny secret-like file reads by default; `security.allowSecretReads` / `OUROBOROS_ALLOW_SECRET_READS=1` opt-in with redaction.
+- `security/secrets.ts` + `guardRead`/grep walker deny secret-like file reads by default; `security.allowSecretReads` / `ORBLOOP_ALLOW_SECRET_READS=1` opt-in with redaction.
 - Tests: `model-recovery.test.ts` (4); secret policy covered in `security-seams.test.ts`; gates 27; dead:check now blocking.
 - Residual: RuntimeState singleton / full DI, reset helpers, 5 N/A skips, shell secret reads.
 

@@ -26,7 +26,7 @@ export function sliceSkillContent(content: string, offset: number = 0, limit: nu
   if (start > 0 || nextOffset !== undefined) {
     text = `[skill content ${start}-${end} of ${total}${nextOffset !== undefined ? `; next offset: ${nextOffset}` : ""}]\n` + chunk;
     if (nextOffset !== undefined) {
-      text += `\n[... ${total - end} chars remain; call ouroboros:load_skill again with offset=${nextOffset} to continue ...]`;
+      text += `\n[... ${total - end} chars remain; call orbloop:load_skill again with offset=${nextOffset} to continue ...]`;
     }
   }
   return { text, offset: start, total, nextOffset };

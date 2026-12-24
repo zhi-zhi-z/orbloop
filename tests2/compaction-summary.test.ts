@@ -85,7 +85,7 @@ test("③ 摘要行被 `history-budget` **钉住**：两个叶子合起来才成
   // 再堆一堆工具噪声把预算撑爆
   const noisy = [...msgs];
   for (let i = 0; i < 200; i++) {
-    noisy.push({ role: "assistant", content: "", toolCalls: [{ id: `c${i}`, name: "ouroboros:bash", args: {} }] } as unknown as FormattedMessage);
+    noisy.push({ role: "assistant", content: "", toolCalls: [{ id: `c${i}`, name: "orbloop:bash", args: {} }] } as unknown as FormattedMessage);
     noisy.push({ role: "tool", content: `结果 ${i}`, toolCallId: `c${i}` } as unknown as FormattedMessage);
   }
   const { rows } = trimHistory(noisy as any[], 40);

@@ -77,8 +77,8 @@ test("L2 is judged on the POST-L1 estimate, not the pre-truncation number", () =
 
 test("L5 archives originals before replacing them with a summary", async () => {
   const home = mkdtempSync(join(tmpdir(), "ouro-ctx-"));
-  const prev = process.env.OUROBOROS_DATA_HOME;
-  process.env.OUROBOROS_DATA_HOME = home;
+  const prev = process.env.ORBLOOP_DATA_HOME;
+  process.env.ORBLOOP_DATA_HOME = home;
   try {
     const messages = [msg("user", "do the thing"), msg("assistant", "done")];
     const provider = {
@@ -94,8 +94,8 @@ test("L5 archives originals before replacing them with a summary", async () => {
     const line = readFileSync(join(home, "context-archive", files[0]), "utf-8").trim();
     assert.match(line, /do the thing/, "originals must be recoverable from the archive");
   } finally {
-    if (prev === undefined) delete process.env.OUROBOROS_DATA_HOME;
-    else process.env.OUROBOROS_DATA_HOME = prev;
+    if (prev === undefined) delete process.env.ORBLOOP_DATA_HOME;
+    else process.env.ORBLOOP_DATA_HOME = prev;
     rmSync(home, { recursive: true, force: true });
   }
 });

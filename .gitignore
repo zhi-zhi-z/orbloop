@@ -12,10 +12,10 @@ coverage2/
 .npmrc
 *.log
 .DS_Store
-.ouroboros/sessions/
-.ouroboros/workspace/
-.ouroboros/skills/
-.ouroboros/pet.pid
+.orbloop/sessions/
+.orbloop/workspace/
+.orbloop/skills/
+.orbloop/pet.pid
 .claude/
 *.tsbuildinfo
 unpacked_docx/

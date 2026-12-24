@@ -10,7 +10,7 @@
 //   - ask tool: 4/turn, 2/target, duplicates not counted, failed send not deduped.
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -25,11 +25,11 @@ import {
 } from "./helpers/group-harness.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-p0-loops-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
-assert.ok(seam, "test seam must be exposed when OUROBOROS_TEST=1");
+const seam = (globalThis as any).__orbloopTest;
+assert.ok(seam, "test seam must be exposed when ORBLOOP_TEST=1");
 
 async function turn(sessionId: string, inbox: any, groupContext: any, peers: any[], providerText = "ACK") {
   resetHarness(seam, { sessionId, inbox, groupContext, peers, providerText });

@@ -60,12 +60,12 @@ export class DebugServer {
     // invalidate bookmarks/tooling.
     const tokenPath = dataPath("debug.token");
     let existing = "";
-    try { if (existsSync(tokenPath)) existing = readFileSync(tokenPath, "utf-8").trim(); } catch  (__ouroborosErr) { reportError("observability.debug-server", __ouroborosErr);  /* regenerate */ }
+    try { if (existsSync(tokenPath)) existing = readFileSync(tokenPath, "utf-8").trim(); } catch  (__orbloopErr) { reportError("observability.debug-server", __orbloopErr);  /* regenerate */ }
     if (existing) {
       this.authToken = existing;
     } else {
       this.authToken = `debug-${randomBytes(16).toString("hex")}`;
-      try { writeFileSync(tokenPath, this.authToken, { encoding: "utf-8", mode: 0o600 }); } catch  (__ouroborosErr) { reportError("observability.debug-server", __ouroborosErr);  /* token is still printed */ }
+      try { writeFileSync(tokenPath, this.authToken, { encoding: "utf-8", mode: 0o600 }); } catch  (__orbloopErr) { reportError("observability.debug-server", __orbloopErr);  /* token is still printed */ }
     }
   }
 
@@ -120,7 +120,7 @@ export class DebugServer {
     const queryToken = url.searchParams.get("token");
     const authorized = auth === `Bearer ${this.authToken}` || queryToken === this.authToken;
     if (!authorized) {
-      res.writeHead(401, { "Content-Type": "application/json", "WWW-Authenticate": 'Bearer realm="ouroboros-debug"' });
+      res.writeHead(401, { "Content-Type": "application/json", "WWW-Authenticate": 'Bearer realm="orbloop-debug"' });
       res.end(JSON.stringify({ error: "Unauthorized. Open the tokenized Dashboard URL or send Authorization: Bearer <token>" }));
       return;
     }
@@ -190,7 +190,7 @@ export class DebugServer {
     const tasks = this.getTasks();
 
     const html = `<!DOCTYPE html>
-<html><head><title>Ouroboros Debug</title>
+<html><head><title>Orbloop Debug</title>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
   body{font-family:monospace;background:#1a1a2e;color:#e0e0e0;padding:20px;margin:0}
@@ -205,7 +205,7 @@ export class DebugServer {
   th{color:#00d4ff}
   .refresh{color:#aaa;font-size:12px;float:right}
 </style></head><body>
-<h1>Ouroboros Debug Dashboard <span class="refresh">v${esc(VERSION)}</span></h1>
+<h1>Orbloop Debug Dashboard <span class="refresh">v${esc(VERSION)}</span></h1>
 
 <h2>Overview (live instances: ${view.aggregate.liveInstances}, stale: ${view.aggregate.staleInstances})</h2>
 <div>

@@ -5,7 +5,7 @@
 //   · chat notes are marked read but never injected into the prompt.
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -16,11 +16,11 @@ import { Inbox } from "../src/coordination/inbox.js";
 import { createGroup, addMember, setGroupAutonomy } from "../src/coordination/groups.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-p2-int-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
-assert.ok(seam, "test seam must be exposed when OUROBOROS_TEST=1");
+const seam = (globalThis as any).__orbloopTest;
+assert.ok(seam, "test seam must be exposed when ORBLOOP_TEST=1");
 
 const INBOX_ROOT = join(HOME, "instances");
 

@@ -49,8 +49,8 @@ test("⭐ group_set_workspace：group.yaml + 每个成员会话 meta 都写入�
   const target = join(root, "shared-workspace");
   mkdirSync(work, { recursive: true });
   mkdirSync(target, { recursive: true });
-  const prevHome = process.env.OUROBOROS_DATA_HOME;
-  process.env.OUROBOROS_DATA_HOME = home;
+  const prevHome = process.env.ORBLOOP_DATA_HOME;
+  process.env.ORBLOOP_DATA_HOME = home;
 
   // 两个成员会话（都"停着"——没有引擎）
   for (const sid of [SID_A, SID_B]) {
@@ -66,7 +66,7 @@ test("⭐ group_set_workspace：group.yaml + 每个成员会话 meta 都写入�
 
   const child = spawn(process.execPath, [tsxCli, engineScript], {
     cwd: work,
-    env: isolatedEngineEnv({ OUROBOROS_DATA_HOME: home, OUROBOROS_TEST: "1" }),
+    env: isolatedEngineEnv({ ORBLOOP_DATA_HOME: home, ORBLOOP_TEST: "1" }),
     stdio: ["pipe", "pipe", "pipe"],
   });
   const events: any[] = [];
@@ -104,8 +104,8 @@ test("⭐ group_set_workspace：group.yaml + 每个成员会话 meta 都写入�
     }
   } finally {
     await stopChild(child);
-    if (prevHome === undefined) delete process.env.OUROBOROS_DATA_HOME;
-    else process.env.OUROBOROS_DATA_HOME = prevHome;
+    if (prevHome === undefined) delete process.env.ORBLOOP_DATA_HOME;
+    else process.env.ORBLOOP_DATA_HOME = prevHome;
     rmSync(root, { recursive: true, force: true });
   }
 });

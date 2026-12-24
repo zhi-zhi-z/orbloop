@@ -19,9 +19,9 @@ export function normalizePermissionMode(value: unknown): PermissionMode {
   return "ask";
 }
 
-/** Tool names arrive as `ouroboros_write`, `claude-code_edit`, etc. */
+/** Tool names arrive as `orbloop_write`, `claude-code_edit`, etc. */
 export function isEditToolName(toolName: string): boolean {
-  const n = String(toolName ?? "").trim().toLowerCase().replace(/^(?:ouroboros|claude-code)_/, "");
+  const n = String(toolName ?? "").trim().toLowerCase().replace(/^(?:orbloop|claude-code)_/, "");
   return n === "write" || n === "edit" || n === "mkdir";
 }
 

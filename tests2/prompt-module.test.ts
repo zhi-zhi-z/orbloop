@@ -11,7 +11,7 @@ import { TRUNCATED_MARK } from "../src/session/prompt-budget.js";
 
 const NOW = new Date(2026, 11, 19, 12, 34, 56); // local time, deterministic
 const NOW_STR = "2026-12-19 12:34:56 Sat";
-const TOOL_DEFS = [{ fqn: "ouroboros:read", description: "Read a text file" }];
+const TOOL_DEFS = [{ fqn: "orbloop:read", description: "Read a text file" }];
 
 function baseInput(overrides: Record<string, any> = {}): any {
   return {
@@ -37,7 +37,7 @@ function baseInput(overrides: Record<string, any> = {}): any {
     groups: { getGroup: () => null, groupPurpose: () => "" },
     groupPolicy: { allowViewOthers: true, allowMessageOthers: true },
     toolDefs: TOOL_DEFS,
-    autonomousToolNames: "ouroboros_read",
+    autonomousToolNames: "orbloop_read",
     dynamicBudgetChars: 6000,
     emitEngine: () => {},
     now: NOW,
@@ -47,9 +47,9 @@ function baseInput(overrides: Record<string, any> = {}): any {
 
 test("plain turn: stable prefix, goal anchor, dynamic time, message order, prefix hash", () => {
   const res = prepareTurnPrompt(baseInput());
-  assert.ok(res.systemPrompt.startsWith("You are Ouroboros"));
+  assert.ok(res.systemPrompt.startsWith("You are Orbloop"));
   assert.ok(res.systemPrompt.includes("## Available Tools"));
-  assert.ok(res.systemPrompt.includes("- ouroboros:read: Read a text file"));
+  assert.ok(res.systemPrompt.includes("- orbloop:read: Read a text file"));
   assert.ok(res.systemPrompt.includes("CURRENT GOAL"));
   assert.ok(res.systemPrompt.includes("hello world"));
   assert.ok(res.systemPrompt.includes('You are "Agent One" (id: sess-1).'));
@@ -136,7 +136,7 @@ test("group/lead turn: role, group context, inbox surfacing, memory, failures, s
   assert.match(sp, /ROLE \(角色定位\)/);
   assert.match(sp, /You are the LEAD of agent group "Team" \(id: grp-1\)/);
   assert.match(sp, /AUTONOMOUS MODE/);
-  assert.match(sp, /ONLY use these tools: ouroboros_read/);
+  assert.match(sp, /ONLY use these tools: orbloop_read/);
   assert.match(dyn, /Group Context/);
   assert.match(dyn, /Member Two \(id: sess-2\) \[idle\]/);
   assert.match(dyn, /Messaging agents outside your group is BLOCKED/);
@@ -186,7 +186,7 @@ test("history is sanitized, resume note appears for long history, ask directive 
     { role: "assistant", content: "a1" },
     { role: "user", content: "u2" },
     { role: "assistant", content: "a2" },
-    { role: "assistant", content: "", toolCalls: [{ id: "orphan", name: "ouroboros_read", args: {} }] },
+    { role: "assistant", content: "", toolCalls: [{ id: "orphan", name: "orbloop_read", args: {} }] },
   ];
   const res = prepareTurnPrompt(baseInput({
     input: "now ask me",

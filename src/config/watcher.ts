@@ -1,5 +1,5 @@
 // =============================================================================
-// Ouroboros Config Watcher — Hot reload via fs.watch
+// Orbloop Config Watcher — Hot reload via fs.watch
 // Emits CONFIG_RELOAD events when project/user config files change.
 // =============================================================================
 

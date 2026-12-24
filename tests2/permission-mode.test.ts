@@ -8,7 +8,7 @@
 // still run inside tool execution.
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -21,11 +21,11 @@ import { _resetSecurityPathsConfigForTest, setSecurityPathsConfig, setSelectedWo
 import { BashSandbox } from "../src/virtualization/bash-sandbox.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-perm-mode-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
-assert.ok(seam, "test seam must be exposed when OUROBOROS_TEST=1");
+const seam = (globalThis as any).__orbloopTest;
+assert.ok(seam, "test seam must be exposed when ORBLOOP_TEST=1");
 
 const fakeMemory = { query: () => [], write: () => {}, flushToDisk: () => {}, counts: () => ({ working: 0, longterm: 0 }) };
 
@@ -35,25 +35,25 @@ test("pure policy: mode matrix and edit-tool normalization", () => {
   assert.equal(normalizePermissionMode("ACCEPT-EDITS"), "accept-edits");
   assert.equal(normalizePermissionMode("bypass"), "bypass");
 
-  assert.equal(isEditToolName("ouroboros_write"), true);
-  assert.equal(isEditToolName("ouroboros_edit"), true);
+  assert.equal(isEditToolName("orbloop_write"), true);
+  assert.equal(isEditToolName("orbloop_edit"), true);
   assert.equal(isEditToolName("claude-code_mkdir"), true);
-  assert.equal(isEditToolName("ouroboros_bash"), false);
+  assert.equal(isEditToolName("orbloop_bash"), false);
   assert.equal(isEditToolName("write_outside_workspace"), false);
 
-  assert.equal(permissionModeAutoAllow("ask", "ouroboros_write"), null);
-  assert.equal(permissionModeAutoAllow("accept-edits", "ouroboros_write"), true);
-  assert.equal(permissionModeAutoAllow("accept-edits", "ouroboros_edit"), true);
-  assert.equal(permissionModeAutoAllow("accept-edits", "ouroboros_bash"), null);
+  assert.equal(permissionModeAutoAllow("ask", "orbloop_write"), null);
+  assert.equal(permissionModeAutoAllow("accept-edits", "orbloop_write"), true);
+  assert.equal(permissionModeAutoAllow("accept-edits", "orbloop_edit"), true);
+  assert.equal(permissionModeAutoAllow("accept-edits", "orbloop_bash"), null);
   assert.equal(permissionModeAutoAllow("accept-edits", "write_outside_workspace"), null, "outside-workspace writes still prompt");
-  assert.equal(permissionModeAutoAllow("bypass", "ouroboros_bash"), true);
-  assert.equal(permissionModeAutoAllow("bypass", "ouroboros_write"), true);
+  assert.equal(permissionModeAutoAllow("bypass", "orbloop_bash"), true);
+  assert.equal(permissionModeAutoAllow("bypass", "orbloop_write"), true);
 });
 
 test("bypass auto-allow policy does not bypass hard guards: system-path write is still blocked and dangerous bash still classifies dangerous", async () => {
   // Policy layer says bypass allows the prompt for both tools...
-  assert.equal(permissionModeAutoAllow("bypass", "ouroboros_write"), true);
-  assert.equal(permissionModeAutoAllow("bypass", "ouroboros_bash"), true);
+  assert.equal(permissionModeAutoAllow("bypass", "orbloop_write"), true);
+  assert.equal(permissionModeAutoAllow("bypass", "orbloop_bash"), true);
 
   // ...but the write tool's hard system-path guard runs after permission and still denies.
   const ws = mkdtempSync(join(tmpdir(), "ouro-perm-guard-"));
@@ -61,10 +61,10 @@ test("bypass auto-allow policy does not bypass hard guards: system-path write is
   setSecurityPathsConfig({ workspaceRoot: ws });
   setSelectedWorkspace(ws);
   try {
-    const writeTool = builtinTools.find((t: any) => t.fqn === "ouroboros:write")!;
+    const writeTool = builtinTools.find((t: any) => t.fqn === "orbloop:write")!;
     const systemPath = process.platform === "win32"
-      ? "C:\\Windows\\System32\\drivers\\etc\\ouroboros-bypass-probe.txt"
-      : "/etc/ouroboros-bypass-probe.txt";
+      ? "C:\\Windows\\System32\\drivers\\etc\\orbloop-bypass-probe.txt"
+      : "/etc/orbloop-bypass-probe.txt";
     const r: any = await writeTool.execute({ path: systemPath, content: "must-not-write" }, {});
     assert.equal(r.success, false, "system path write must remain blocked under bypass");
     assert.match(String(r.error), /system directory|system config/i);
@@ -125,20 +125,20 @@ async function runDangerous(mode: "ask" | "accept-edits" | "bypass", fqn: string
 }
 
 test("queryLoop: accept-edits auto-allows edit tools but not bash; bypass auto-allows both; ask denies without TTY", async () => {
-  assert.deepEqual(await runDangerous("ask", "ouroboros:write", { path: "x", content: "y" }), [], "ask + non-TTY denies write");
-  assert.deepEqual(await runDangerous("accept-edits", "ouroboros:write", { path: "x", content: "y" }), ["ouroboros:write"]);
-  assert.deepEqual(await runDangerous("accept-edits", "ouroboros:edit", { path: "x", oldString: "a", newString: "b" }), ["ouroboros:edit"]);
-  assert.deepEqual(await runDangerous("accept-edits", "ouroboros:bash", { command: "echo hi" }), [], "accept-edits must still prompt/deny bash");
+  assert.deepEqual(await runDangerous("ask", "orbloop:write", { path: "x", content: "y" }), [], "ask + non-TTY denies write");
+  assert.deepEqual(await runDangerous("accept-edits", "orbloop:write", { path: "x", content: "y" }), ["orbloop:write"]);
+  assert.deepEqual(await runDangerous("accept-edits", "orbloop:edit", { path: "x", oldString: "a", newString: "b" }), ["orbloop:edit"]);
+  assert.deepEqual(await runDangerous("accept-edits", "orbloop:bash", { command: "echo hi" }), [], "accept-edits must still prompt/deny bash");
 
-  assert.deepEqual(await runDangerous("bypass", "ouroboros:write", { path: "x", content: "y" }), ["ouroboros:write"]);
-  assert.deepEqual(await runDangerous("bypass", "ouroboros:bash", { command: "echo hi" }), ["ouroboros:bash"]);
+  assert.deepEqual(await runDangerous("bypass", "orbloop:write", { path: "x", content: "y" }), ["orbloop:write"]);
+  assert.deepEqual(await runDangerous("bypass", "orbloop:bash", { command: "echo hi" }), ["orbloop:bash"]);
 });
 
 test("switching permission mode clears the permission cache", async () => {
-  assert.deepEqual(await runDangerous("bypass", "ouroboros:write", { path: "x", content: "y" }), ["ouroboros:write"]);
+  assert.deepEqual(await runDangerous("bypass", "orbloop:write", { path: "x", content: "y" }), ["orbloop:write"]);
   assert.equal(seam.permissionMode(), "bypass");
   seam.setPermissionMode("ask");
   assert.equal(seam.permissionMode(), "ask");
   // New run resets the session too; the mode is ask now and non-TTY denies.
-  assert.deepEqual(await runDangerous("ask", "ouroboros:write", { path: "x", content: "y" }), []);
+  assert.deepEqual(await runDangerous("ask", "orbloop:write", { path: "x", content: "y" }), []);
 });

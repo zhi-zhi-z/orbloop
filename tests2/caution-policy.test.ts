@@ -1,5 +1,5 @@
 // v1.6 caution policy: refined caution patterns + confirm-by-default enforcement.
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,10 +10,10 @@ import { BashSandbox } from "../src/virtualization/bash-sandbox.js";
 import { getCautionPolicy, normalizeCautionPolicy, cautionRequiresExplicitApproval } from "../src/security/caution-policy.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-caution-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
+const seam = (globalThis as any).__orbloopTest;
 const { setBashClassifier } = await import("../src/tools/builtin-tools.js");
 
 test("caution policy defaults to confirm; env overrides; invalid falls back", () => {
@@ -22,8 +22,8 @@ test("caution policy defaults to confirm; env overrides; invalid falls back", ()
   assert.equal(normalizeCautionPolicy("warn"), "warn");
   assert.equal(getCautionPolicy(undefined, {}), "confirm");
   assert.equal(getCautionPolicy("warn", {}), "warn");
-  assert.equal(getCautionPolicy("warn", { OUROBOROS_CAUTION_POLICY: "block" }), "block");
-  assert.equal(getCautionPolicy("block", { OUROBOROS_CAUTION_POLICY: "bogus" }), "confirm");
+  assert.equal(getCautionPolicy("warn", { ORBLOOP_CAUTION_POLICY: "block" }), "block");
+  assert.equal(getCautionPolicy("block", { ORBLOOP_CAUTION_POLICY: "bogus" }), "confirm");
   assert.equal(cautionRequiresExplicitApproval("confirm"), true);
   assert.equal(cautionRequiresExplicitApproval("block"), true);
   assert.equal(cautionRequiresExplicitApproval("warn"), false);
@@ -55,7 +55,7 @@ function setupLoop(provider: any, executed: { n: number }) {
   seam.setPendingGroupFinalize(false);
   seam.setDeps({
     provider,
-    toolRegistry: { listAll: () => [], resolve: (fqn: string) => ({ fqn, dangerous: fqn === "ouroboros:bash" }) },
+    toolRegistry: { listAll: () => [], resolve: (fqn: string) => ({ fqn, dangerous: fqn === "orbloop:bash" }) },
     toolExecutor: { execute: async () => { executed.n++; return { success: true, output: "published" }; } },
     memoryStorage: { query: () => [], write: () => {}, flushToDisk: () => {}, counts: () => ({ working: 0, longterm: 0 }) },
   });
@@ -67,7 +67,7 @@ function publishProvider(counter: { calls: number }) {
       counter.calls++;
       return (async function* () {
         if (counter.calls === 1) {
-          yield { type: "tool_use_stop", id: "t1", name: "ouroboros:bash", parsedArgs: { command: "npm publish" } };
+          yield { type: "tool_use_stop", id: "t1", name: "orbloop:bash", parsedArgs: { command: "npm publish" } };
           yield { type: "usage", totalTokens: 5, promptTokens: 4, completionTokens: 1 };
         } else {
           yield { type: "text_delta", delta: "done" };
@@ -79,8 +79,8 @@ function publishProvider(counter: { calls: number }) {
 }
 
 test("confirm (default): caution is NOT auto-allowed by bypass in non-interactive mode", async () => {
-  const old = process.env.OUROBOROS_CAUTION_POLICY;
-  delete process.env.OUROBOROS_CAUTION_POLICY;
+  const old = process.env.ORBLOOP_CAUTION_POLICY;
+  delete process.env.ORBLOOP_CAUTION_POLICY;
   setBashClassifier((cmd) => new BashSandbox(process.cwd()).classifyCommand(cmd));
   try {
     seam.setPermissionMode("bypass");
@@ -92,22 +92,22 @@ test("confirm (default): caution is NOT auto-allowed by bypass in non-interactiv
   } finally {
     setBashClassifier(null);
     seam.setPermissionMode("ask");
-    if (old === undefined) delete process.env.OUROBOROS_CAUTION_POLICY; else process.env.OUROBOROS_CAUTION_POLICY = old;
+    if (old === undefined) delete process.env.ORBLOOP_CAUTION_POLICY; else process.env.ORBLOOP_CAUTION_POLICY = old;
   }
 });
 
 test("warn: legacy behavior auto-allows caution in bypass; block denies", async () => {
-  const old = process.env.OUROBOROS_CAUTION_POLICY;
+  const old = process.env.ORBLOOP_CAUTION_POLICY;
   setBashClassifier((cmd) => new BashSandbox(process.cwd()).classifyCommand(cmd));
   try {
-    process.env.OUROBOROS_CAUTION_POLICY = "warn";
+    process.env.ORBLOOP_CAUTION_POLICY = "warn";
     seam.setPermissionMode("bypass");
     const executedWarn = { n: 0 };
     setupLoop(publishProvider({ calls: 0 }), executedWarn);
     await seam.queryLoop("publish with warn");
     assert.equal(executedWarn.n, 1, "warn keeps old bypass auto-allow");
 
-    process.env.OUROBOROS_CAUTION_POLICY = "block";
+    process.env.ORBLOOP_CAUTION_POLICY = "block";
     seam.setPermissionMode("bypass");
     const executedBlock = { n: 0 };
     setupLoop(publishProvider({ calls: 0 }), executedBlock);
@@ -116,6 +116,6 @@ test("warn: legacy behavior auto-allows caution in bypass; block denies", async 
   } finally {
     setBashClassifier(null);
     seam.setPermissionMode("ask");
-    if (old === undefined) delete process.env.OUROBOROS_CAUTION_POLICY; else process.env.OUROBOROS_CAUTION_POLICY = old;
+    if (old === undefined) delete process.env.ORBLOOP_CAUTION_POLICY; else process.env.ORBLOOP_CAUTION_POLICY = old;
   }
 });

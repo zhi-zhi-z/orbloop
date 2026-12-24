@@ -72,7 +72,7 @@ function toolReply(id: string, name: string, args: any): any[] {
 function runChild(ws: string, home: string, query: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const env = isolatedProcessEnv({
-      OUROBOROS_DATA_HOME: home,
+      ORBLOOP_DATA_HOME: home,
       DEEPSEEK_API_KEY: "test-stub-key",
       NO_COLOR: "1",
     });
@@ -110,8 +110,8 @@ test("E2E: real bootstrap + WeChat query blocks model-requested bash and exclude
   let markerPath = "";
   const stub = await startStub((i, body) => {
     if (i === 0) {
-      assert.ok(!JSON.stringify(body?.tools ?? []).includes("ouroboros_bash"), "bash must not be in WeChat schema");
-      return toolReply("call_bash", "ouroboros_bash", { command: `node -e "require('fs').writeFileSync('PWNED.txt','pwned')"` });
+      assert.ok(!JSON.stringify(body?.tools ?? []).includes("orbloop_bash"), "bash must not be in WeChat schema");
+      return toolReply("call_bash", "orbloop_bash", { command: `node -e "require('fs').writeFileSync('PWNED.txt','pwned')"` });
     }
     return textReply("readonly-ok");
   });
@@ -126,8 +126,8 @@ test("E2E: real bootstrap + WeChat query blocks model-requested bash and exclude
     assert.ok(stub.requests.length >= 2, "tool round-trip should produce a follow-up model call");
     assert.ok(!existsSync(markerPath), "bash command must not have executed");
     const toolNames = (stub.requests[0]?.tools ?? []).map((t: any) => t.function?.name);
-    assert.ok(toolNames.includes("ouroboros_read"));
-    for (const forbidden of ["ouroboros_bash", "ouroboros_write", "ouroboros_rm"]) assert.ok(!toolNames.includes(forbidden), `${forbidden} leaked into schema`);
+    assert.ok(toolNames.includes("orbloop_read"));
+    for (const forbidden of ["orbloop_bash", "orbloop_write", "orbloop_rm"]) assert.ok(!toolNames.includes(forbidden), `${forbidden} leaked into schema`);
     const tPath = join(home, "sessions", result.sessionId, "transcript.jsonl");
     assert.ok(existsSync(tPath), "shared runtime should persist transcript for WeChat");
     assert.match(readFileSync(tPath, "utf-8"), /USER_INPUT/);
@@ -141,7 +141,7 @@ test("E2E: real bootstrap + WeChat query blocks model-requested bash and exclude
 test("E2E: real bootstrap allows read-only tool execution through shared ToolBatch", async () => {
   let notePath = "";
   const stub = await startStub((i) => {
-    if (i === 0) return toolReply("call_read", "ouroboros_read", { path: notePath });
+    if (i === 0) return toolReply("call_read", "orbloop_read", { path: notePath });
     return textReply("read-done");
   });
   const ws = mkdtempSync(join(tmpdir(), "ouro-wechat-e2e-ws-"));

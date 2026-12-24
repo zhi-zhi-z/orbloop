@@ -29,13 +29,13 @@ const BUILTIN_AGENTS: AgentContract[] = [
         temperature: 0.7,
         maxTokens: 8192,
       },
-      providedTools: ["ouroboros:read", "ouroboros:write_shared_state", "ouroboros:spawn_worker"],
+      providedTools: ["orbloop:read", "orbloop:write_shared_state", "orbloop:spawn_worker"],
       domainTags: ["orchestration", "coordination", "intent-analysis"],
     },
     contextPolicy: {
       level: "clean",
     },
-    systemPrompt: `You are the Ouroboros Coordinator. Your role is to:
+    systemPrompt: `You are the Orbloop Coordinator. Your role is to:
 1. Analyze the user's request and determine intent.
 2. If the request can be answered directly, provide a concise response.
 3. If the request requires tool execution, delegate to a suitable Worker agent.
@@ -57,7 +57,7 @@ const BUILTIN_AGENTS: AgentContract[] = [
       canExecuteBash: false,
       canDelegate: false,
       canModifyContext: false,
-      providedTools: ["ouroboros:read"],
+      providedTools: ["orbloop:read"],
       domainTags: ["file-reading", "code-analysis"],
     },
     contextPolicy: {

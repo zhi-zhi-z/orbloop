@@ -2,8 +2,8 @@ import { reportError } from "../util/error-report.js";
 
 // =============================================================================
 // Memory Storage — JSONL-backed 3-tier memory persistence
-// Working Memory: ~/.ouroboros/memory/projects/{hash}/working.jsonl
-// Long-term Memory: ~/.ouroboros/memory/global/longterm.jsonl
+// Working Memory: ~/.orbloop/memory/projects/{hash}/working.jsonl
+// Long-term Memory: ~/.orbloop/memory/global/longterm.jsonl
 // =============================================================================
 
 import { randomUUID } from "node:crypto";
@@ -122,9 +122,9 @@ export class MemoryStorage {
           const parsed = JSON.parse(line);
           const id = typeof parsed === "string" ? parsed : parsed?.id;
           if (typeof id === "string" && id) ids.add(id);
-        } catch  (__ouroborosErr) { reportError("memory.storage", __ouroborosErr);  /* skip corrupt line */ }
+        } catch  (__orbloopErr) { reportError("memory.storage", __orbloopErr);  /* skip corrupt line */ }
       }
-    } catch  (__ouroborosErr) { reportError("memory.storage", __ouroborosErr);  /* unreadable tombstone file */ }
+    } catch  (__orbloopErr) { reportError("memory.storage", __orbloopErr);  /* unreadable tombstone file */ }
     return ids;
   }
 
@@ -156,7 +156,7 @@ export class MemoryStorage {
         this.loadAll();
         this.diskMtimes = m;
       }
-    } catch  (__ouroborosErr) { reportError("memory.storage", __ouroborosErr);  /* a read must never throw over a stale cache */ }
+    } catch  (__orbloopErr) { reportError("memory.storage", __orbloopErr);  /* a read must never throw over a stale cache */ }
   }
 
   /** Write a memory fact to the appropriate tier */
@@ -244,7 +244,7 @@ export class MemoryStorage {
     try {
       mkdirSync(this.projectDir, { recursive: true });
       writeFileSync(digestPath, records.map((r) => JSON.stringify(r)).join("\n") + (records.length ? "\n" : ""), "utf-8");
-    } catch  (__ouroborosErr) { reportError("memory.storage", __ouroborosErr);  /* best-effort archive */ }
+    } catch  (__orbloopErr) { reportError("memory.storage", __orbloopErr);  /* best-effort archive */ }
 
     // 2) one memory entity per session (old one tombstoned, never accumulated)
     const isMine = (m: MemoryEntity): boolean =>
@@ -345,7 +345,7 @@ export class MemoryStorage {
     try {
       copyFileSync(this.legacyWorkingPath, backup);
       report.backupPath = backup;
-    } catch  (__ouroborosErr) { reportError("memory.storage", __ouroborosErr);  /* migration can proceed without a backup; report omits the path */ }
+    } catch  (__orbloopErr) { reportError("memory.storage", __orbloopErr);  /* migration can proceed without a backup; report omits the path */ }
 
     const projectMemDir = dirname(this.legacyWorkingPath);
     withFileLock(this.legacyWorkingPath, () => {
@@ -410,7 +410,7 @@ export class MemoryStorage {
       try {
         const files = readdirSync(projectMemDir).filter((f) => f.startsWith("working.jsonl.bak-")).sort();
         backup = files.length ? join(projectMemDir, files[files.length - 1]) : undefined;
-      } catch  (__ouroborosErr) { reportError("memory.storage", __ouroborosErr);  /* no backup dir */ }
+      } catch  (__orbloopErr) { reportError("memory.storage", __orbloopErr);  /* no backup dir */ }
     }
     if (!backup || !existsSync(backup)) return { ...empty, error: "No migration backup found to roll back to." };
 
@@ -636,7 +636,7 @@ export class MemoryStorage {
         }
       }
       results.sort((a, b) => b.score - a.score);
-    } catch  (__ouroborosErr) { reportError("memory.storage", __ouroborosErr); }
+    } catch  (__orbloopErr) { reportError("memory.storage", __orbloopErr); }
     return results.slice(0, limit);
   }
 
@@ -644,7 +644,7 @@ export class MemoryStorage {
   counts(): { working: number; longterm: number; archive?: number } {
     this.reloadIfChanged();
     let archiveCount = 0;
-    try { archiveCount = readFileSync(this.archivePath, "utf-8").split("\n").filter(Boolean).length; } catch  (__ouroborosErr) { reportError("memory.storage", __ouroborosErr); }
+    try { archiveCount = readFileSync(this.archivePath, "utf-8").split("\n").filter(Boolean).length; } catch  (__orbloopErr) { reportError("memory.storage", __orbloopErr); }
     return {
       working: [...this.workingCache, ...this.legacyCache].filter((m) => this.visible(m)).length,
       longterm: this.longtermCache.filter((m) => this.visible(m)).length,

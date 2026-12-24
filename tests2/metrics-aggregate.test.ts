@@ -157,7 +157,7 @@ test("pruneStaleMetrics: removes dead old snapshots, keeps live/recent, preserve
 
 test("HTTP /api/metrics is an authenticated aggregate view; ?scope=self and ?includeStale=1 stay explicit", async () => {
   const home = mkdtempSync(join(tmpdir(), "ouro-http-metrics-"));
-  process.env.OUROBOROS_DATA_HOME = home;
+  process.env.ORBLOOP_DATA_HOME = home;
   const instancesDir = join(home, "instances");
   const now = Date.now();
   const selfT = new TelemetryCollector();

@@ -72,7 +72,7 @@ export class SkillInstaller {
       const existing = this.loadMeta(skillName);
       if (existing) return existing; // Already installed
       // A previous failed install left an empty dir — clean it and retry.
-      try { rmSync(skillDir, { recursive: true, force: true }); } catch  (__ouroborosErr) { reportError("cli.skill-installer", __ouroborosErr);  /* best-effort */ }
+      try { rmSync(skillDir, { recursive: true, force: true }); } catch  (__orbloopErr) { reportError("cli.skill-installer", __orbloopErr);  /* best-effort */ }
     }
 
     mkdirSync(skillDir, { recursive: true });
@@ -100,7 +100,7 @@ export class SkillInstaller {
     // Never fabricate a stub: a failed download must surface as a failed
     // install, not as a "skill" whose body is four lines.
     if (!mdContent) {
-      try { rmSync(skillDir, { recursive: true, force: true }); } catch  (__ouroborosErr) { reportError("cli.skill-installer", __ouroborosErr);  /* best-effort */ }
+      try { rmSync(skillDir, { recursive: true, force: true }); } catch  (__orbloopErr) { reportError("cli.skill-installer", __orbloopErr);  /* best-effort */ }
       return null;
     }
     writeFileSync(join(skillDir, "SKILL.md"), mdContent, "utf-8");
@@ -133,8 +133,8 @@ export class SkillInstaller {
   private _skillDirs(): string[] {
     return [
       this.installDir,
-      join(process.cwd(), ".ouroboros", "skills", "claude-code"),
-      join(process.cwd(), ".ouroboros", "skills", "github"),
+      join(process.cwd(), ".orbloop", "skills", "claude-code"),
+      join(process.cwd(), ".orbloop", "skills", "github"),
       join(process.cwd(), ".claude", "skills"),
     ];
   }
@@ -153,7 +153,7 @@ export class SkillInstaller {
           const name = frontmatter?.name ?? skillName;
           const desc = frontmatter?.description ?? `${skillName} skill`;
           return { name, description: desc, source: "claude-code", installedAt: Date.now(), path: skillDir, fullPromptPath: mdPath };
-        } catch  (__ouroborosErr) { reportError("cli.skill-installer", __ouroborosErr);  /* */ }
+        } catch  (__orbloopErr) { reportError("cli.skill-installer", __orbloopErr);  /* */ }
       }
 
       const ymlPath = join(skillDir, "skill.yaml");
@@ -162,7 +162,7 @@ export class SkillInstaller {
           const rawYaml = readFileSync(ymlPath, "utf-8");
           const parsed = yaml.load(rawYaml) as any;
           return { name: parsed?.name ?? skillName, description: parsed?.description ?? `${skillName} skill`, source: "claude-code", installedAt: Date.now(), path: skillDir, fullPromptPath: ymlPath };
-        } catch  (__ouroborosErr) { reportError("cli.skill-installer", __ouroborosErr);  /* */ }
+        } catch  (__orbloopErr) { reportError("cli.skill-installer", __orbloopErr);  /* */ }
       }
     }
     return null;
@@ -180,26 +180,26 @@ export class SkillInstaller {
     // Check both home dir and project dir
     const dirs = [
       join(this.installDir, skillName),
-      join(process.cwd(), ".ouroboros", "skills", "claude-code", skillName),
-      join(process.cwd(), ".ouroboros", "skills", "github", skillName),
+      join(process.cwd(), ".orbloop", "skills", "claude-code", skillName),
+      join(process.cwd(), ".orbloop", "skills", "github", skillName),
       join(process.cwd(), ".claude", "skills", skillName),
     ];
     for (const skillDir of dirs) {
       if (!existsSync(skillDir)) continue;
       const mdPath = join(skillDir, "SKILL.md");
       if (existsSync(mdPath)) {
-        try { return readFileSync(mdPath, "utf-8"); } catch  (__ouroborosErr) { reportError("cli.skill-installer", __ouroborosErr);  /* */ }
+        try { return readFileSync(mdPath, "utf-8"); } catch  (__orbloopErr) { reportError("cli.skill-installer", __orbloopErr);  /* */ }
       }
       const ymlPath = join(skillDir, "skill.yaml");
       if (existsSync(ymlPath)) {
-        try { return readFileSync(ymlPath, "utf-8"); } catch  (__ouroborosErr) { reportError("cli.skill-installer", __ouroborosErr);  /* */ }
+        try { return readFileSync(ymlPath, "utf-8"); } catch  (__orbloopErr) { reportError("cli.skill-installer", __orbloopErr);  /* */ }
       }
     }
     return null;
   }
 
-  /** Remove a skill from the USER install dirs (~/.ouroboros/skills/claude-code or
-   *  <project>/.ouroboros/skills/claude-code). The project .claude/skills dir is
+  /** Remove a skill from the USER install dirs (~/.orbloop/skills/claude-code or
+   *  <project>/.orbloop/skills/claude-code). The project .claude/skills dir is
    *  reserved for hand-authored skills and is never touched. */
   uninstall(skillName: string): { ok: boolean; error?: string } {
     if (!isValidSkillName(skillName)) return { ok: false, error: "Invalid skill name" };
@@ -228,7 +228,7 @@ export class SkillInstaller {
       if (dir === projectSkills) continue;
       const skillDir = join(dir, skillName);
       if (existsSync(skillDir)) {
-        try { rmSync(skillDir, { recursive: true, force: true }); } catch  (__ouroborosErr) { reportError("cli.skill-installer", __ouroborosErr);  /* best-effort */ }
+        try { rmSync(skillDir, { recursive: true, force: true }); } catch  (__orbloopErr) { reportError("cli.skill-installer", __orbloopErr);  /* best-effort */ }
       }
     }
     const meta = this.installFromGitHub(skillName, repo);
@@ -275,7 +275,7 @@ export class SkillInstaller {
     for (const s of skills) {
       lines.push(`- ${s.name}: ${s.description.slice(0, 80)}`);
     }
-    lines.push("\nTo use a skill, call the `ouroboros:load_skill` tool with the skill name.");
+    lines.push("\nTo use a skill, call the `orbloop:load_skill` tool with the skill name.");
     return lines.join("\n");
   }
 

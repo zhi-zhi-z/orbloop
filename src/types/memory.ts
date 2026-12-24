@@ -1,5 +1,5 @@
 // =============================================================================
-// Ouroboros Memory Types — Structured knowledge persistence (Phase 4)
+// Orbloop Memory Types — Structured knowledge persistence (Phase 4)
 // =============================================================================
 
 export type MemoryCategory =

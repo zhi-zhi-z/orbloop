@@ -4,7 +4,7 @@
 //
 // 断言打真源码；所有文件落在 mkdtemp 的临时目录，不碰用户数据、不联网。
 // 现有 concurrency-sandbox.test.ts 已覆盖 BashSandbox 规则本身，这里补的是
-// “规则 → setBashClassifier → ouroboros:bash”这条真实接线，以及取消/超时。
+// “规则 → setBashClassifier → orbloop:bash”这条真实接线，以及取消/超时。
 // =============================================================================
 
 import { test } from "node:test";
@@ -192,10 +192,10 @@ test("executor: 工具抛异常被 registry 转成 success=false 的 ToolResult"
 
 test("registry 可见性矩阵：无 bash/写能力的 agent 在权限层就看不到危险工具", () => {
   const registry = new ToolRegistry();
-  registry.register(toolDef("ouroboros:read", async () => ({ success: true, output: "" })));
-  registry.register(toolDef("ouroboros:bash", async () => ({ success: true, output: "" }), { dangerous: true, defaultVisibility: "all" }));
-  registry.register(toolDef("ouroboros:write", async () => ({ success: true, output: "" }), { dangerous: true, defaultVisibility: "all" }));
-  registry.register(toolDef("ouroboros:coord_only", async () => ({ success: true, output: "" }), { defaultVisibility: "Coordinator" }));
+  registry.register(toolDef("orbloop:read", async () => ({ success: true, output: "" })));
+  registry.register(toolDef("orbloop:bash", async () => ({ success: true, output: "" }), { dangerous: true, defaultVisibility: "all" }));
+  registry.register(toolDef("orbloop:write", async () => ({ success: true, output: "" }), { dangerous: true, defaultVisibility: "all" }));
+  registry.register(toolDef("orbloop:coord_only", async () => ({ success: true, output: "" }), { defaultVisibility: "Coordinator" }));
 
   const worker: AgentContract = {
     identity: { source: "builtin", name: "worker", version: "v1", displayName: "w", description: "" },
@@ -209,18 +209,18 @@ test("registry 可见性矩阵：无 bash/写能力的 agent 在权限层就看�
   };
 
   const m = registry.buildVisibilityMatrix(worker);
-  assert.ok(m.visibleTools.includes("ouroboros:read"));
-  assert.ok(!m.visibleTools.includes("ouroboros:bash"));
-  assert.ok(!m.visibleTools.includes("ouroboros:write"));
-  assert.deepStrictEqual(m.blockedTools.sort(), ["ouroboros:bash", "ouroboros:write"]);
+  assert.ok(m.visibleTools.includes("orbloop:read"));
+  assert.ok(!m.visibleTools.includes("orbloop:bash"));
+  assert.ok(!m.visibleTools.includes("orbloop:write"));
+  assert.deepStrictEqual(m.blockedTools.sort(), ["orbloop:bash", "orbloop:write"]);
 
   const capable: AgentContract = {
     ...worker,
     capabilities: { ...worker.capabilities, canExecuteBash: true, canWriteFiles: true },
   };
   const m2 = registry.buildVisibilityMatrix(capable);
-  assert.ok(m2.visibleTools.includes("ouroboros:bash"));
-  assert.ok(m2.visibleTools.includes("ouroboros:write"));
+  assert.ok(m2.visibleTools.includes("orbloop:bash"));
+  assert.ok(m2.visibleTools.includes("orbloop:write"));
   assert.deepStrictEqual(m2.blockedTools, []);
 });
 
@@ -315,7 +315,7 @@ test("shell-harness: PATHEXT 已有 .CMD 时不重复前置，大小写不敏感
 
 // ---- 3. bash 工具：危险分类接线 / 取消 / 超时 --------------------------------
 
-const bashTool = builtinTools.find((t) => (t as any).fqn === "ouroboros:bash") as any;
+const bashTool = builtinTools.find((t) => (t as any).fqn === "orbloop:bash") as any;
 
 test("bash 接线：BashSandbox（含 config 自定义规则）经 setBashClassifier 真正拦住命令", async () => {
   const dir = tempDir();

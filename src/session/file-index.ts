@@ -442,7 +442,7 @@ function scanUserAttachMarkers(map: Map<string, Entry>, text: string): number {
       if (isSystemWriteBlocked(abs)) continue;
       mergeEntry(map, canon(abs), abs, "attach", undefined, false, true);
       n++;
-    } catch  (__ouroborosErr) { reportError("session.file-index", __ouroborosErr);  /* unreadable marker — ignore */ }
+    } catch  (__orbloopErr) { reportError("session.file-index", __orbloopErr);  /* unreadable marker — ignore */ }
   }
   return n;
 }
@@ -762,7 +762,7 @@ export function scanSessionTranscript(sessionId: string, transcriptPath: string)
             mergeEntry(map, canon(abs), abs, "delete", tcId, false);
             added++;
           }
-        } catch  (__ouroborosErr) { reportError("session.file-index", __ouroborosErr); /* malformed delete path — skip */ }
+        } catch  (__orbloopErr) { reportError("session.file-index", __orbloopErr); /* malformed delete path — skip */ }
       } else if (pth && (opRaw === "write" || opRaw === "edit")) {
         try {
           const abs = resolve(pth);
@@ -772,7 +772,7 @@ export function scanSessionTranscript(sessionId: string, transcriptPath: string)
             mergeEntry(map, canon(abs), abs, opRaw, tcId, false);
             added++;
           }
-        } catch  (__ouroborosErr) { reportError("session.file-index", __ouroborosErr);  /* file deleted before rebuild — drop, list() would anyway */ }
+        } catch  (__orbloopErr) { reportError("session.file-index", __orbloopErr);  /* file deleted before rebuild — drop, list() would anyway */ }
       }
       continue;
     }

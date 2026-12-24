@@ -31,7 +31,7 @@ test("L1: a real 6KB tool result is truncated (sanitizer-visible size)", async (
 
   const messages = [
     msg("user", "读一下日志"),
-    msg("tool", output, { toolCallId: "t1", toolName: "ouroboros_read" }),
+    msg("tool", output, { toolCallId: "t1", toolName: "orbloop_read" }),
   ];
   const used = estimateTokenCount(messages as any);
   const r = await compressContextPipeline(messages, { ctxWin: Math.ceil(used / 0.9) });
@@ -40,11 +40,11 @@ test("L1: a real 6KB tool result is truncated (sanitizer-visible size)", async (
   assert.ok(r.messages[1].content.length < output.length, "the tool result must shrink");
 });
 
-test("kind detection understands both ouroboros:read and ouroboros_read", () => {
-  assert.equal(detectResultKind("ouroboros:read"), "file");
-  assert.equal(detectResultKind("ouroboros_read"), "file");
-  assert.equal(detectResultKind("ouroboros_bash"), "command");
-  assert.equal(detectResultKind("ouroboros:ls"), "list");
+test("kind detection understands both orbloop:read and orbloop_read", () => {
+  assert.equal(detectResultKind("orbloop:read"), "file");
+  assert.equal(detectResultKind("orbloop_read"), "file");
+  assert.equal(detectResultKind("orbloop_bash"), "command");
+  assert.equal(detectResultKind("orbloop:ls"), "list");
 });
 
 test("generic truncation shares the 5000-char line (no unreachable 100KB threshold)", () => {
@@ -59,7 +59,7 @@ test("L3: low-relevance tool results become placeholders that keep toolCallId", 
   const messages = [
     msg("user", "检查数据库连接配置"),
     msg("assistant", "查一下"),
-    msg("tool", weather, { toolCallId: "t-weather", toolName: "ouroboros_echo" }),
+    msg("tool", weather, { toolCallId: "t-weather", toolName: "orbloop_echo" }),
     msg("assistant", "好的"),
   ];
   const used = estimateTokenCount(messages as any);
@@ -81,7 +81,7 @@ test("order: low-relevance microcompact (L3) runs before the destructive snip (L
     messages.push(msg("assistant", `旧回复 ${i}：${"b".repeat(300)}`));
   }
   messages.push(msg("user", "检查数据库连接配置"));
-  messages.push(msg("tool", `今天天气不错，出门记得带伞。${"y".repeat(300)}`, { toolCallId: "t-weather", toolName: "ouroboros_echo" }));
+  messages.push(msg("tool", `今天天气不错，出门记得带伞。${"y".repeat(300)}`, { toolCallId: "t-weather", toolName: "orbloop_echo" }));
 
   const used = estimateTokenCount(messages as any);
   const r = await compressContextPipeline(messages, {
@@ -123,8 +123,8 @@ test("L4: old complete episodes collapse into a summary node, current user turn 
 
 test("L5: model summary fires at 95% when L1-L4 cannot help", async () => {
   const home = mkdtempSync(join(tmpdir(), "ouro-pipeline-"));
-  const prev = process.env.OUROBOROS_DATA_HOME;
-  process.env.OUROBOROS_DATA_HOME = home;
+  const prev = process.env.ORBLOOP_DATA_HOME;
+  process.env.ORBLOOP_DATA_HOME = home;
   try {
     const messages = [
       ...Array.from({ length: 5 }, (_, i) => msg("assistant", `history-${i} ${"z".repeat(500)}`)),
@@ -152,8 +152,8 @@ test("L5: model summary fires at 95% when L1-L4 cannot help", async () => {
       "L5 must keep the current user turn verbatim",
     );
   } finally {
-    if (prev === undefined) delete process.env.OUROBOROS_DATA_HOME;
-    else process.env.OUROBOROS_DATA_HOME = prev;
+    if (prev === undefined) delete process.env.ORBLOOP_DATA_HOME;
+    else process.env.ORBLOOP_DATA_HOME = prev;
     rmSync(home, { recursive: true, force: true });
   }
 });

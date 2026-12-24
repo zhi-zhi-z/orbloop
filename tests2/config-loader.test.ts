@@ -4,10 +4,10 @@
 // Run: npx tsx tests2/config-loader.test.ts
 //
 // All four layers are redirected into a throwaway temp tree:
-//   system  → $PROGRAMDATA/ouroboros/config.yaml   (win32)
-//   user    → $OUROBOROS_DATA_HOME/config.yaml
-//   project → <projectDir>/.ouroboros/config.yaml
-//   env     → OUROBOROS_* variables
+//   system  → $PROGRAMDATA/orbloop/config.yaml   (win32)
+//   user    → $ORBLOOP_DATA_HOME/config.yaml
+//   project → <projectDir>/.orbloop/config.yaml
+//   env     → ORBLOOP_* variables
 // Nothing here reads or writes the real user data directory.
 // =============================================================================
 
@@ -36,10 +36,10 @@ function isolated<T>(
   fn: () => T,
 ): T {
   const snapshot: Record<string, string | undefined> = { ...process.env };
-  // Reuse the repo's helper: strip host OUROBOROS_*/provider secrets, then point
+  // Reuse the repo's helper: strip host ORBLOOP_*/provider secrets, then point
   // the system + user layers at the temp tree.
   const clean = isolatedProcessEnv({
-    OUROBOROS_DATA_HOME: layers.dataHome,
+    ORBLOOP_DATA_HOME: layers.dataHome,
     PROGRAMDATA: layers.programData,
     ...env,
   });
@@ -67,8 +67,8 @@ function writeYaml(path: string, value: unknown): void {
 
 function systemConfigPath(programData: string): string {
   return process.platform === "win32"
-    ? join(programData, "ouroboros", "config.yaml")
-    : "/etc/ouroboros/config.yaml";
+    ? join(programData, "orbloop", "config.yaml")
+    : "/etc/orbloop/config.yaml";
 }
 
 function userConfigPath(dataHome: string): string {
@@ -76,7 +76,7 @@ function userConfigPath(dataHome: string): string {
 }
 
 function projectConfigPath(projectDir: string): string {
-  return join(projectDir, ".ouroboros", "config.yaml");
+  return join(projectDir, ".orbloop", "config.yaml");
 }
 
 function makeLayers(prefix: string): Layers & { cleanup: () => void } {
@@ -157,7 +157,7 @@ test(
 
       const cfg = isolated(
         layers,
-        { OUROBOROS_TEMPERATURE: "0.99", OUROBOROS_MAX_TOKENS: "9999" },
+        { ORBLOOP_TEMPERATURE: "0.99", ORBLOOP_MAX_TOKENS: "9999" },
         () => loadConfig(layers.projectDir),
       );
 
@@ -191,17 +191,17 @@ test("env layer parses valid numeric, boolean and enum values", () => {
     const cfg = isolated(
       layers,
       {
-        OUROBOROS_MODEL: "env-model",
-        OUROBOROS_PROVIDER: "env-provider",
-        OUROBOROS_MAX_TOKENS: "1234",
-        OUROBOROS_CONTEXT_WINDOW: "56789",
-        OUROBOROS_TEMPERATURE: "0.42",
-        OUROBOROS_API_ENDPOINT: "https://env.example",
-        OUROBOROS_API_KEY_ENV: "ENV_SECRET",
-        OUROBOROS_PERMISSION_MODE: "bypass",
-        OUROBOROS_THEME: "light",
-        OUROBOROS_COLOR_LEVEL: "truecolor",
-        OUROBOROS_ANIMATION: "false",
+        ORBLOOP_MODEL: "env-model",
+        ORBLOOP_PROVIDER: "env-provider",
+        ORBLOOP_MAX_TOKENS: "1234",
+        ORBLOOP_CONTEXT_WINDOW: "56789",
+        ORBLOOP_TEMPERATURE: "0.42",
+        ORBLOOP_API_ENDPOINT: "https://env.example",
+        ORBLOOP_API_KEY_ENV: "ENV_SECRET",
+        ORBLOOP_PERMISSION_MODE: "bypass",
+        ORBLOOP_THEME: "light",
+        ORBLOOP_COLOR_LEVEL: "truecolor",
+        ORBLOOP_ANIMATION: "false",
       },
       () => loadConfig(layers.projectDir),
     );
@@ -231,7 +231,7 @@ test("env layer maps colorLevel and animation aliases", () => {
       ["truecolor", "truecolor"],
     ];
     for (const [raw, expected] of colorCases) {
-      const cfg = isolated(layers, { OUROBOROS_COLOR_LEVEL: raw }, () => loadConfig(layers.projectDir));
+      const cfg = isolated(layers, { ORBLOOP_COLOR_LEVEL: raw }, () => loadConfig(layers.projectDir));
       assert.equal(cfg.terminal.colorLevel, expected, `colorLevel=${raw}`);
     }
 
@@ -242,7 +242,7 @@ test("env layer maps colorLevel and animation aliases", () => {
       ["true", true],
     ];
     for (const [raw, expected] of animCases) {
-      const cfg = isolated(layers, { OUROBOROS_ANIMATION: raw }, () => loadConfig(layers.projectDir));
+      const cfg = isolated(layers, { ORBLOOP_ANIMATION: raw }, () => loadConfig(layers.projectDir));
       assert.equal(cfg.terminal.animation, expected, `animation=${raw}`);
     }
   } finally {
@@ -256,10 +256,10 @@ test("env layer ignores invalid enum/boolean values instead of corrupting config
     const cfg = isolated(
       layers,
       {
-        OUROBOROS_THEME: "purple",
-        OUROBOROS_COLOR_LEVEL: "42",
-        OUROBOROS_PERMISSION_MODE: "root",
-        OUROBOROS_ANIMATION: "maybe",
+        ORBLOOP_THEME: "purple",
+        ORBLOOP_COLOR_LEVEL: "42",
+        ORBLOOP_PERMISSION_MODE: "root",
+        ORBLOOP_ANIMATION: "maybe",
       },
       () => loadConfig(layers.projectDir),
     );
@@ -292,7 +292,7 @@ test("project layer is loaded from projectDir, and the path helpers agree", () =
   }
 });
 
-test("without an explicit projectDir, the project layer is cwd/.ouroboros/config.yaml", () => {
+test("without an explicit projectDir, the project layer is cwd/.orbloop/config.yaml", () => {
   const layers = makeLayers("ouro-cfg-cwd-");
   const previousCwd = process.cwd();
   try {

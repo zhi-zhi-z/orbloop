@@ -1,23 +1,25 @@
-# Ouroboros — The Agent OS
+# Orbloop
+
+一个跑在终端里的 AI agent，附带一个本地监督窗口：读代码、跑命令、改文件，每一步都可审、可停、可回滚。
 
 CLI-native AI agent with full terminal integration. Built with TypeScript, runs on Node.js 22+.
 
 ## 安全边界（先读） / Security boundary — read first
 
 > [!WARNING]
-> **这是可信本地工具，不是沙箱。This is a trusted local tool, not a sandbox.** Ouroboros 以你的用户权限运行在真实终端、真实文件系统和真实网络上；它能读写工作区外文件（经询问）、执行 shell、访问网络。只读/写路径检查、危险命令分类、提示注入标记与审批都是**提示与护栏，不是操作系统级边界**。
+> **这是可信本地工具，不是沙箱。This is a trusted local tool, not a sandbox.** Orbloop 以你的用户权限运行在真实终端、真实文件系统和真实网络上；它能读写工作区外文件（经询问）、执行 shell、访问网络。只读/写路径检查、危险命令分类、提示注入标记与审批都是**提示与护栏，不是操作系统级边界**。
 
 - **`permissionMode=bypass` 等于把本机交出去。** 它自动放行所有危险工具询问；虽然系统路径保护、危险命令分类、组/自治门禁仍在，但这些不是安全沙箱，无法阻止有权限的 shell/写入/网络操作。只在你完全信任输入、模型、工具链与 MCP server 时使用 bypass。
 - **无人值守 / 外部输入**（WeChat、群聊 peer、第三方 MCP server、网页/外部文件、不可信仓库、其他模型）**必须**使用下面至少一条硬隔离路径，不能只依赖 permission mode 或 `sanitizeExternal`：
-  1. **容器 / VM 运行（真正的 OS 边界）**：把整个 Ouroboros 进程、它启动的 shell、工作区一起放进一次性容器或 VM；只挂载预期的工作目录，不挂宿主 Docker socket、SSH key、浏览器配置、完整 home 目录；API key 用环境变量注入；限制网络与资源；用完销毁。边界由容器/VM 提供，Ouroboros 自身**不**提供 OS sandbox。示例（在 Linux/WSL2 或支持 Docker 的 host 上）：
+  1. **容器 / VM 运行（真正的 OS 边界）**：把整个 Orbloop 进程、它启动的 shell、工作区一起放进一次性容器或 VM；只挂载预期的工作目录，不挂宿主 Docker socket、SSH key、浏览器配置、完整 home 目录；API key 用环境变量注入；限制网络与资源；用完销毁。边界由容器/VM 提供，Orbloop 自身**不**提供 OS sandbox。示例（在 Linux/WSL2 或支持 Docker 的 host 上）：
      ```bash
      docker run --rm -it --network bridge \
        -v "$PWD:/app" -v "$PWD/workspace:/workspace" -w /app \
-       -e DEEPSEEK_API_KEY -e OUROBOROS_DATA_HOME=/workspace/.ouroboros \
+       -e DEEPSEEK_API_KEY -e ORBLOOP_DATA_HOME=/workspace/.orbloop \
        node:22-bookworm bash -lc 'npm ci && npx tsx src/repl.ts'
      ```
      也可用 Podman / 专用 VM / 云开发容器；不要挂载宿主凭据或 Docker socket，不要把不可信任务直接跑在开发机上。容器本身未纳入本仓库 CI 的自动化构建验证（需按你的运行时另行验证镜像与挂载）。
-  2. **只读工具集（模型工具面的硬开关）**：启动时设置 `OUROBOROS_READ_ONLY=1`（CLI 或桌面 engine 子进程环境均可；写在 `.env` 中也可，bootstrap 加载后首次工具检查即生效）。此时模型可见的 schema 与 `ToolExecutor` 中央检查都只允许：`read / ls / search / grep / find / view / time / memory / load_skill / webfetch / websearch`；`bash / write / edit / rm / mkdir / docker / db / curl / github / delegate / save_memory` 等**不可见也不可执行**，即使 `bypass` 也不能放行非 allowlist 工具。该锁是**单向**的：运行期 allowlist 只能继续收窄，`clearHeadlessToolAllowlist()` 不会解除环境锁；WeChat 创建时也安装 one-way base，bootstrap 失败/畸形不会重新打开工具面。WeChat 的 `wechat/headless-policy.ts` 只是 canonical `READ_ONLY_TOOL_FQNS` 的 facade（同一对象，无独立列表）。注意：该开关只约束**模型工具调用**；会话落盘、记忆提取、transcript 与桌面 engine 控制协议仍会写本地数据，因此面向不可信输入时优先用容器/VM，只读模式作为第二层。
+  2. **只读工具集（模型工具面的硬开关）**：启动时设置 `ORBLOOP_READ_ONLY=1`（CLI 或桌面 engine 子进程环境均可；写在 `.env` 中也可，bootstrap 加载后首次工具检查即生效）。此时模型可见的 schema 与 `ToolExecutor` 中央检查都只允许：`read / ls / search / grep / find / view / time / memory / load_skill / webfetch / websearch`；`bash / write / edit / rm / mkdir / docker / db / curl / github / delegate / save_memory` 等**不可见也不可执行**，即使 `bypass` 也不能放行非 allowlist 工具。该锁是**单向**的：运行期 allowlist 只能继续收窄，`clearHeadlessToolAllowlist()` 不会解除环境锁；WeChat 创建时也安装 one-way base，bootstrap 失败/畸形不会重新打开工具面。WeChat 的 `wechat/headless-policy.ts` 只是 canonical `READ_ONLY_TOOL_FQNS` 的 facade（同一对象，无独立列表）。注意：该开关只约束**模型工具调用**；会话落盘、记忆提取、transcript 与桌面 engine 控制协议仍会写本地数据，因此面向不可信输入时优先用容器/VM，只读模式作为第二层。
 - **防御纵深不是边界**：MCP 输出/描述与 peer inbox 已经过 `sanitizeExternal` / `[UNTRUSTED]` 包装，外部文件、网页、WeChat、GitHub 输出也有标记与注入告警；这些降低被提示注入的概率，但**不能**替代容器/VM 或只读工具集。
 - **最小权限操作**：默认 `ask` 模式；`accept-edits` 只自动允许编辑工具；`bypass` 仅用于可信本机任务。不要把 API key、SSH key、云凭据或生产数据库放进与不可信任务相同的进程/容器。
 
@@ -35,7 +37,7 @@ CLI-native AI agent with full terminal integration. Built with TypeScript, runs 
 
 ## Privacy & data flow
 
-- **本地优先**：会话、transcript、记忆与运行状态默认在 `~/.ouroboros`（或 `OUROBOROS_DATA_HOME`；项目级 `.ouroboros` 存放配置/技能），不会因为启动而上传到项目维护者。`.env`、`sessions/` 与编辑器元数据不入库；测试使用临时 home 和脚本化 provider。
+- **本地优先**：会话、transcript、记忆与运行状态默认在 `~/.orbloop`（或 `ORBLOOP_DATA_HOME`；项目级 `.orbloop` 存放配置/技能），不会因为启动而上传到项目维护者。`.env`、`sessions/` 与编辑器元数据不入库；测试使用临时 home 和脚本化 provider。
 - **没有第三方分析/遥测 SDK**：`/metrics` 与 `/api/metrics` 是本地进程/本地 dataHome 的聚合；CLI 启动时会在非 engine 模式下检查 GitHub Releases 是否有新版本（失败只是静默）。
 - **网络外发取决于你启用的能力**：你配置的模型 provider（prompt、工具结果与上下文）、`websearch`/`webfetch`、技能安装/更新（GitHub / raw）、外部 MCP server、WeChat/Cloudflare tunnel（仅在配置后）以及可选通知脚本。不要把这些路径指向你不信任的服务。
 - **桌面边界**：桌面 server 只绑定 `127.0.0.1` 并要求每次启动的随机 token；Electron 无远程内容、无 Node integration。页面内容只来自本地 engine 子进程。
@@ -46,14 +48,14 @@ CLI-native AI agent with full terminal integration. Built with TypeScript, runs 
 **从这里开始：** [安全边界（先读）](#安全边界先读--security-boundary--read-first) · [隐私与数据流](#privacy--data-flow) · [非生产推荐清单](#非生产推荐--experimental-not-production-recommended) · [Quick Start](#quick-start) · [内置工具](#built-in-tools) · [权限模式](#permission-modes--local-config-ui) · [Testing / 维护者](#testing-ci--observability) · [参与贡献](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ```
-    ____  _    _ _____   ____  ____   ____  _____   ____   _____
-   / __ \| |  | |  __ \ / __ \|  _ \ / __ \|  __ \ / __ \ / ____|
-  | |  | | |  | | |__) | |  | | |_) | |  | | |__) | |  | | (___
-  | |  | | |  | |  _  /| |  | |  _ <| |  | |  _  /| |  | |\___ \
-  | |__| | |__| | | \ \| |__| | |_) | |__| | | \ \| |__| |____) |
-   \____/ \____/|_|  \_\\____/|____/ \____/|_|  \_\\____/|_____/
+   ____  _____  ____  _      ____   ____  _____
+  / __ \|  __ \|  _ \| |    / __ \ / __ \|  __ \
+ | |  | | |__) | |_) | |   | |  | | |  | | |__) |
+ | |  | |  _  /|  _ <| |   | |  | | |  | |  ___/
+ | |__| | | \ \| |_) | |___| |__| | |__| | |
+  \____/|_|  \_\____/|______\____/ \____/|_|
   ═══════════════════════════════════════════════════════════════
-  Ouroboros v1.0 — The Agent OS
+  Orbloop v1.0 — The Agent OS
 ```
 
 ---
@@ -62,8 +64,8 @@ CLI-native AI agent with full terminal integration. Built with TypeScript, runs 
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/zhi-zhi-z/ouroboros-agent.git
-cd ouroboros-agent
+git clone https://github.com/zhi-zhi-z/orbloop.git
+cd orbloop
 
 # 2. 安装依赖（跨平台）
 npm install
@@ -78,7 +80,7 @@ npx tsx src/repl.ts
 
 # 5. (可选) 全局安装
 npm link
-ourob
+orbloop
 ```
 
 **前置条件：** Node.js >= 22.0.0
@@ -94,9 +96,9 @@ npm run test:desktop             # 真实 engine 子进程的 bridge/server 集�
 npm run desktop:electron -- --workspace "D:/path/to/project"
 ```
 
-六项最小能力：**聊天流**（streaming text + 工具卡片/结果 + 取消）、**看得清的权限确认**（风险/目标/谨慎原因/预览/倒计时 + Deny 默认 + Allow once；Esc=拒绝）、**改动可审阅**（改动文件列表 + 会话基线 diff / git diff / 预览）、**会话管理**（列表/新建/切换；`continue` + pinned `OUROBOROS_SESSION_ID`，运行中拒绝切换；分叉当前会话并自动切入，原会话保留；删除非当前会话，带确认与 active/live-owner 守卫）、**状态栏**（模型/token/上下文占用/费用/权限模式/忙碌状态）、**不在键盘前的通知**（Electron 未聚焦/最小化时完成、权限、提问通知；不自动批准）。Windows/Linux CI 都跑 bridge/server 测试；Electron GUI 不进入 CI。
+六项最小能力：**聊天流**（streaming text + 工具卡片/结果 + 取消）、**看得清的权限确认**（风险/目标/谨慎原因/预览/倒计时 + Deny 默认 + Allow once；Esc=拒绝）、**改动可审阅**（改动文件列表 + 会话基线 diff / git diff / 预览）、**会话管理**（列表/新建/切换；`continue` + pinned `ORBLOOP_SESSION_ID`，运行中拒绝切换；分叉当前会话并自动切入，原会话保留；删除非当前会话，带确认与 active/live-owner 守卫）、**状态栏**（模型/token/上下文占用/费用/权限模式/忙碌状态）、**不在键盘前的通知**（Electron 未聚焦/最小化时完成、权限、提问通知；不自动批准）。Windows/Linux CI 都跑 bridge/server 测试；Electron GUI 不进入 CI。
 
-边界与未做：只本地 `127.0.0.1` + token + CSP/contextIsolation；**不**做文件恢复/撤销、设置平台、KB/群组/工作流编辑器、移动/云端/多用户、自动更新/签名、远程访问或新工具/通道。后台运行依赖桌面进程/tray 存活；`ask` 模式下无人应答的权限会在 120s 超时后**拒绝**（可 `OUROBOROS_PERMISSION_TIMEOUT_MS` 覆盖，范围 200ms–10min，测试用）。write/edit/rm 的 pre-image 仅内存、进程重启丢失；bash 的非 git 改动只能看当前预览/git diff；切换/分叉会重启 engine 子进程并重放 transcript。**会话删除不可恢复**（删除 `sessions/<id>/` 下的 transcript/session-state/meta/checkpoints/sidechains；不动工作区文件、Git 历史或全局记忆），且不提供文件恢复/撤销。详见 [desktop/README.md](desktop/README.md)。
+边界与未做：只本地 `127.0.0.1` + token + CSP/contextIsolation；**不**做文件恢复/撤销、设置平台、KB/群组/工作流编辑器、移动/云端/多用户、自动更新/签名、远程访问或新工具/通道。后台运行依赖桌面进程/tray 存活；`ask` 模式下无人应答的权限会在 120s 超时后**拒绝**（可 `ORBLOOP_PERMISSION_TIMEOUT_MS` 覆盖，范围 200ms–10min，测试用）。write/edit/rm 的 pre-image 仅内存、进程重启丢失；bash 的非 git 改动只能看当前预览/git diff；切换/分叉会重启 engine 子进程并重放 transcript。**会话删除不可恢复**（删除 `sessions/<id>/` 下的 transcript/session-state/meta/checkpoints/sidechains；不动工作区文件、Git 历史或全局记忆），且不提供文件恢复/撤销。详见 [desktop/README.md](desktop/README.md)。
 
 ---
 
@@ -123,12 +125,12 @@ npm run desktop:electron -- --workspace "D:/path/to/project"
 | `/diff` | Show git working tree diff |
 | `/metrics` | Show live telemetry (tokens, cache hit, tools, latency, compression) |
 | `/debug` | Show debug server status |
-| `/instances` | List other running Ouroboros instances (multi-open) |
+| `/instances` | List other running Orbloop instances (multi-open) |
 | `/send <id> <msg>` | Send a message to another instance's inbox |
 | `/clear` | Clear screen |
 | `/exit` | Save and exit (or `/quit`) |
 
-> 注：`/resume <id>` 在 REPL 内恢复的是**暂停的 workflow**。进程内 `/session <id>` 切换已禁用（会混用当前会话状态）；**继续同一会话**请退出后运行 `ourob continue <id>`，**把旧历史打开到新会话**请运行 `ourob resume <id>`。`/session`（不带参数）仍可列出会话。
+> 注：`/resume <id>` 在 REPL 内恢复的是**暂停的 workflow**。进程内 `/session <id>` 切换已禁用（会混用当前会话状态）；**继续同一会话**请退出后运行 `orbloop continue <id>`，**把旧历史打开到新会话**请运行 `orbloop resume <id>`。`/session`（不带参数）仍可列出会话。
 
 ---
 
@@ -136,25 +138,25 @@ npm run desktop:electron -- --workspace "D:/path/to/project"
 
 ```bash
 # Start interactive REPL
-ourob
+orbloop
 
 # Continue the SAME session (same id/transcript/memory/goal; refuses if live elsewhere)
-ourob continue <session-id>
+orbloop continue <session-id>
 
 # Open a saved session's history in a NEW session (fork; new session-id)
-ourob resume <session-id>
+orbloop resume <session-id>
 
 # List sessions (no REPL startup)
-ourob sessions
+orbloop sessions
 
 # List running instances + their blackboard state (no REPL startup)
-ourob instances
+orbloop instances
 
 # Send a message to another running instance (no REPL startup)
-ourob send <session-id> <message>
+orbloop send <session-id> <message>
 ```
 
-> 多开：可以在多个终端各开一个 `ourob`，共享同一工作目录互不干扰（端口自动回退，内存/历史写入加锁合并，git 自动提交带锁重试）。实例间通过黑板（`~/.ouroboros/instances/<session-id>.json`）互通状态：每个实例在开始任务时上报 `state: reasoning + currentTask`，任务结束后把**最近完成的任务与结果摘要**（`lastTask`/`lastResult`）持久化到黑板，所以其他实例即使空闲也能回答"对方刚才在做什么"；系统提示词会注入其他实例的完整会话 ID。通过 inbox（`~/.ouroboros/instances/<id>/inbox/`）互发消息；已读消息保留 7 天后自动清理（未读永不清理；启动时与每小时各扫一次）。**Agent 自主对话**：提问方用 `ouroboros:ask <会话ID> <问题>` 阻塞等待回复（至多 120s，超时可重试或转问别的实例）；每个空闲实例的后台应答器会自动回答收到的 `ask`（只读工具、有界轮次、永不递归问别人），`send_message` 仍是单向留言（收件方下次提问时浮现）。可用 `config.yaml` 的 `coordination.autoReply: false` 关闭自动应答。实例名：环境变量 `OUROBOROS_INSTANCE_NAME` → `config.yaml` 的 `coordination.name` → 会话 ID 前 8 位；设备名：`OUROBOROS_DEVICE`（默认主机名）。
+> 多开：可以在多个终端各开一个 `orbloop`，共享同一工作目录互不干扰（端口自动回退，内存/历史写入加锁合并，git 自动提交带锁重试）。实例间通过黑板（`~/.orbloop/instances/<session-id>.json`）互通状态：每个实例在开始任务时上报 `state: reasoning + currentTask`，任务结束后把**最近完成的任务与结果摘要**（`lastTask`/`lastResult`）持久化到黑板，所以其他实例即使空闲也能回答"对方刚才在做什么"；系统提示词会注入其他实例的完整会话 ID。通过 inbox（`~/.orbloop/instances/<id>/inbox/`）互发消息；已读消息保留 7 天后自动清理（未读永不清理；启动时与每小时各扫一次）。**Agent 自主对话**：提问方用 `orbloop:ask <会话ID> <问题>` 阻塞等待回复（至多 120s，超时可重试或转问别的实例）；每个空闲实例的后台应答器会自动回答收到的 `ask`（只读工具、有界轮次、永不递归问别人），`send_message` 仍是单向留言（收件方下次提问时浮现）。可用 `config.yaml` 的 `coordination.autoReply: false` 关闭自动应答。实例名：环境变量 `ORBLOOP_INSTANCE_NAME` → `config.yaml` 的 `coordination.name` → 会话 ID 前 8 位；设备名：`ORBLOOP_DEVICE`（默认主机名）。
 
 ---
 
@@ -163,62 +165,62 @@ ourob send <session-id> <message>
 ### File Operations
 | Tool | Description |
 |---|---|
-| `ouroboros:read` | Read a text file with offset/limit |
-| `ouroboros:write` | Write content to a file atomically |
-| `ouroboros:edit` | Surgical string replacement in a file |
-| `ouroboros:ls` | List directory contents |
-| `ouroboros:mkdir` | Create directory recursively |
-| `ouroboros:rm` | Delete file/directory (with safety guards) |
-| `ouroboros:find` | Find files by name pattern |
-| `ouroboros:view` | Browse directory tree |
+| `orbloop:read` | Read a text file with offset/limit |
+| `orbloop:write` | Write content to a file atomically |
+| `orbloop:edit` | Surgical string replacement in a file |
+| `orbloop:ls` | List directory contents |
+| `orbloop:mkdir` | Create directory recursively |
+| `orbloop:rm` | Delete file/directory (with safety guards) |
+| `orbloop:find` | Find files by name pattern |
+| `orbloop:view` | Browse directory tree |
 
-> **File-tool limits**: `ouroboros:read`, `ouroboros:edit` and `ouroboros:write` cap text content at **8MB** (`OUROBOROS_MAX_TEXT_FILE_BYTES`, min 512); oversized reads/edits/appends are rejected before loading or writing. Use `grep`/`bash` (`head`/`tail`/`rg`) for huge logs. `read` truncates the returned text and redacts common secret shapes (quoted/unquoted API keys, `sk-…`, `ghp_…`, Bearer tokens) on the bounded output only.
+> **File-tool limits**: `orbloop:read`, `orbloop:edit` and `orbloop:write` cap text content at **8MB** (`ORBLOOP_MAX_TEXT_FILE_BYTES`, min 512); oversized reads/edits/appends are rejected before loading or writing. Use `grep`/`bash` (`head`/`tail`/`rg`) for huge logs. `read` truncates the returned text and redacts common secret shapes (quoted/unquoted API keys, `sk-…`, `ghp_…`, Bearer tokens) on the bounded output only.
 
 ### Search
 | Tool | Description |
 |---|---|
-| `ouroboros:search` | Search code with regex (rg > grep > Node.js fallback) |
-| `ouroboros:grep` | Line-level text search |
+| `orbloop:search` | Search code with regex (rg > grep > Node.js fallback) |
+| `orbloop:grep` | Line-level text search |
 
 ### Network
 | Tool | Description |
 |---|---|
-| `ouroboros:curl` | HTTP request (GET/POST/headers/body) via Node.js fetch |
-| `ouroboros:webfetch` | Fetch web page + strip HTML to readable text |
-| `ouroboros:websearch` | Search the web (DuckDuckGo → Bing fallback, no API key) |
-| `ouroboros:github` | GitHub API (read PRs, issues) |
+| `orbloop:curl` | HTTP request (GET/POST/headers/body) via Node.js fetch |
+| `orbloop:webfetch` | Fetch web page + strip HTML to readable text |
+| `orbloop:websearch` | Search the web (DuckDuckGo → Bing fallback, no API key) |
+| `orbloop:github` | GitHub API (read PRs, issues) |
 
 ### Execution
 | Tool | Description |
 |---|---|
-| `ouroboros:bash` | Execute shell commands (spawn, streaming, timeout, exit code) |
+| `orbloop:bash` | Execute shell commands (spawn, streaming, timeout, exit code) |
 
 ### Memory & Planning
 | Tool | Description |
 |---|---|
-| `ouroboros:memory` | Search/recall working + long-term memory |
-| `ouroboros:save_memory` | Persist important facts |
-| `ouroboros:correct_memory` | Correct wrong memories |
-| `ouroboros:plan_tasks` | Create structured task plan |
-| `ouroboros:update_todo` | Update task status (pending → in_progress → completed) |
-| `ouroboros:finish_task` | Explicitly end the turn; `status: "blocked"` records `TASK_BLOCKED` and surfaces the reason |
+| `orbloop:memory` | Search/recall working + long-term memory |
+| `orbloop:save_memory` | Persist important facts |
+| `orbloop:correct_memory` | Correct wrong memories |
+| `orbloop:plan_tasks` | Create structured task plan |
+| `orbloop:update_todo` | Update task status (pending → in_progress → completed) |
+| `orbloop:finish_task` | Explicitly end the turn; `status: "blocked"` records `TASK_BLOCKED` and surfaces the reason |
 
 ### Skills & Ecosystem
 | Tool | Description |
 |---|---|
-| `ouroboros:load_skill` | Load Claude Code skill instructions |
-| `ouroboros:notify` | Send desktop notification |
-| `ouroboros:git` | Git read-only queries (status, diff, log, show) |
-| `ouroboros:docker` | Docker operations (ps, logs, build) |
-| `ouroboros:db` | Database query (read-only SELECT) |
+| `orbloop:load_skill` | Load Claude Code skill instructions |
+| `orbloop:notify` | Send desktop notification |
+| `orbloop:git` | Git read-only queries (status, diff, log, show) |
+| `orbloop:docker` | Docker operations (ps, logs, build) |
+| `orbloop:db` | Database query (read-only SELECT) |
 
 ### 多实例协同 (Multi-instance)
 | Tool | Description |
 |---|---|
-| `ouroboros:ask` | Ask another running instance a question and block for its reply (≤120s); exact duplicate within 2 min is suppressed, and each turn is capped at 4 asks / 2 per target |
-| `ouroboros:send_message` | Send a one-way note; `kind`: task/result/question wake, status/chat do not |
-| `ouroboros:instances` | List other running instances + their state/current task |
-| `ouroboros:group_report` | Lead-only final report for a group round (end marker; emits `group_report`) |
+| `orbloop:ask` | Ask another running instance a question and block for its reply (≤120s); exact duplicate within 2 min is suppressed, and each turn is capped at 4 asks / 2 per target |
+| `orbloop:send_message` | Send a one-way note; `kind`: task/result/question wake, status/chat do not |
+| `orbloop:instances` | List other running instances + their state/current task |
+| `orbloop:group_report` | Lead-only final report for a group round (end marker; emits `group_report`) |
 
 **Group protocol (core-only):** expected behaviour matrix and residuals are documented in [docs/group-protocol-contract.md](docs/group-protocol-contract.md).
 
@@ -237,7 +239,7 @@ ourob send <session-id> <message>
 User Input → Reason (LLM streaming) → Act (Tool execution) → Review → Repeat
 ```
 
-- **Hard per-turn limits (on by default)** — 40 steps (`OUROBOROS_MAX_STEPS`), 15 min wall clock (`OUROBOROS_TURN_TIMEOUT_MS`), 300k tokens (`OUROBOROS_TURN_MAX_TOKENS`), 180s per LLM call (`OUROBOROS_LLM_TIMEOUT_MS`); set any variable to `0` to disable that bound
+- **Hard per-turn limits (on by default)** — 40 steps (`ORBLOOP_MAX_STEPS`), 15 min wall clock (`ORBLOOP_TURN_TIMEOUT_MS`), 300k tokens (`ORBLOOP_TURN_MAX_TOKENS`), 180s per LLM call (`ORBLOOP_LLM_TIMEOUT_MS`); set any variable to `0` to disable that bound
 - **Intelligent termination** — detects completion, empty turns, repetitive patterns
 - **Streaming output** — real-time text and tool call display
 - **Spinner** — visual feedback during tool execution
@@ -262,7 +264,7 @@ User Input → Reason (LLM streaming) → Act (Tool execution) → Review → Re
 
 ### Step 1: Get an API Key
 
-Ouroboros 使用 OpenAI 兼容 API，支持几乎所有大模型供应商。选一个：
+Orbloop 使用 OpenAI 兼容 API，支持几乎所有大模型供应商。选一个：
 
 | 供应商 | 获取 API Key | 价格 | 推荐模型 |
 |---|---|---|---|
@@ -293,7 +295,7 @@ DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxx
 
 ### Step 3: 配置模型供应商
 
-编辑 `.ouroboros/config.yaml` 的 `providers` 部分。
+编辑 `.orbloop/config.yaml` 的 `providers` 部分。
 
 **用 DeepSeek（默认）：**
 ```yaml
@@ -399,7 +401,7 @@ Precedence: `modelOverrides[agent].thinking` → `model.thinking` → `auto`. Th
 
 ### Permission modes & local config UI
 
-`permissions.defaultMode` (or env `OUROBOROS_PERMISSION_MODE`) controls the dangerous-tool permission prompt:
+`permissions.defaultMode` (or env `ORBLOOP_PERMISSION_MODE`) controls the dangerous-tool permission prompt:
 
 | Mode | Behavior |
 |---|---|
@@ -407,27 +409,27 @@ Precedence: `modelOverrides[agent].thinking` → `model.thinking` → `auto`. Th
 | `accept-edits` | Auto-allow file edit tools (`write`, `edit`, `mkdir`); outside-workspace writes, `bash` and other dangerous tools still prompt. |
 | `bypass` | Auto-allow all permission prompts. Hard guards still apply: system-path write blocking, dangerous-command classification, group/autonomy gates. ⚠️ **Not a sandbox** — bypass hands the machine to the model/toolchain; see 安全边界 above. |
 
-`defaultMode` is read at startup; restart Ouroboros after changing `config.yaml` or `OUROBOROS_PERMISSION_MODE`. `/switch` saves config but does not hot-reload permission mode or providers.
+`defaultMode` is read at startup; restart Orbloop after changing `config.yaml` or `ORBLOOP_PERMISSION_MODE`. `/switch` saves config but does not hot-reload permission mode or providers.
 
-`/switch` starts a **loopback-only** (`127.0.0.1`) config server with a per-launch random token in the URL; root/API require Bearer/cookie/query token, Host/Origin allowlists block DNS rebinding/CSRF, request bodies are capped at 64KB, `/api/env` returns only key presence (never secret values), and config writes are atomic (0600). The server auto-closes after **30 min idle** (`OUROBOROS_SWITCH_TTL_MS`, min 1000ms). `/api/config` does **not** modify `.env`: edit `.env` manually and restart to change API keys.
+`/switch` starts a **loopback-only** (`127.0.0.1`) config server with a per-launch random token in the URL; root/API require Bearer/cookie/query token, Host/Origin allowlists block DNS rebinding/CSRF, request bodies are capped at 64KB, `/api/env` returns only key presence (never secret values), and config writes are atomic (0600). The server auto-closes after **30 min idle** (`ORBLOOP_SWITCH_TTL_MS`, min 1000ms). `/api/config` does **not** modify `.env`: edit `.env` manually and restart to change API keys.
 
 ---
 
 ## Session Persistence
 
-Every session is auto-saved to `~/.ouroboros/sessions/<session-id>/`:
+Every session is auto-saved to `~/.orbloop/sessions/<session-id>/`:
 
 - `meta.json` — session metadata (timestamp, model, config)
 - `session-state.json` — conversation history, memories, agent state
 - `transcript.jsonl` — full event log
 
-**继续同一会话**：`ourob continue <session-id>` —— 复用原 sessionId，保留 transcript、per-session memory、goal/plan、group 身份和累计用量；如果该 session 正被另一个实例打开，会拒绝启动。
-**打开旧历史到新会话**：`ourob resume <session-id>` —— 读取旧 transcript/session-state，但分配新的 sessionId；旧会话保持原样（fork 语义）。
+**继续同一会话**：`orbloop continue <session-id>` —— 复用原 sessionId，保留 transcript、per-session memory、goal/plan、group 身份和累计用量；如果该 session 正被另一个实例打开，会拒绝启动。
+**打开旧历史到新会话**：`orbloop resume <session-id>` —— 读取旧 transcript/session-state，但分配新的 sessionId；旧会话保持原样（fork 语义）。
 `transcript.jsonl` 是完整事件日志，即使没有 `session-state.json` 也可通过 CLI 回放恢复。进程内 `/session <id>` 切换已禁用。
 
 ### Transcript bounds & session GC
 
-- **Bounded replay**: `TranscriptReader.readAll()` / `readBounded()` replay a huge transcript from a line-aligned **tail window** (default 4MB, override with `OUROBOROS_TRANSCRIPT_TAIL_BYTES`) instead of loading the whole file. A window starting exactly after a newline keeps the full first line; mid-line cuts skip the partial line (UTF-8/CRLF safe). `resume` surfaces a warning, prepends a `[Transcript truncated: …]` system marker, and returns self-consistent history (orphan tool results / unresolved tool_calls are stripped); task-tree rebuilds flag `transcriptTruncated`. `readTranscriptSummary()` keeps its display-only strategy (files >2MB: head 128KB + tail 128KB); all thresholds live in `src/session/transcript-io.ts`. Contract: [docs/transcript-gc-contract.md](docs/transcript-gc-contract.md).
+- **Bounded replay**: `TranscriptReader.readAll()` / `readBounded()` replay a huge transcript from a line-aligned **tail window** (default 4MB, override with `ORBLOOP_TRANSCRIPT_TAIL_BYTES`) instead of loading the whole file. A window starting exactly after a newline keeps the full first line; mid-line cuts skip the partial line (UTF-8/CRLF safe). `resume` surfaces a warning, prepends a `[Transcript truncated: …]` system marker, and returns self-consistent history (orphan tool results / unresolved tool_calls are stripped); task-tree rebuilds flag `transcriptTruncated`. `readTranscriptSummary()` keeps its display-only strategy (files >2MB: head 128KB + tail 128KB); all thresholds live in `src/session/transcript-io.ts`. Contract: [docs/transcript-gc-contract.md](docs/transcript-gc-contract.md).
 - **Checkpoint retention**: inactive or oversized sessions keep the newest `garbageCollection.pruneCheckpointsKeep` checkpoints (default 10); active sessions under cap keep all their checkpoints.
 - **Session GC**: run at startup and every `garbageCollection.sweepIntervalMinutes` (default 60). Live/current/recently-exited sessions and the newest `keepRecentSessions` (20) are never trashed; older inactive sessions beyond that floor move to `sessions/.trash` when older than `sessionRetentionDays` (30) or when sessions exceed `maxTotalSessionBytes` (2GB, oldest first). Trash is deleted `trashRetentionHours` (24) after the **move time**; trash names never overwrite existing entries; foreign dirs and symlink/junction targets are not followed; a corrupt instance heartbeat protects its session conservatively.
 - **`storage.maxSessionSizeBytes`** (100MB): a safety threshold, not a delete/truncate trigger. It causes checkpoint pruning plus a visible `GC: session … above maxSessionSizeBytes` warning (`SESSION_GC` audit event); the active transcript is never cut. Full transcript segment rotation is intentionally deferred until real long sessions need it — `continue`/`resume` semantics stay intact.
@@ -468,7 +470,7 @@ Claude Code-compatible skill ecosystem. Install skills from GitHub:
 /install <skill-name>
 ```
 
-Skills are loaded via `ouroboros:load_skill` tool. SKILL.md frontmatter is parsed for tools, instructions, and capabilities.
+Skills are loaded via `orbloop:load_skill` tool. SKILL.md frontmatter is parsed for tools, instructions, and capabilities.
 
 - Short skills return in full; long SKILL.md is returned in 20k-char chunks with a `next offset` the model can pass back via `load_skill(offset=...)` / `limit=...`. The `load_skill` tool output cap is 30k (other tools stay at 8k), so the old 12k/8k double truncation no longer cuts the middle.
 - A failed install never writes a stub; an empty leftover directory is cleaned and retried.
@@ -483,11 +485,11 @@ Recipes 是可复用的多步骤工作流。三个自动学习阶段：
 
 | 阶段 | 触发时机 | 行为 |
 |---|---|---|
-| **P1 手动保存** | `/recipe save <name>` | 从本次执行轨迹生成 YAML，存入 `.ouroboros/skills/workflows/` |
+| **P1 手动保存** | `/recipe save <name>` | 从本次执行轨迹生成 YAML，存入 `.orbloop/skills/workflows/` |
 | **P2 回合自动学习** | 每轮结束后 | 检测到重复的多工具模式，自动保存为 recipe（用户无需手动 `/recipe save`） |
 | **P3 会话级学习** | `/exit` 退出时 | LLM 总结整个会话，提取可复用工作流，去重后保存/更新 |
 
-- 自动学习的 recipe 带 `# auto-learned by ouroboros` 标记
+- 自动学习的 recipe 带 `# auto-learned by orbloop` 标记
 - **手动维护的 recipe 永远不会被自动覆盖**
 - 新版本更简单会更新旧的（复杂度 = 步骤数 + 工具数）；更复杂则跳过
 - 名称高度相似（jaccard ≥ 0.6 且 ≥ 4 个 token）会按重复跳过
@@ -499,7 +501,7 @@ Recipes 是可复用的多步骤工作流。三个自动学习阶段：
 ## WeChat Work Integration
 
 1. Configure `.env` with WeChat credentials
-2. Start `ourob` — WeChat server auto-launches on port 9878
+2. Start `orbloop` — WeChat server auto-launches on port 9878
 3. Cloudflare Tunnel auto-creates public URL
 4. Configure callback URL in 企业微信后台 → 应用管理 → 自建应用
 
@@ -516,9 +518,9 @@ npm run audit:prod       # production dependency audit (high+); fails on runtime
 npm run test:soak        # loop + group soak (default 120 turns / 20 cycles)
 npm run test:coverage    # tests2 under c8; coverage/ + text/json summary
 npm run test:mutation    # security-gate mutation checks (mutates source, restores in finally)
-OUROBOROS_SOAK_TURNS=500 npm run test:soak
-OUROBOROS_SOAK_GROUP_CYCLES=50 npm run test:soak:groups
-OUROBOROS_SOAK_REPORT=soak-report.json OUROBOROS_SOAK_GROUP_REPORT=soak-groups-report.json npm run test:soak
+ORBLOOP_SOAK_TURNS=500 npm run test:soak
+ORBLOOP_SOAK_GROUP_CYCLES=50 npm run test:soak:groups
+ORBLOOP_SOAK_REPORT=soak-report.json ORBLOOP_SOAK_GROUP_REPORT=soak-groups-report.json npm run test:soak
 ```
 
 - **CI** (`.github/workflows/test.yml`): **Windows + Linux** jobs on every push/PR. Windows: typecheck, `audit:imports`, dead:check, empty-catch ratchet, `audit:any`, `audit:prod`, legacy tests, **`test:coverage` with per-module gates**, `test:desktop`, 60-turn loop soak + 20 3-member group cycles; soak artifacts uploaded. Linux: typecheck, imports, dead, ratchet, any, `audit:prod`, legacy, tests2, `test:desktop`, 60-turn/20-cycle soak (no coverage). Electron binary download is skipped in CI (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`) because only Node-side desktop bridge tests run there. Nightly (`soak.yml`): 500-turn soak + `audit:prod` + coverage + mutation. Dependabot proposes grouped npm/GitHub-Actions minor/patch updates weekly (`.github/dependabot.yml`).
@@ -526,9 +528,9 @@ OUROBOROS_SOAK_REPORT=soak-report.json OUROBOROS_SOAK_GROUP_REPORT=soak-groups-r
 - **Coverage baseline** (2026-12-24, `tests2` **574 tests** on v1.25.2; 0 skipped; plus **3** desktop bridge/server tests): **83.73% lines / 76.14% branches / 84.19% functions** overall; **67 per-module gates** — includes `repl.ts` (ratchet floor 60/65/70; actual 66.61/75.47/87.25), `engine.ts` subprocess coverage (70/35/60; 81.16/47.51/76.47), `mcp/output.ts` (85/70/85; paging/cache), new `security/permission-summary.ts` (85/70/80; 93.04/80/87.5), new `session/file-diff.ts` (90/80/90; 95.31/88.34/95.65), the extracted `tui/render`, `tools/output`, `security/permission-ask` (72.22/89.09/100), `runtime/tool-handlers`, `session/control`, and low-baseline gates for experimental wechat/mcp/skills/recipes modules. Per-module table and test inventory: [tests2/README.md](tests2/README.md). `npm run typecheck` checks `src` + tests via `tsconfig.tests.json`; `npm run dead:check` is a blocking knip check; `npm run audit:catches` is a blocking empty-catch ratchet (baseline **1** — only reportError's self-guard; previously 65); `npm run audit:any` is a zero-dependency AST explicit-`any` ratchet (baseline **464 occurrences / 61 files**; existing debt warn-equivalent, any new occurrence fails; no ESLint stack); `npm run audit:imports` is a blocking unused-import check (0 findings); `npm run audit:prod` is a production-dependency gate (0 vulnerabilities; dev-only c8 → glob/minimatch/test-exclude remain 4 moderate and are documented in CHANGELOG); mutation 11/11; legacy 15/15; soak 120+20. `error-report.ts` full-run coverage is 86.31/94.64/60 (standalone 100/95/100; c8 multi-child merge drops helper paths); gate 80/75/55.
 - **Runtime telemetry**: `/metrics` prints LLM calls/tokens/cache hit, tool success/latency, compression triggers, errors, heap and audit ring stats.
 - **Cross-instance metrics**: each instance publishes a small snapshot to `instances/<sessionId>/metrics.json` (every 10s, at turn end, and on exit; atomic rename, counters + bounded latency samples, never audit payloads/prompts). `/api/metrics` is now an **aggregate view**: self in-memory metrics + live instances (liveness from `instances/<id>.json` heartbeat), with stale/exited instances listed separately and excluded from the aggregate unless `?includeStale=1`. Percentiles are recomputed from merged samples; rates/cache hit from summed numerators/denominators. `?scope=self` keeps the old flat single-instance shape. Dead snapshots older than 24h are pruned; inbox files are untouched.
-- **Dynamic context budget**: the post-history dynamic block has a hard cap (default 6000 chars; `OUROBOROS_DYNAMIC_PROMPT_BUDGET`) using `packSections` priorities (group/inbox → resume → subtasks → memory → skills → failures → recent). Cuts carry a visible truncation mark; inbox shows the newest 20 messages and explicitly reports omitted older ones.
+- **Dynamic context budget**: the post-history dynamic block has a hard cap (default 6000 chars; `ORBLOOP_DYNAMIC_PROMPT_BUDGET`) using `packSections` priorities (group/inbox → resume → subtasks → memory → skills → failures → recent). Cuts carry a visible truncation mark; inbox shows the newest 20 messages and explicitly reports omitted older ones.
 - **Debug server**: `/debug` starts a local HTTP server bound to `127.0.0.1`; the startup line prints a tokenized dashboard URL (`/?token=...`). All routes are authenticated — APIs use `Authorization: Bearer <token>` or the query token — there is no wildcard CORS, and dashboard data is HTML-escaped. `/api/metrics` (aggregate; `?scope=self`, `?includeStale=1`), `/api/audit`, `/api/agents`, `/api/tasks`, `/api/hooks` expose live data.
-- **Soak scope**: the loop soak drives the real ReAct loop with a scripted provider and real `TranscriptWriter`/`resumeSession`, asserting history/audit/heap bounds, compression firing, tool success, token/cache accounting, zero errors, and transcript→resume fidelity. The 3-member group soak runs lead + member A + member B cycles through real inbox files: lead task + B task → A result → B woken on A's result (does NOT auto-ACK) → lead status; asserting exactly 3 turns/cycle, no drain turns, no result ping-pong, ledger accounting, and prune keeps only unread. Both measure the framework, not model quality; real-provider probes stay behind `OUROBOROS_ALLOW_REAL=1`.
+- **Soak scope**: the loop soak drives the real ReAct loop with a scripted provider and real `TranscriptWriter`/`resumeSession`, asserting history/audit/heap bounds, compression firing, tool success, token/cache accounting, zero errors, and transcript→resume fidelity. The 3-member group soak runs lead + member A + member B cycles through real inbox files: lead task + B task → A result → B woken on A's result (does NOT auto-ACK) → lead status; asserting exactly 3 turns/cycle, no drain turns, no result ping-pong, ledger accounting, and prune keeps only unread. Both measure the framework, not model quality; real-provider probes stay behind `ORBLOOP_ALLOW_REAL=1`.
 
 ---
 

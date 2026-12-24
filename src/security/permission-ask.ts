@@ -97,14 +97,14 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
     // transient error → infinite LLM retry). Deny cleanly instead — the operator
     // drives an interactive session when they want to approve dangerous tools.
     if (!stdin.isTTY || !mainRl) {
-      const shortName = toolName.replace(/ouroboros_/g, "").replace(/_/g, " ");
+      const shortName = toolName.replace(/orbloop_/g, "").replace(/_/g, " ");
       ln(`${A.y}⚠ ${A.w}${shortName}${A.R} denied — non-interactive stdin (no TTY prompt)`);
       return false;
     }
     // Pause main readline so it doesn't steal our input
     mainRl.pause();
     return new Promise((resolve) => {
-      const shortName = toolName.replace(/ouroboros_/g, "").replace(/_/g, " ");
+      const shortName = toolName.replace(/orbloop_/g, "").replace(/_/g, " ");
       ln(`\n  ${A.y}⚠ Allow${A.R} ${A.w}${shortName}${A.R}? ${A.D}${JSON.stringify(args).slice(0, 80)}${A.R}`);
       stdout.write(explicitOnly
         ? `  ${A.y}[y]${A.R}es (this once; caution always confirms) / ${A.r}[n]${A.R}o: `

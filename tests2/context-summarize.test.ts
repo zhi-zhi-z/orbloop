@@ -9,12 +9,12 @@ import { mkdtempSync, existsSync, readFileSync, readdirSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const TEST_HOME = mkdtempSync(join(tmpdir(), "ouroboros-test-"));
-const PREV_DATA_HOME = process.env.OUROBOROS_DATA_HOME;
-process.env.OUROBOROS_DATA_HOME = TEST_HOME;
+const TEST_HOME = mkdtempSync(join(tmpdir(), "orbloop-test-"));
+const PREV_DATA_HOME = process.env.ORBLOOP_DATA_HOME;
+process.env.ORBLOOP_DATA_HOME = TEST_HOME;
 after(() => {
-  if (PREV_DATA_HOME === undefined) delete process.env.OUROBOROS_DATA_HOME;
-  else process.env.OUROBOROS_DATA_HOME = PREV_DATA_HOME;
+  if (PREV_DATA_HOME === undefined) delete process.env.ORBLOOP_DATA_HOME;
+  else process.env.ORBLOOP_DATA_HOME = PREV_DATA_HOME;
   rmSync(TEST_HOME, { recursive: true, force: true });
 });
 
@@ -33,9 +33,9 @@ function toolChain(id: string, output: string): FormattedMessage[] {
     {
       role: "assistant",
       content: "calling tool",
-      toolCalls: [{ id, type: "function", function: { name: "ouroboros_read", arguments: "{}" } }],
+      toolCalls: [{ id, type: "function", function: { name: "orbloop_read", arguments: "{}" } }],
     } as any,
-    { role: "tool", content: output, toolCallId: id, toolName: "ouroboros:read" } as any,
+    { role: "tool", content: output, toolCallId: id, toolName: "orbloop:read" } as any,
   ];
 }
 
@@ -64,7 +64,7 @@ test("findSafeBoundary: never starts on a user message right after an unresolved
     {
       role: "assistant",
       content: "x",
-      toolCalls: [{ id: "c1", type: "function", function: { name: "ouroboros_read", arguments: "{}" } }],
+      toolCalls: [{ id: "c1", type: "function", function: { name: "orbloop_read", arguments: "{}" } }],
     } as any,
     { role: "user", content: "interrupted follow-up" },
     { role: "assistant", content: "answer" },
@@ -127,11 +127,11 @@ test("summarizeHistory: empty summary string also falls back to snip", async () 
 // ---- checkAndCompress: blob offload ------------------------------------------
 
 test("checkAndCompress: truncated tool result is offloaded to blobs/ with a readable pointer", () => {
-  const blobs = mkdtempSync(join(tmpdir(), "ouroboros-blobs-"));
+  const blobs = mkdtempSync(join(tmpdir(), "orbloop-blobs-"));
   const bigOutput = "X".repeat(20000);
   const msgs: FormattedMessage[] = [
     { role: "system", content: "sys" },
-    { role: "tool", content: bigOutput, toolCallId: "call-99", toolName: "ouroboros:bash" } as any,
+    { role: "tool", content: bigOutput, toolCallId: "call-99", toolName: "orbloop:bash" } as any,
   ];
   const res = checkAndCompress(msgs, 100, 1_000_000, 0.99, { offloadDir: blobs });
   assert.equal(res.compressed, true);
@@ -146,7 +146,7 @@ test("checkAndCompress: truncated tool result is offloaded to blobs/ with a read
 
 test("checkAndCompress: without offloadDir behaves exactly as before (no pointer)", () => {
   const msgs: FormattedMessage[] = [
-    { role: "tool", content: "Y".repeat(20000), toolCallId: "c1", toolName: "ouroboros:bash" } as any,
+    { role: "tool", content: "Y".repeat(20000), toolCallId: "c1", toolName: "orbloop:bash" } as any,
   ];
   const res = checkAndCompress(msgs, 100, 1_000_000, 0.99);
   assert.equal(res.compressed, true);

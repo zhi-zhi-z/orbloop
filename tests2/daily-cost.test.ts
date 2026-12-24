@@ -12,11 +12,11 @@ import { costLimitReason } from "../src/runtime/cost.js";
 import { runTsx, REPO_ROOT } from "./helpers/tsx-spawn.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-daily-cost-"));
-const oldHome = process.env.OUROBOROS_DATA_HOME;
-process.env.OUROBOROS_DATA_HOME = HOME;
+const oldHome = process.env.ORBLOOP_DATA_HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 test.after(() => {
-  if (oldHome === undefined) delete process.env.OUROBOROS_DATA_HOME; else process.env.OUROBOROS_DATA_HOME = oldHome;
+  if (oldHome === undefined) delete process.env.ORBLOOP_DATA_HOME; else process.env.ORBLOOP_DATA_HOME = oldHome;
   try { rmSync(HOME, { recursive: true, force: true }); } catch {}
 });
 
@@ -35,15 +35,15 @@ test("daily bucket: missing=0, add/read accumulate, local-day rollover resets", 
 
 function withBadStore(content: string, fn: (dir: string, path: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "ouro-daily-bad-"));
-  const prev = process.env.OUROBOROS_DATA_HOME;
-  process.env.OUROBOROS_DATA_HOME = dir;
+  const prev = process.env.ORBLOOP_DATA_HOME;
+  process.env.ORBLOOP_DATA_HOME = dir;
   try {
     mkdirSync(dataPath("cost"), { recursive: true });
     const path = dailyCostPath();
     writeFileSync(path, content, "utf-8");
     fn(dir, path);
   } finally {
-    process.env.OUROBOROS_DATA_HOME = prev;
+    process.env.ORBLOOP_DATA_HOME = prev;
     rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -138,7 +138,7 @@ test("concurrent processes accumulate atomically (file lock) — no lost updates
   const results = await Promise.all(Array.from({ length: workers }, () =>
     runTsx(["tests2/helpers/daily-cost-worker.ts", String(amount), String(perWorker)], {
       cwd: REPO_ROOT,
-      env: { ...process.env, OUROBOROS_DATA_HOME: HOME },
+      env: { ...process.env, ORBLOOP_DATA_HOME: HOME },
       timeoutMs: 60_000,
     })
   ));

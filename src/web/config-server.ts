@@ -21,17 +21,17 @@ export interface ConfigServerOptions {
   port?: number;
   /** Loopback host only; defaults to 127.0.0.1. */
   host?: string;
-  /** Project root containing .ouroboros/config.yaml and .env. */
+  /** Project root containing .orbloop/config.yaml and .env. */
   rootDir?: string;
   /** Fixed token for tests; production generates a per-start random token. */
   token?: string;
-  /** Idle timeout in ms (0 disables); defaults to OUROBOROS_SWITCH_TTL_MS or 30 min. */
+  /** Idle timeout in ms (0 disables); defaults to ORBLOOP_SWITCH_TTL_MS or 30 min. */
   ttlMs?: number;
 }
 
 function configPaths(rootDir: string): { configPath: string; envPath: string } {
   return {
-    configPath: join(rootDir, ".ouroboros", "config.yaml"),
+    configPath: join(rootDir, ".orbloop", "config.yaml"),
     envPath: join(rootDir, ".env"),
   };
 }
@@ -66,7 +66,7 @@ function readEnvKeys(envPath: string): string[] {
       const m = line.match(/^\s*(\w+)\s*=/);
       if (m) keys.push(m[1]);
     }
-  } catch  (__ouroborosErr) { reportError("web.config-server", __ouroborosErr);  /* no .env yet */ }
+  } catch  (__orbloopErr) { reportError("web.config-server", __orbloopErr);  /* no .env yet */ }
   return keys;
 }
 
@@ -116,7 +116,7 @@ function getHTML(): string {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Ouroboros — Model Configuration</title>
+<title>Orbloop — Model Configuration</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#0d1117;color:#c9d1d9;min-height:100vh}
@@ -167,7 +167,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 <body>
 <div class="header">
   <span style="font-size:20px">◎</span>
-  <h1>Ouroboros Model Configuration</h1>
+  <h1>Orbloop Model Configuration</h1>
   <span class="ver">/switch</span>
 </div>
 
@@ -193,7 +193,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 
     <div class="section">
       <button class="btn btn-primary" onclick="saveConfig()">Save & Apply</button>
-      <span style="font-size:12px;color:#8b949e;margin-left:8px">Restart Ouroboros after saving to apply changes</span>
+      <span style="font-size:12px;color:#8b949e;margin-left:8px">Restart Orbloop after saving to apply changes</span>
     </div>
   </div>
 
@@ -389,7 +389,7 @@ async function saveConfig() {
       if (!confirm('⚠ WARNING:\\n\\n' + warnings.join('\\n') + '\\n\\nContinue saving anyway?')) return;
     }
     const r = await fetch('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ config }) });
-    if (r.ok) { showStatus('Config saved! Restart Ouroboros to apply.', 'ok'); await loadConfig(); }
+    if (r.ok) { showStatus('Config saved! Restart Orbloop to apply.', 'ok'); await loadConfig(); }
     else { const t = await r.text(); showStatus('Save failed: ' + t, 'err'); }
   } catch(e) { showStatus('Error: ' + e.message, 'err'); }
 }
@@ -453,7 +453,7 @@ function originAllowed(origin: string | undefined, port: number): boolean {
 
 function resolveSwitchTtl(opt?: number): number {
   if (opt !== undefined) return Number.isFinite(opt) && opt >= 0 ? Math.floor(opt) : DEFAULT_SWITCH_TTL_MS;
-  const raw = parseInt(process.env["OUROBOROS_SWITCH_TTL_MS"] || "", 10);
+  const raw = parseInt(process.env["ORBLOOP_SWITCH_TTL_MS"] || "", 10);
   return Number.isFinite(raw) && raw >= 1000 ? raw : DEFAULT_SWITCH_TTL_MS;
 }
 
@@ -520,8 +520,8 @@ export async function startConfigServer(opts: ConfigServerOptions = {}): Promise
     clearIdle();
     idleTimer = setTimeout(() => {
       idleTimer = null;
-      try { (server as any).closeAllConnections?.(); } catch  (__ouroborosErr) { reportError("web.config-server", __ouroborosErr);  /* older Node */ }
-      try { server.close(); } catch  (__ouroborosErr) { reportError("web.config-server", __ouroborosErr);  /* already closed */ }
+      try { (server as any).closeAllConnections?.(); } catch  (__orbloopErr) { reportError("web.config-server", __orbloopErr);  /* older Node */ }
+      try { server.close(); } catch  (__orbloopErr) { reportError("web.config-server", __orbloopErr);  /* already closed */ }
     }, ttlMs);
     idleTimer.unref?.();
   };

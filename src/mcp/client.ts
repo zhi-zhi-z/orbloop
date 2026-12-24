@@ -72,7 +72,7 @@ export class McpClient {
     const info = await this.sendRequest("initialize", {
       protocolVersion: "2024-11-05",
       capabilities: { tools: {} },
-      clientInfo: { name: "ouroboros-agent", version: VERSION },
+      clientInfo: { name: "orbloop", version: VERSION },
     }) as McpServerInfo;
 
     this.serverInfo = info;
@@ -117,7 +117,7 @@ export class McpClient {
     if (this.process && this.state === "connected") {
       try {
         await this.sendRequest("shutdown", {}, 5000);
-      } catch  (__ouroborosErr) { reportError("mcp.client", __ouroborosErr);  /* force kill below */ }
+      } catch  (__orbloopErr) { reportError("mcp.client", __orbloopErr);  /* force kill below */ }
     }
 
     if (this.process) {
@@ -190,7 +190,7 @@ export class McpClient {
         if (msg.method === "pong" || msg.id === undefined) {
           this.lastPong = Date.now();
         }
-      } catch  (__ouroborosErr) { reportError("mcp.client", __ouroborosErr); 
+      } catch  (__orbloopErr) { reportError("mcp.client", __orbloopErr); 
         // Skip non-JSON output
       }
     }

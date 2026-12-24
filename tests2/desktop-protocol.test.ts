@@ -23,10 +23,10 @@ test("desktop protocol: status, readable permission request/decision and file_di
   const child = spawnTsx([join(REPO_ROOT, "src", "engine.ts")], {
     cwd: work,
     env: isolatedEngineEnv({
-      OUROBOROS_DATA_HOME: home,
-      OUROBOROS_TEST: "1",
-      OUROBOROS_TEST_PROVIDER_MODULE: join(REPO_ROOT, "tests2", "helpers", "engine-permission-provider.ts"),
-      OUROBOROS_WORKSPACE_ROOT: work,
+      ORBLOOP_DATA_HOME: home,
+      ORBLOOP_TEST: "1",
+      ORBLOOP_TEST_PROVIDER_MODULE: join(REPO_ROOT, "tests2", "helpers", "engine-permission-provider.ts"),
+      ORBLOOP_WORKSPACE_ROOT: work,
     }),
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -69,7 +69,7 @@ test("desktop protocol: status, readable permission request/decision and file_di
     const qFrom = events.length;
     child.stdin!.write(JSON.stringify({ cmd: "query", id: "q-perm", text: "write the probe" }) + "\n");
     const req = await waitFor((e) => e.type === "permission_request" && e.id, "permission_request", qFrom);
-    assert.equal(req.tool, "ouroboros_write");
+    assert.equal(req.tool, "orbloop_write");
     assert.equal(req.summary?.title, "Write file");
     assert.equal(req.summary?.target, "probe-perm.txt");
     assert.equal(req.summary?.risk, "dangerous");
@@ -130,11 +130,11 @@ test("desktop protocol: unanswered permission emits timeout and never writes", {
   const child = spawnTsx([join(REPO_ROOT, "src", "engine.ts")], {
     cwd: work,
     env: isolatedEngineEnv({
-      OUROBOROS_DATA_HOME: home,
-      OUROBOROS_TEST: "1",
-      OUROBOROS_TEST_PROVIDER_MODULE: join(REPO_ROOT, "tests2", "helpers", "engine-permission-provider.ts"),
-      OUROBOROS_WORKSPACE_ROOT: work,
-      OUROBOROS_PERMISSION_TIMEOUT_MS: "600",
+      ORBLOOP_DATA_HOME: home,
+      ORBLOOP_TEST: "1",
+      ORBLOOP_TEST_PROVIDER_MODULE: join(REPO_ROOT, "tests2", "helpers", "engine-permission-provider.ts"),
+      ORBLOOP_WORKSPACE_ROOT: work,
+      ORBLOOP_PERMISSION_TIMEOUT_MS: "600",
     }),
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -159,7 +159,7 @@ test("desktop protocol: unanswered permission emits timeout and never writes", {
     child.stdin!.write(JSON.stringify({ cmd: "query", id: "q-timeout", text: "write without answering" }) + "\n");
     const req = await waitFor((e) => e.type === "permission_request" && e.id, "permission_request", from);
     const timeout = await waitFor((e) => e.type === "permission_timeout" && e.id === req.id, "permission_timeout", from, 10_000);
-    assert.equal(timeout.tool, "ouroboros_write");
+    assert.equal(timeout.tool, "orbloop_write");
     const done = await waitFor((e) => e.type === "done" && e.id === "q-timeout", "timeout done", from, 20_000);
     assert.equal(done.text, "permission-flow-done");
     assert.equal(existsSync(join(work, "probe-perm.txt")), false, "timed-out permission must deny, never auto-allow");

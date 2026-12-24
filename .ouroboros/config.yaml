@@ -67,7 +67,7 @@ skillImports:
   - path: ./.claude/agents/
     adapter: claude-code
     priority: 100
-  - path: ./.ouroboros/skills/
+  - path: ./.orbloop/skills/
     adapter: claude-code
     priority: 50
 toolAliases: {}

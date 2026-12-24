@@ -108,7 +108,7 @@ export function compressionTriggerTokens(
   env: Record<string, string | undefined> = process.env as Record<string, string | undefined>,
 ): number {
   const base = Math.round(modelMaxTokens * COMPRESSION_TRIGGER_RATIO);
-  const key = stage === "l2" ? "OUROBOROS_L2_TRIGGER_TOKENS" : "OUROBOROS_L1_TRIGGER_TOKENS";
+  const key = stage === "l2" ? "ORBLOOP_L2_TRIGGER_TOKENS" : "ORBLOOP_L1_TRIGGER_TOKENS";
   const raw = env?.[key];
   let value = base;
   if (raw !== undefined && /^\d+$/.test(String(raw).trim())) {

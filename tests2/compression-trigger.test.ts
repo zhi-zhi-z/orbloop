@@ -44,12 +44,12 @@ test("30 万 token 的上下文在 891k 线下不压；到 891k 才压", () => {
 });
 
 test("环境变量覆盖仍然可用，但不得把门槛推到窗口 95% 以上", () => {
-  const env = { OUROBOROS_L1_TRIGGER_TOKENS: "60000", OUROBOROS_L2_TRIGGER_TOKENS: "120000" };
+  const env = { ORBLOOP_L1_TRIGGER_TOKENS: "60000", ORBLOOP_L2_TRIGGER_TOKENS: "120000" };
   assert.equal(compressionTriggerTokens(BIG, "l1", env), 60_000);
   assert.equal(compressionTriggerTokens(BIG, "l2", env), 120_000);
   // 小窗口：覆盖值被 95% 硬上限夹住，不能超过窗口本身
   assert.equal(compressionTriggerTokens(SMALL, "l1", env), Math.round(SMALL * 0.95));
   // 非法值退回 85%，不炸
-  assert.equal(compressionTriggerTokens(BIG, "l1", { OUROBOROS_L1_TRIGGER_TOKENS: "abc" }), 891_290);
-  assert.equal(compressionTriggerTokens(BIG, "l1", { OUROBOROS_L1_TRIGGER_TOKENS: "0" }), 891_290);
+  assert.equal(compressionTriggerTokens(BIG, "l1", { ORBLOOP_L1_TRIGGER_TOKENS: "abc" }), 891_290);
+  assert.equal(compressionTriggerTokens(BIG, "l1", { ORBLOOP_L1_TRIGGER_TOKENS: "0" }), 891_290);
 });

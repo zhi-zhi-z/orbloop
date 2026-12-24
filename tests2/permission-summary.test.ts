@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { summarizePermission } from "../src/security/permission-summary.js";
 
 test("bash summary: command, caution, cwd and explicit-only are visible", () => {
-  const s = summarizePermission("ouroboros_bash", { command: "rm -rf build", cwd: "/work/proj", description: "clean", timeout: 120000 }, "recursive delete inside workspace: /work/proj/build", { explicitOnly: true });
+  const s = summarizePermission("orbloop_bash", { command: "rm -rf build", cwd: "/work/proj", description: "clean", timeout: 120000 }, "recursive delete inside workspace: /work/proj/build", { explicitOnly: true });
   assert.equal(s.title, "Run shell command");
   assert.equal(s.risk, "caution");
   assert.equal(s.target, "rm -rf build");
@@ -19,7 +19,7 @@ test("bash summary: command, caution, cwd and explicit-only are visible", () => 
 
 test("write/edit summaries bound and redact content; edit shows before/after preview", () => {
   const secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
-  const w = summarizePermission("ouroboros_write", { path: "src/a.ts", content: `API_KEY=${secret}\n` + "x".repeat(5000) }, undefined, { explicitOnly: false });
+  const w = summarizePermission("orbloop_write", { path: "src/a.ts", content: `API_KEY=${secret}\n` + "x".repeat(5000) }, undefined, { explicitOnly: false });
   assert.equal(w.title, "Write file");
   assert.equal(w.risk, "dangerous");
   assert.equal(w.target, "src/a.ts");
@@ -30,7 +30,7 @@ test("write/edit summaries bound and redact content; edit shows before/after pre
   assert.ok((w.preview || "").length < 1200);
   assert.ok(w.details.some((d) => d.label === "Content size"));
 
-  const e = summarizePermission("ouroboros_edit", { path: "src/b.ts", mode: "string", oldString: "const x = 1;", newString: "const x = 2;" });
+  const e = summarizePermission("orbloop_edit", { path: "src/b.ts", mode: "string", oldString: "const x = 1;", newString: "const x = 2;" });
   assert.equal(e.title, "Edit file");
   assert.equal(e.target, "src/b.ts");
   assert.match(e.preview || "", /- const x = 1;/);
@@ -39,12 +39,12 @@ test("write/edit summaries bound and redact content; edit shows before/after pre
 });
 
 test("rm/mkdir/web/mcp/unknown tools get readable titles and bounded targets", () => {
-  const rm = summarizePermission("ouroboros_rm", { path: "/work/proj/old", recursive: true });
+  const rm = summarizePermission("orbloop_rm", { path: "/work/proj/old", recursive: true });
   assert.equal(rm.title, "Recursively delete path");
   assert.equal(rm.target, "/work/proj/old");
   assert.ok(rm.details.some((d) => d.label === "Recursive" && d.value === "yes"));
-  assert.equal(summarizePermission("ouroboros_mkdir", { path: "/work/new" }).title, "Create directory");
-  assert.equal(summarizePermission("ouroboros_webfetch", { url: "https://example.test/a" }).title, "Fetch web page");
+  assert.equal(summarizePermission("orbloop_mkdir", { path: "/work/new" }).title, "Create directory");
+  assert.equal(summarizePermission("orbloop_webfetch", { url: "https://example.test/a" }).title, "Fetch web page");
   const mcp = summarizePermission("mcp:github:search", { query: "x".repeat(2000), token: "ghp_" + "a".repeat(36) });
   assert.match(mcp.title, /Call MCP tool/);
   assert.equal(mcp.redacted, true);
@@ -58,9 +58,9 @@ test("rm/mkdir/web/mcp/unknown tools get readable titles and bounded targets", (
 test("summary never throws on malformed/circular args", () => {
   const circ: Record<string, unknown> = { path: "x" };
   circ.self = circ;
-  const s = summarizePermission("ouroboros_write", circ, "caution" as any, { explicitOnly: true });
-  assert.equal(s.tool, "ouroboros_write");
+  const s = summarizePermission("orbloop_write", circ, "caution" as any, { explicitOnly: true });
+  assert.equal(s.tool, "orbloop_write");
   assert.equal(s.explicitOnly, true);
-  assert.doesNotThrow(() => summarizePermission("ouroboros_bash", null));
+  assert.doesNotThrow(() => summarizePermission("orbloop_bash", null));
   assert.doesNotThrow(() => summarizePermission("", "not-an-object"));
 });

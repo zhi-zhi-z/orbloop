@@ -22,7 +22,7 @@ export async function handleHelp(parsed: any, ctx: SlashContext): Promise<boolea
   ln(`  ${A.w}/help${A.R}           ${A.D}Show this help${A.R}`);
   ln(`  ${A.w}/memory${A.R}         ${A.D}Memory stats (working + long-term)${A.R}`);
   ln(`  ${A.w}/sessions${A.R}       ${A.D}List recent sessions (💾 = resumable)${A.R}`);
-  ln(`  ${A.w}/session <id>${A.R}    ${A.D}Disabled — exit and run: ourob continue <id>${A.R}`);
+  ln(`  ${A.w}/session <id>${A.R}    ${A.D}Disabled — exit and run: orbloop continue <id>${A.R}`);
   ln(`  ${A.w}/resume <id>${A.R}     ${A.D}Resume a paused workflow <id> [feedback]${A.R}`);
   ln(`  ${A.w}/skills${A.R}         ${A.D}List installed Claude Code skills${A.R}`);
   ln(`  ${A.w}/install <name>${A.R}  ${A.D}Install a skill from GitHub${A.R}`);
@@ -74,12 +74,12 @@ export async function handleSessions(parsed: any, ctx: SlashContext): Promise<bo
     if (parsed.args[0]) {
       const target = parsed.args[0];
       ln(`  ${A.y}In-process session switching is disabled — it would mix this session's state with ${target}.${A.R}`);
-      ln(`  ${A.D}Continue the SAME session: exit, then run  ourob continue ${target}${A.R}`);
-      ln(`  ${A.D}Open its history in a NEW session: exit, then run  ourob resume ${target}${A.R}`);
+      ln(`  ${A.D}Continue the SAME session: exit, then run  orbloop continue ${target}${A.R}`);
+      ln(`  ${A.D}Open its history in a NEW session: exit, then run  orbloop resume ${target}${A.R}`);
       return true;
     }
     const items = readdirSync(dir).filter((d: any) => fexists(join(dir, d, "session-state.json"))).slice(-10).reverse();
-    ln(`  ${A.D}Sessions (continue with: ourob continue <id> after exit):${A.R}`);
+    ln(`  ${A.D}Sessions (continue with: orbloop continue <id> after exit):${A.R}`);
     for (const s of items) {
       try {
         const m = JSON.parse(readFileSync(join(dir, s, "meta.json"), "utf-8"));
@@ -118,7 +118,7 @@ export async function handleSessions(parsed: any, ctx: SlashContext): Promise<bo
       const fork = forkSession(state.services.config, detectCapabilities(), process.cwd(), state.conversationHistory as any, {});
       ctx.writeForkTranscript(fork.newSessionId, state.conversationHistory as any);
       ln(`  ${A.g}✓ Forked session: ${fork.newSessionId}${A.R} ${A.D}(${fork.messageCount} messages → ${fork.path})${A.R}`);
-      ln(`  ${A.D}Continue it with: ourob continue ${fork.newSessionId}${A.R}`);
+      ln(`  ${A.D}Continue it with: orbloop continue ${fork.newSessionId}${A.R}`);
     } catch (e: any) { ln(`  ${A.r}✕ Fork failed: ${e.message}${A.R}`); }
     return true;
   }

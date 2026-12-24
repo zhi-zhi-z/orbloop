@@ -17,12 +17,12 @@ function esc(s: string): string {
 
 /**
  * Normalize a tool-call name from a session trace. The repl stores the wire
- * form ("ouroboros_read") in conversation history, while YAML recipes use the
- * FQN form ("ouroboros:read"). Accept both.
+ * form ("orbloop_read") in conversation history, while YAML recipes use the
+ * FQN form ("orbloop:read"). Accept both.
  */
 export function normalizeToolFqn(raw: string): string {
   const s = String(raw ?? "");
-  return s.startsWith("ouroboros_") ? s.replace(/_/g, ":") : s;
+  return s.startsWith("orbloop_") ? s.replace(/_/g, ":") : s;
 }
 
 /**
@@ -46,7 +46,7 @@ export function generateDraftFromTrace(
     } else if (current && m?.role === "assistant" && Array.isArray(m.toolCalls)) {
       for (const tc of m.toolCalls) {
         const fqn = normalizeToolFqn(tc?.function?.name || tc?.name);
-        if (fqn.startsWith("ouroboros:") && !current.tools.includes(fqn)) {
+        if (fqn.startsWith("orbloop:") && !current.tools.includes(fqn)) {
           current.tools.push(fqn);
         }
       }
@@ -97,7 +97,7 @@ export function saveRecipeFromTrace(
   description: string,
   dir?: string,
 ): string {
-  const wfDir = join(dir || process.cwd(), ".ouroboros", "skills", "workflows");
+  const wfDir = join(dir || process.cwd(), ".orbloop", "skills", "workflows");
   mkdirSync(wfDir, { recursive: true });
   const file = join(wfDir, `${slugify(name)}.yaml`);
   const draft = generateDraftFromTrace(conversationHistory, userInputs, name, description);
@@ -123,7 +123,7 @@ function generateDraftFromExecution(
       const tools: string[] = [];
       for (const tc of m.toolCalls) {
         const fqn = normalizeToolFqn(tc?.function?.name || tc?.name);
-        if (fqn.startsWith("ouroboros:") && !tools.includes(fqn)) tools.push(fqn);
+        if (fqn.startsWith("orbloop:") && !tools.includes(fqn)) tools.push(fqn);
       }
       const prompt = String(m.content ?? "").trim().slice(0, 400);
       steps.push({
@@ -137,7 +137,7 @@ function generateDraftFromExecution(
   const id = slugify(name);
 
   const L: string[] = [];
-  L.push(`# auto-learned by ouroboros`);
+  L.push(`# auto-learned by orbloop`);
   L.push(`id: ${id}`);
   L.push(`name: "${esc(name)}"`);
   L.push(`description: "${esc(description || "Reusable workflow")}"`);
@@ -175,7 +175,7 @@ export function saveExecutionRecipe(
   description: string,
   dir?: string,
 ): string {
-  const wfDir = join(dir || process.cwd(), ".ouroboros", "skills", "workflows");
+  const wfDir = join(dir || process.cwd(), ".orbloop", "skills", "workflows");
   mkdirSync(wfDir, { recursive: true });
   const file = join(wfDir, `${slugify(name)}.yaml`);
   const draft = generateDraftFromExecution(turnMessages, name, description);
@@ -203,7 +203,7 @@ export function saveUserWorkflow(opts: {
   if (steps.length === 0) return { ok: false, error: "at least one step with a prompt is required" };
 
   const id = slugify(name);
-  const wfDir = join(opts.dir || process.cwd(), ".ouroboros", "skills", "workflows");
+  const wfDir = join(opts.dir || process.cwd(), ".orbloop", "skills", "workflows");
   const file = join(wfDir, `${id}.yaml`);
   try {
     if (existsSync(file)) return { ok: false, error: `A workflow named "${name}" already exists — pick another name` };
@@ -231,7 +231,7 @@ export function saveUserWorkflow(opts: {
     for (const line of prompt.split("\n")) L.push(`      ${line.trim()}`);
     const tools = (Array.isArray(s.tools) ? s.tools : [])
       .map((x) => normalizeToolFqn(String(x ?? "").trim()))
-      .filter((t) => t.startsWith("ouroboros:"));
+      .filter((t) => t.startsWith("orbloop:"));
     if (tools.length > 0) L.push(`    tools: [${tools.map((t) => `"${t}"`).join(", ")}]`);
   }
 
@@ -245,7 +245,7 @@ export function saveUserWorkflow(opts: {
 
 /** Write a commented recipe template; returns the saved path (never overwrites). */
 export function writeRecipeTemplate(): string {
-  const dir = join(process.cwd(), ".ouroboros", "skills", "workflows");
+  const dir = join(process.cwd(), ".orbloop", "skills", "workflows");
   mkdirSync(dir, { recursive: true });
   let file = join(dir, "my-recipe.yaml");
   let i = 2;
@@ -254,9 +254,9 @@ export function writeRecipeTemplate(): string {
     i++;
   }
 
-  const template = `# Ouroboros Recipe template
+  const template = `# Orbloop Recipe template
 # A recipe is a reusable multi-step workflow. Trigger it with /<trigger>, or let
-# the agent auto-run it via ouroboros_run_recipe when the task matches.
+# the agent auto-run it via orbloop_run_recipe when the task matches.
 id: my-recipe
 name: My Recipe
 description: Describe when this recipe should be used.
@@ -283,7 +283,7 @@ steps:
     promptTemplate: |-
       Analyze the following and report concise findings:
       {{input.target}}
-    tools: ["ouroboros:read", "ouroboros:search"]
+    tools: ["orbloop:read", "orbloop:search"]
     outputKey: analysis
 
   - id: step2

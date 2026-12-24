@@ -4,8 +4,8 @@
 // newest messages (older ones are explicitly reported as omitted).
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
-process.env.OUROBOROS_DYNAMIC_PROMPT_BUDGET = "2000";
+process.env.ORBLOOP_TEST = "1";
+process.env.ORBLOOP_DYNAMIC_PROMPT_BUDGET = "2000";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -16,11 +16,11 @@ import { Inbox } from "../src/coordination/inbox.js";
 import { TRUNCATED_MARK } from "../src/session/prompt-budget.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-prompt-budget-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
-assert.ok(seam, "test seam must be exposed when OUROBOROS_TEST=1");
+const seam = (globalThis as any).__orbloopTest;
+assert.ok(seam, "test seam must be exposed when ORBLOOP_TEST=1");
 
 test("dynamic block stays under budget; newest inbox messages and truncation marker survive", async () => {
   const self = "self-budget-session";

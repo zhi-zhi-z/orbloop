@@ -3,7 +3,7 @@
 //
 // The original CLI's "固定任务集完成率" was a manual/real-model exercise; no
 // committed test measured it. This benchmark drives the REAL ReAct loop through
-// the OUROBOROS_TEST=1 seam with scripted providers, so the fixed set is
+// the ORBLOOP_TEST=1 seam with scripted providers, so the fixed set is
 // reproducible and free:
 //
 //   T1 direct answer              0 tools
@@ -20,7 +20,7 @@
 // Run: npx tsx --test tests2/bench-fixed-task-completion.test.ts
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -28,12 +28,12 @@ import assert from "node:assert/strict";
 // Importing repl.ts is what installs the seam — it must happen AFTER the env
 // assignment above, so use a dynamic import (static imports are hoisted).
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
-assert.ok(seam, "test seam must be exposed when OUROBOROS_TEST=1");
+const seam = (globalThis as any).__orbloopTest;
+assert.ok(seam, "test seam must be exposed when ORBLOOP_TEST=1");
 
 const fakeMem = { query: () => [], write: () => {}, flushToDisk: () => {} };
 
-const TOOLS = ["ouroboros:read", "ouroboros:list", "ouroboros:search"];
+const TOOLS = ["orbloop:read", "orbloop:list", "orbloop:search"];
 
 const registry = {
   listAll: () =>
@@ -93,7 +93,7 @@ const TASKS: Task[] = [
     marker: "T2_OK",
     expectedTools: 1,
     scripts: [
-      toolStep("r1", "ouroboros:read", { path: "src/queue.ts" }),
+      toolStep("r1", "orbloop:read", { path: "src/queue.ts" }),
       answer("T2_OK"),
     ],
   },
@@ -102,9 +102,9 @@ const TASKS: Task[] = [
     marker: "T3_OK",
     expectedTools: 3,
     scripts: [
-      toolStep("r1", "ouroboros:read", { path: "src/queue.ts" }),
-      toolStep("l1", "ouroboros:list", { dir: "src/queue" }),
-      toolStep("r2", "ouroboros:read", { path: "src/queue/retry.ts" }),
+      toolStep("r1", "orbloop:read", { path: "src/queue.ts" }),
+      toolStep("l1", "orbloop:list", { dir: "src/queue" }),
+      toolStep("r2", "orbloop:read", { path: "src/queue/retry.ts" }),
       answer("T3_OK"),
     ],
   },
@@ -113,8 +113,8 @@ const TASKS: Task[] = [
     marker: "T4_OK",
     expectedTools: 2,
     scripts: [
-      toolStep("r1", "ouroboros:read", { path: "src/missing.ts" }),
-      toolStep("r2", "ouroboros:read", { path: "src/queue.ts" }),
+      toolStep("r1", "orbloop:read", { path: "src/missing.ts" }),
+      toolStep("r2", "orbloop:read", { path: "src/queue.ts" }),
       answer("T4_OK"),
     ],
     outcomes: [
@@ -127,12 +127,12 @@ const TASKS: Task[] = [
     marker: "T5_OK",
     expectedTools: 6,
     scripts: [
-      toolStep("s1", "ouroboros:search", { query: "retry" }),
-      toolStep("s2", "ouroboros:search", { query: "backoff" }),
-      toolStep("l1", "ouroboros:list", { dir: "src" }),
-      toolStep("r1", "ouroboros:read", { path: "src/retry.ts" }),
-      toolStep("r2", "ouroboros:read", { path: "src/backoff.ts" }),
-      toolStep("r3", "ouroboros:read", { path: "src/queue.ts" }),
+      toolStep("s1", "orbloop:search", { query: "retry" }),
+      toolStep("s2", "orbloop:search", { query: "backoff" }),
+      toolStep("l1", "orbloop:list", { dir: "src" }),
+      toolStep("r1", "orbloop:read", { path: "src/retry.ts" }),
+      toolStep("r2", "orbloop:read", { path: "src/backoff.ts" }),
+      toolStep("r3", "orbloop:read", { path: "src/queue.ts" }),
       answer("T5_OK"),
     ],
   },
@@ -141,7 +141,7 @@ const TASKS: Task[] = [
     marker: "T6_OK",
     expectedTools: 1,
     scripts: [
-      toolStep("l1", "ouroboros:list", { dir: "empty" }),
+      toolStep("l1", "orbloop:list", { dir: "empty" }),
       answer("T6_OK"),
     ],
     outcomes: [{ success: true, output: "" }],

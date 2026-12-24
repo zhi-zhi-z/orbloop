@@ -1,5 +1,5 @@
 // =============================================================================
-// Ouroboros Agent Contract & Identity Types
+// Orbloop Agent Contract & Identity Types
 // Every agent entity must satisfy this contract before joining the system.
 // =============================================================================
 

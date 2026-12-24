@@ -22,10 +22,10 @@ test("engine protocol: major commands over JSONL, query/translate, clean exit", 
   const child = spawnTsx([join(REPO_ROOT, "src", "engine.ts")], {
     cwd: work,
     env: isolatedEngineEnv({
-      OUROBOROS_DATA_HOME: home,
-      OUROBOROS_TEST: "1",
-      OUROBOROS_TEST_PROVIDER_MODULE: join(REPO_ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
-      OUROBOROS_WORKSPACE_ROOT: work,
+      ORBLOOP_DATA_HOME: home,
+      ORBLOOP_TEST: "1",
+      ORBLOOP_TEST_PROVIDER_MODULE: join(REPO_ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
+      ORBLOOP_WORKSPACE_ROOT: work,
     }),
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -174,7 +174,7 @@ test("engine protocol: major commands over JSONL, query/translate, clean exit", 
     // config_set (merge over file + envVars) → config_get reflects it.
     const cfgSet = await cmdWait({ cmd: "config_set", config: { cost: { maxDailyUsd: 31 } }, envVars: { PROTOCOL_TEST_ENV: "1" } }, (e) => e.type === "config" && e.ok === true, "config_set");
     assert.ok(cfgSet.config);
-    assert.ok(existsSync(join(work, ".ouroboros", "config.yaml")));
+    assert.ok(existsSync(join(work, ".orbloop", "config.yaml")));
     assert.match(readFileSync(join(work, ".env"), "utf-8"), /^PROTOCOL_TEST_ENV=1$/m);
     const cfgBad = await cmdWait({ cmd: "config_set", config: [] }, (e) => e.type === "error" && /config object required/.test(e.message || ""), "config_set invalid");
     assert.ok(cfgBad.message);

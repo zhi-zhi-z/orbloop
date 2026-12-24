@@ -2,7 +2,7 @@ import { reportError } from "../util/error-report.js";
 import { redactSecrets as redact } from "../security/redact.js";
 
 // =============================================================================
-// Ouroboros Built-in Tools — Claude Code-compatible toolset (~20 tools)
+// Orbloop Built-in Tools — Claude Code-compatible toolset (~20 tools)
 // Each tool has: fqn, description, parameters, risk, permissions, result budget
 // =============================================================================
 
@@ -73,7 +73,7 @@ function shellEnv(): NodeJS.ProcessEnv {
 // search returned "No matches" even when there were hits. This walker handles
 // files AND directories, with case-insensitivity, context lines and a glob filter,
 // so `grep` keeps working whatever the shell environment is.
-const GREP_SKIP_DIRS = new Set(["node_modules", ".git", ".ouroboros", "dist", ".claude", "build", ".next", "coverage", "target", ".venv", "__pycache__"]);
+const GREP_SKIP_DIRS = new Set(["node_modules", ".git", ".orbloop", "dist", ".claude", "build", ".next", "coverage", "target", ".venv", "__pycache__"]);
 const GREP_SKIP_EXTS = new Set([".exe", ".dll", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".wasm", ".map", ".lock", ".woff", ".woff2", ".ttf", ".eot", ".zip", ".tar", ".gz", ".7z", ".pdf", ".mp3", ".mp4"]);
 
 function nodeGrepLines(opts: {
@@ -121,7 +121,7 @@ function nodeGrepLines(opts: {
         const text = readFileSync(p, "utf-8");
         if (text.includes("\u0000")) return; // binary
         scanText(p, text);
-      } catch  (__ouroborosErr) { reportError("tools.builtin-tools", __ouroborosErr);  /* unreadable */ }
+      } catch  (__orbloopErr) { reportError("tools.builtin-tools", __orbloopErr);  /* unreadable */ }
     } else if (st.isDirectory()) {
       if (GREP_SKIP_DIRS.has(p.split(/[\\/]/).pop() || "")) return;
       let entries;
@@ -157,7 +157,7 @@ export function unsafeRegexReason(pattern: string): string | null {
   return null;
 }
 export function maxTextFileBytes(): number {
-  const raw = process.env["OUROBOROS_MAX_TEXT_FILE_BYTES"];
+  const raw = process.env["ORBLOOP_MAX_TEXT_FILE_BYTES"];
   if (!raw) return DEFAULT_MAX_TEXT_FILE_BYTES;
   const n = parseInt(raw, 10);
   return Number.isFinite(n) && n >= 512 ? n : DEFAULT_MAX_TEXT_FILE_BYTES;
@@ -208,7 +208,7 @@ async function guardWrite(path: string, ctx?: any): Promise<string | null> {
  *  while a worker (no hook) is hard-denied and never receives content. */
 async function guardRead(path: string, ctx?: any): Promise<string | null> {
   if (isSecretPath(path) && !isSecretReadAllowed()) {
-    return `Blocked: secret-like file (${path}) requires explicit opt-in — set security.allowSecretReads=true or OUROBOROS_ALLOW_SECRET_READS=1 for redacted reads`;
+    return `Blocked: secret-like file (${path}) requires explicit opt-in — set security.allowSecretReads=true or ORBLOOP_ALLOW_SECRET_READS=1 for redacted reads`;
   }
   if (isInsideWorkspace(path) || isAllowedOutsideWrite(path)) return null;
   if (ctx?.onReadOutsideWorkspace && await ctx.onReadOutsideWorkspace(path)) return null;
@@ -305,32 +305,32 @@ export interface NotifyPlan {
 /** Pure command-plan builder, exported for tests: message never enters argv/script. */
 export function buildNotifyPlan(platform: NodeJS.Platform, message: string): NotifyPlan {
   if (platform === "win32") {
-    const script = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); $template.GetElementsByTagName('text')[0].AppendChild($template.CreateTextNode('Ouroboros')) | Out-Null; $template.GetElementsByTagName('text')[1].AppendChild($template.CreateTextNode($env:OURO_NOTIFY_MSG)) | Out-Null; $toast = New-Object Windows.UI.Notifications.ToastNotification($template); [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Ouroboros').Show($toast)";
+    const script = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); $template.GetElementsByTagName('text')[0].AppendChild($template.CreateTextNode('Orbloop')) | Out-Null; $template.GetElementsByTagName('text')[1].AppendChild($template.CreateTextNode($env:ORBLOOP_NOTIFY_MSG)) | Out-Null; $toast = New-Object Windows.UI.Notifications.ToastNotification($template); [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Orbloop').Show($toast)";
     return {
       command: "powershell",
       args: ["-NoProfile", "-NonInteractive", "-Command", script],
-      env: { OURO_NOTIFY_MSG: message },
+      env: { ORBLOOP_NOTIFY_MSG: message },
       fallback: {
         command: "powershell",
-        args: ["-NoProfile", "-NonInteractive", "-Command", "Write-Host ('Ouroboros: ' + $env:OURO_NOTIFY_MSG) -ForegroundColor Green"],
+        args: ["-NoProfile", "-NonInteractive", "-Command", "Write-Host ('Orbloop: ' + $env:ORBLOOP_NOTIFY_MSG) -ForegroundColor Green"],
       },
     };
   }
   if (platform === "darwin") {
     const escaped = message.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-    return { command: "osascript", args: ["-e", `display notification "${escaped}" with title "Ouroboros"`] };
+    return { command: "osascript", args: ["-e", `display notification "${escaped}" with title "Orbloop"`] };
   }
-  return { command: "notify-send", args: ["Ouroboros", message] };
+  return { command: "notify-send", args: ["Orbloop", message] };
 }
 
 export const builtinTools: any[] = [
 
-  // ---- ouroboros:time ----
-  { fqn: "ouroboros:time", description: "Get current date and time. Use when you need to know what time it is, calculate dates, or timestamp something.", parameters: [], defaultVisibility: "all", dangerous: false, source: "builtin",
+  // ---- orbloop:time ----
+  { fqn: "orbloop:time", description: "Get current date and time. Use when you need to know what time it is, calculate dates, or timestamp something.", parameters: [], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => { const d = new Date(); return { success: true, output: `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")} ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}:${String(d.getSeconds()).padStart(2,"0")} (${["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][d.getDay()]})` }; } },
 
-  // ---- ouroboros:read ----
-  { fqn: "ouroboros:read", description: "Read a text file with LINE NUMBERS. Output format: 'N: content'. Copy the EXACT line content (without line number prefix) as oldString for ouroboros_edit. Binary files rejected.", parameters: [{ name: "path", type: T, required: true, description: "File path (relative or absolute)" }, { name: "offset", type: N, required: false, description: "Start line number (1-based)" }, { name: "limit", type: N, required: false, description: "Max lines to read (default 200)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+  // ---- orbloop:read ----
+  { fqn: "orbloop:read", description: "Read a text file with LINE NUMBERS. Output format: 'N: content'. Copy the EXACT line content (without line number prefix) as oldString for orbloop_edit. Binary files rejected.", parameters: [{ name: "path", type: T, required: true, description: "File path (relative or absolute)" }, { name: "offset", type: N, required: false, description: "Start line number (1-based)" }, { name: "limit", type: N, required: false, description: "Max lines to read (default 200)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async (a: any, ctx?: any) => {
       const p = a.path as string;
       const gate = await guardRead(p, ctx);
@@ -342,7 +342,7 @@ export const builtinTools: any[] = [
         if (st.size > limit) {
           return {
             success: false, output: "",
-            error: `File too large to read (${st.size} bytes; limit ${limit}). Use ouroboros:grep or ouroboros:bash (head/tail/rg) for large logs, or read a smaller file.`,
+            error: `File too large to read (${st.size} bytes; limit ${limit}). Use orbloop:grep or orbloop:bash (head/tail/rg) for large logs, or read a smaller file.`,
           };
         }
         const raw = readFileSync(p, "utf-8");
@@ -362,8 +362,8 @@ export const builtinTools: any[] = [
       } catch (e: any) { return { success: false, output: "", error: e.message }; }
     } },
 
-  // ---- ouroboros:write ----
-  { fqn: "ouroboros:write", description: "Write content to a file atomically. Creates parent directories automatically.", parameters: [{ name: "path", type: T, required: true, description: "File path" }, { name: "content", type: T, required: true, description: "Content to write" }, { name: "append", type: B, required: false, description: "Append instead of overwrite" }], defaultVisibility: "Worker", dangerous: true, source: "builtin",
+  // ---- orbloop:write ----
+  { fqn: "orbloop:write", description: "Write content to a file atomically. Creates parent directories automatically.", parameters: [{ name: "path", type: T, required: true, description: "File path" }, { name: "content", type: T, required: true, description: "Content to write" }, { name: "append", type: B, required: false, description: "Append instead of overwrite" }], defaultVisibility: "Worker", dangerous: true, source: "builtin",
     execute: async (a: any, ctx?: any) => {
       const p = a.path as string;
       const gate = await guardWrite(p, ctx);
@@ -381,12 +381,12 @@ export const builtinTools: any[] = [
           if (existing + contentBytes > limit) {
             return { success: false, output: "", error: `Appended file would be too large (${existing + contentBytes} bytes; limit ${limit}).` };
           }
-        } catch  (__ouroborosErr) { reportError("tools.builtin-tools", __ouroborosErr);  /* new file */ }
+        } catch  (__orbloopErr) { reportError("tools.builtin-tools", __orbloopErr);  /* new file */ }
       }
       try { const dir = resolve(p, ".."); if (!existsSync(dir)) mkdirSync(dir, { recursive: true }); const flag = a.append ? "a" : "w"; writeFileSync(p, content, { encoding: "utf-8", flag }); const size = statSync(p).size; const preview = content.split("\n").slice(0, 3).join("\n"); return { success: true, output: `Written ${size} bytes to ${p}\nPreview:\n${preview}`, modifiedFiles: [p] }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
 
-  // ---- ouroboros:edit ----
-  { fqn: "ouroboros:edit", description: "Replace text in a file. Three modes: 'line' (startLine/endLine, most reliable), 'string' (oldString exact match), 'whole' (replace entire file). Weak models should use 'whole' mode.", parameters: [
+  // ---- orbloop:edit ----
+  { fqn: "orbloop:edit", description: "Replace text in a file. Three modes: 'line' (startLine/endLine, most reliable), 'string' (oldString exact match), 'whole' (replace entire file). Weak models should use 'whole' mode.", parameters: [
     { name: "path", type: T, required: true, description: "File path" },
     { name: "newString", type: T, required: true, description: "Replacement text (or full new content if mode=whole)" },
     { name: "oldString", type: T, required: false, description: "Exact text to replace (mode=string)" },
@@ -451,8 +451,8 @@ export const builtinTools: any[] = [
       } catch (e: any) { return { success: false, output: "", error: e.message }; }
     } },
 
-  // ---- ouroboros:bash ----
-  { fqn: "ouroboros:bash", description: `Execute a shell command. Returns exit code, timing, stdout, and stderr.
+  // ---- orbloop:bash ----
+  { fqn: "orbloop:bash", description: `Execute a shell command. Returns exit code, timing, stdout, and stderr.
 
 POWERFUL: run compilers, formatters, git, package managers, scripts, and CLI tools.
 Use for: npm/pip/cargo installs, git operations, file manipulation, code generation tools,
@@ -516,7 +516,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
         const forceKill = () => {
           if (child.killed) return;
           if (process.platform === "win32" && child.pid) {
-            try { execSync(`taskkill /F /T /PID ${child.pid} 2>nul`, { timeout: 5000, env: shellEnv() }); } catch  (__ouroborosErr) { reportError("tools.builtin-tools", __ouroborosErr); }
+            try { execSync(`taskkill /F /T /PID ${child.pid} 2>nul`, { timeout: 5000, env: shellEnv() }); } catch  (__orbloopErr) { reportError("tools.builtin-tools", __orbloopErr); }
           } else {
             // POSIX: killing only the shell leaves grandchildren (sleep/ffmpeg)
             // holding the pipes open. Child is detached → kill the process group.
@@ -525,7 +525,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
               try { process.kill(-child.pid, "SIGKILL"); killedGroup = true; } catch { killedGroup = false; }
             }
             if (!killedGroup) {
-              try { child.kill("SIGKILL"); } catch  (__ouroborosErr) { reportError("tools.builtin-tools", __ouroborosErr); }
+              try { child.kill("SIGKILL"); } catch  (__orbloopErr) { reportError("tools.builtin-tools", __orbloopErr); }
             }
           }
         };
@@ -639,8 +639,8 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       });
     } },
 
-  // ---- ouroboros:search ----
-  { fqn: "ouroboros:search", description: "Find FILES containing a pattern. Returns file:line:content. Best for: 'where is X defined?', 'which files use Y?'. Uses rg/grep/Node.js.", parameters: [{ name: "pattern", type: T, required: true, description: "Regex or literal pattern" }, { name: "path", type: T, required: false, description: "Search directory (default: project root)" }, { name: "glob", type: T, required: false, description: "File filter e.g. *.ts" }, { name: "caseSensitive", type: B, required: false, description: "Case sensitive search" }, { name: "maxResults", type: N, required: false, description: "Max results (default 50)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+  // ---- orbloop:search ----
+  { fqn: "orbloop:search", description: "Find FILES containing a pattern. Returns file:line:content. Best for: 'where is X defined?', 'which files use Y?'. Uses rg/grep/Node.js.", parameters: [{ name: "pattern", type: T, required: true, description: "Regex or literal pattern" }, { name: "path", type: T, required: false, description: "Search directory (default: project root)" }, { name: "glob", type: T, required: false, description: "File filter e.g. *.ts" }, { name: "caseSensitive", type: B, required: false, description: "Case sensitive search" }, { name: "maxResults", type: N, required: false, description: "Max results (default 50)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async (a: any, ctx?: any) => {
       const ptn = a.pattern as string;
       const badRegex = unsafeRegexReason(ptn);
@@ -657,12 +657,12 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       return { success: true, output: results.length > 0 ? redact(results.join("\n")) : `No matches found for "${ptn}"` };
     } },
 
-  // ---- ouroboros:view ----
-  { fqn: "ouroboros:view", description: "Browse directory tree with depth control and exclude patterns.", parameters: [{ name: "path", type: T, required: true, description: "Directory path" }, { name: "depth", type: N, required: false, description: "Max depth (default 3)" }, { name: "showHidden", type: B, required: false, description: "Show hidden files" }], defaultVisibility: "all", dangerous: false, source: "builtin",
-    execute: async (a: any, ctx?: any) => { const gate = await guardRead(a.path as string || ".", ctx); if (gate) return { success: false, output: "", error: gate }; const maxDepth = a.depth as number || 3; const showHidden = a.showHidden as boolean || false; const results: string[] = []; const exclude = new Set(["node_modules", ".git", ".ouroboros", "dist"]); function walk(dir: string, prefix: string, depth: number) { if (depth > maxDepth || results.length > 100) return; try { const entries = readdirSync(dir, { withFileTypes: true }); for (const e of entries) { if (!showHidden && e.name.startsWith(".")) continue; if (exclude.has(e.name)) continue; const isDir = e.isDirectory(); const label = isDir ? "📁" : (isBinaryFile(e.name) ? "📦" : "📄"); results.push(`${prefix}${label} ${e.name}${isDir ? "/" : ""}`); if (isDir && depth < maxDepth) walk(join(dir, e.name), prefix + "  ", depth + 1); } } catch  (__ouroborosErr) { reportError("tools.builtin-tools", __ouroborosErr); } } walk(a.path as string || ".", "", 0); return { success: true, output: results.slice(0, 100).join("\n") || "Empty directory" }; } },
+  // ---- orbloop:view ----
+  { fqn: "orbloop:view", description: "Browse directory tree with depth control and exclude patterns.", parameters: [{ name: "path", type: T, required: true, description: "Directory path" }, { name: "depth", type: N, required: false, description: "Max depth (default 3)" }, { name: "showHidden", type: B, required: false, description: "Show hidden files" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+    execute: async (a: any, ctx?: any) => { const gate = await guardRead(a.path as string || ".", ctx); if (gate) return { success: false, output: "", error: gate }; const maxDepth = a.depth as number || 3; const showHidden = a.showHidden as boolean || false; const results: string[] = []; const exclude = new Set(["node_modules", ".git", ".orbloop", "dist"]); function walk(dir: string, prefix: string, depth: number) { if (depth > maxDepth || results.length > 100) return; try { const entries = readdirSync(dir, { withFileTypes: true }); for (const e of entries) { if (!showHidden && e.name.startsWith(".")) continue; if (exclude.has(e.name)) continue; const isDir = e.isDirectory(); const label = isDir ? "📁" : (isBinaryFile(e.name) ? "📦" : "📄"); results.push(`${prefix}${label} ${e.name}${isDir ? "/" : ""}`); if (isDir && depth < maxDepth) walk(join(dir, e.name), prefix + "  ", depth + 1); } } catch  (__orbloopErr) { reportError("tools.builtin-tools", __orbloopErr); } } walk(a.path as string || ".", "", 0); return { success: true, output: results.slice(0, 100).join("\n") || "Empty directory" }; } },
 
-  // ---- ouroboros:git ----
-  { fqn: "ouroboros:git", description: "Git read-only queries: status, diff, log, branch, show. Write subcommands are blocked; args are parsed as argv (no shell).", parameters: [{ name: "subcommand", type: T, required: true, description: "status, diff, log, branch, or show" }, { name: "args", type: T, required: false, description: "Extra git arguments (read-only flags only)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+  // ---- orbloop:git ----
+  { fqn: "orbloop:git", description: "Git read-only queries: status, diff, log, branch, show. Write subcommands are blocked; args are parsed as argv (no shell).", parameters: [{ name: "subcommand", type: T, required: true, description: "status, diff, log, branch, or show" }, { name: "args", type: T, required: false, description: "Extra git arguments (read-only flags only)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async (a: any) => {
       const parsed = safeGitArgv(a.subcommand as string, (a.args as string) || "");
       if (!parsed.ok) return { success: false, output: "", error: parsed.error };
@@ -674,23 +674,23 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       } catch (e: any) { return { success: false, output: "", error: redact(String(e.stderr || e.message || e)) }; }
     } },
 
-  // ---- ouroboros:ls ----
-  { fqn: "ouroboros:ls", description: "List directory contents with optional detail view.", parameters: [{ name: "path", type: T, required: false, description: "Directory path (default: cwd)" }, { name: "detailed", type: B, required: false, description: "Show permissions, size, time" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+  // ---- orbloop:ls ----
+  { fqn: "orbloop:ls", description: "List directory contents with optional detail view.", parameters: [{ name: "path", type: T, required: false, description: "Directory path (default: cwd)" }, { name: "detailed", type: B, required: false, description: "Show permissions, size, time" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async (a: any, ctx?: any) => { try { const dir = a.path as string || "."; const gate = await guardRead(dir, ctx); if (gate) return { success: false, output: "", error: gate }; const entries = readdirSync(dir, { withFileTypes: true }).slice(0, 50); return { success: true, output: entries.map(d => { const s = d.isDirectory() ? statSync(join(dir, d.name)) : statSync(join(dir, d.name)); return `${d.isDirectory() ? "d" : "-"} ${d.name}${d.isDirectory() ? "/" : ""} ${s.size}B ${s.mtime.toISOString().slice(0, 10)}`; }).join("\n") }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
 
-  // ---- ouroboros:mkdir ----
-  { fqn: "ouroboros:mkdir", description: "Create a directory recursively.", parameters: [{ name: "path", type: T, required: true, description: "Directory path to create" }], defaultVisibility: "Worker", dangerous: false, source: "builtin",
+  // ---- orbloop:mkdir ----
+  { fqn: "orbloop:mkdir", description: "Create a directory recursively.", parameters: [{ name: "path", type: T, required: true, description: "Directory path to create" }], defaultVisibility: "Worker", dangerous: false, source: "builtin",
     execute: async (a: any, ctx?: any) => {
       const gate = await guardWrite(a.path as string, ctx);
       if (gate) return { success: false, output: "", error: gate };
       try { mkdirSync(a.path as string, { recursive: true }); return { success: true, output: `Created directory: ${a.path}` }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
 
-  // ---- ouroboros:rm ----
-  { fqn: "ouroboros:rm", description: "Delete a file or empty directory. Critical: deny-first rules protect .git/ and system paths.", parameters: [{ name: "path", type: T, required: true, description: "Path to delete" }, { name: "recursive", type: B, required: false, description: "Recursive delete" }], defaultVisibility: "Worker", dangerous: true, source: "builtin",
+  // ---- orbloop:rm ----
+  { fqn: "orbloop:rm", description: "Delete a file or empty directory. Critical: deny-first rules protect .git/ and system paths.", parameters: [{ name: "path", type: T, required: true, description: "Path to delete" }, { name: "recursive", type: B, required: false, description: "Recursive delete" }], defaultVisibility: "Worker", dangerous: true, source: "builtin",
     execute: async (a: any, ctx?: any) => { const p = a.path as string; const deny = protectedDeleteReason(p); if (deny) return { success: false, output: "", error: "DENIED: Cannot delete protected path: " + p + " (" + deny + ")" }; const gate = await guardWrite(p, ctx); if (gate) return { success: false, output: "", error: gate }; try { if (a.recursive) { const { rmSync } = await import("node:fs"); rmSync(p, { recursive: true, force: true }); } else { unlinkSync(p); } return { success: true, output: `Deleted: ${p}` }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
 
-  // ---- ouroboros:grep ----
-  { fqn: "ouroboros:grep", description: "Search for LINES matching a pattern in a specific file or dir. Best for: 'find error in logs', 'grep TODO in src/', 'count occurrences'. Use this (not search) when you know WHERE to look and just need matching lines.", parameters: [{ name: "pattern", type: T, required: true, description: "Search pattern (supports regex with -P flag)" }, { name: "path", type: T, required: true, description: "File or directory to search in" }, { name: "options", type: T, required: false, description: "Extra grep options e.g. '-i -n -A 3 -B 2'" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+  // ---- orbloop:grep ----
+  { fqn: "orbloop:grep", description: "Search for LINES matching a pattern in a specific file or dir. Best for: 'find error in logs', 'grep TODO in src/', 'count occurrences'. Use this (not search) when you know WHERE to look and just need matching lines.", parameters: [{ name: "pattern", type: T, required: true, description: "Search pattern (supports regex with -P flag)" }, { name: "path", type: T, required: true, description: "File or directory to search in" }, { name: "options", type: T, required: false, description: "Extra grep options e.g. '-i -n -A 3 -B 2'" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async (a: any, ctx?: any) => {
       const ptn = a.pattern as string;
       const badRegex = unsafeRegexReason(ptn);
@@ -708,8 +708,8 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       return { success: true, output: lines.length > 0 ? redact(trunc(lines.join("\n"), 5000)) : `No matches for "${ptn}" in ${target}` };
     } },
 
-  // ---- ouroboros:find ----
-  { fqn: "ouroboros:find", description: "Find files by name pattern, type, or modification time.", parameters: [{ name: "path", type: T, required: true, description: "Search directory" }, { name: "name", type: T, required: false, description: "Name pattern with wildcards" }, { name: "type", type: T, required: false, description: "f for files, d for directories" }, { name: "maxDepth", type: N, required: false, description: "Max depth (default 5)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+  // ---- orbloop:find ----
+  { fqn: "orbloop:find", description: "Find files by name pattern, type, or modification time.", parameters: [{ name: "path", type: T, required: true, description: "Search directory" }, { name: "name", type: T, required: false, description: "Name pattern with wildcards" }, { name: "type", type: T, required: false, description: "f for files, d for directories" }, { name: "maxDepth", type: N, required: false, description: "Max depth (default 5)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async (a: any, ctx?: any) => {
       const base = a.path as string;
       const gate = await guardRead(base, ctx);
@@ -747,8 +747,8 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       } catch (e2: any) { return { success: false, output: "", error: e2.message }; }
     } },
 
-    // ---- ouroboros:curl ----
-  { fqn: "ouroboros:curl", description: "HTTP request for remote resources. Uses Node.js fetch (cross-platform). Supports GET/POST/headers.", parameters: [
+    // ---- orbloop:curl ----
+  { fqn: "orbloop:curl", description: "HTTP request for remote resources. Uses Node.js fetch (cross-platform). Supports GET/POST/headers.", parameters: [
     { name: "url", type: T, required: true, description: "URL to fetch" },
     { name: "method", type: T, required: false, description: "HTTP method (default GET)" },
     { name: "headers", type: T, required: false, description: "JSON headers as string" },
@@ -761,16 +761,16 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
         return { success: false, output: "", error: `Method not allowed: ${method}` };
       }
       try {
-        const headers: Record<string, string> = { "User-Agent": "Ouroboros/1.0" };
-        if (a.headers) { try { const h = JSON.parse(a.headers as string); if (h && typeof h === "object" && !Array.isArray(h)) Object.assign(headers, h); } catch  (__ouroborosErr) { reportError("tools.builtin-tools", __ouroborosErr); } }
+        const headers: Record<string, string> = { "User-Agent": "Orbloop/1.0" };
+        if (a.headers) { try { const h = JSON.parse(a.headers as string); if (h && typeof h === "object" && !Array.isArray(h)) Object.assign(headers, h); } catch  (__orbloopErr) { reportError("tools.builtin-tools", __orbloopErr); } }
         const r = await safeFetchText(url, { method, headers, body: a.body as string | undefined, timeoutMs: 15000, maxChars: 400_000 });
         if (!r.ok) return { success: false, output: "", error: r.error };
         return { success: true, output: sanitizeExternal(`HTTP ${r.status}\n${trunc(r.text, 50000)}`, "web") };
       } catch (e: any) { return { success: false, output: "", error: e.message }; }
     } },
 
-  // ---- ouroboros:webfetch ----
-  { fqn: "ouroboros:webfetch", description: "Fetch a web page and extract readable text (strips HTML, JS, CSS). Works on any URL. IMPORTANT: never retry the same URL twice — if it fails or returns nothing, move on.", parameters: [
+  // ---- orbloop:webfetch ----
+  { fqn: "orbloop:webfetch", description: "Fetch a web page and extract readable text (strips HTML, JS, CSS). Works on any URL. IMPORTANT: never retry the same URL twice — if it fails or returns nothing, move on.", parameters: [
     { name: "url", type: T, required: true, description: "Web page URL. Do NOT call again with the same URL." },
   ], defaultVisibility: "Worker", dangerous: false, source: "builtin",
     execute: async (a: any) => {
@@ -792,8 +792,8 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       } catch (e: any) { return { success: false, output: "", error: e.message }; }
     } },
 
-  // ---- ouroboros:websearch ----
-  { fqn: "ouroboros:websearch", description: "Search the web. Tries multiple backends with resilient parsing. No API key needed.", parameters: [
+  // ---- orbloop:websearch ----
+  { fqn: "orbloop:websearch", description: "Search the web. Tries multiple backends with resilient parsing. No API key needed.", parameters: [
     { name: "query", type: T, required: true, description: "Search query" },
     { name: "maxResults", type: N, required: false, description: "Max results (default 5)" },
   ], defaultVisibility: "Worker", dangerous: false, source: "builtin",
@@ -880,15 +880,15 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
         if (out.length >= 1) return { success: true, output: sanitizeExternal(out.join("\n\n"), "web") };
       }
 
-      return { success: true, output: `No results for "${query}" from any search engine. Try:\n- Use simpler keywords\n- Try English if query is in Chinese\n- Use ouroboros:webfetch to open a specific URL directly` };
+      return { success: true, output: `No results for "${query}" from any search engine. Try:\n- Use simpler keywords\n- Try English if query is in Chinese\n- Use orbloop:webfetch to open a specific URL directly` };
     } },
 
-  // ---- ouroboros:github ----
-  { fqn: "ouroboros:github", description: "GitHub API operations (read PRs, issues, create comments). Requires GITHUB_TOKEN.", parameters: [{ name: "operation", type: T, required: true, description: "getPR, getIssue, searchCode, searchRepo" }, { name: "repo", type: T, required: false, description: "owner/repo (default: detected from git remote)" }, { name: "number", type: N, required: false, description: "PR or Issue number" }], defaultVisibility: "Worker", dangerous: false, source: "builtin",
-    execute: async (a: any) => { const token = process.env["GITHUB_TOKEN"] || process.env["GH_TOKEN"]; if (!token) return { success: false, output: "", error: "GITHUB_TOKEN not set" }; const repo = a.repo || "unknown/unknown"; const op = a.operation as string; try { let url = `https://api.github.com/repos/${repo}`; if (op === "getPR" && a.number) url += `/pulls/${a.number}`; else if (op === "getIssue" && a.number) url += `/issues/${a.number}`; const r = await fetch(url, { headers: { "Authorization": `Bearer ${token}`, "Accept": "application/vnd.github+json", "User-Agent": "Ouroboros" }, signal: AbortSignal.timeout(10000) }); const data = await r.json() as any; return { success: true, output: sanitizeExternal(JSON.stringify({ title: data.title, state: data.state, body: (data.body || "").slice(0, 1000), url: data.html_url }, null, 2), "web") }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
+  // ---- orbloop:github ----
+  { fqn: "orbloop:github", description: "GitHub API operations (read PRs, issues, create comments). Requires GITHUB_TOKEN.", parameters: [{ name: "operation", type: T, required: true, description: "getPR, getIssue, searchCode, searchRepo" }, { name: "repo", type: T, required: false, description: "owner/repo (default: detected from git remote)" }, { name: "number", type: N, required: false, description: "PR or Issue number" }], defaultVisibility: "Worker", dangerous: false, source: "builtin",
+    execute: async (a: any) => { const token = process.env["GITHUB_TOKEN"] || process.env["GH_TOKEN"]; if (!token) return { success: false, output: "", error: "GITHUB_TOKEN not set" }; const repo = a.repo || "unknown/unknown"; const op = a.operation as string; try { let url = `https://api.github.com/repos/${repo}`; if (op === "getPR" && a.number) url += `/pulls/${a.number}`; else if (op === "getIssue" && a.number) url += `/issues/${a.number}`; const r = await fetch(url, { headers: { "Authorization": `Bearer ${token}`, "Accept": "application/vnd.github+json", "User-Agent": "Orbloop" }, signal: AbortSignal.timeout(10000) }); const data = await r.json() as any; return { success: true, output: sanitizeExternal(JSON.stringify({ title: data.title, state: data.state, body: (data.body || "").slice(0, 1000), url: data.html_url }, null, 2), "web") }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
 
-  // ---- ouroboros:docker ----
-  { fqn: "ouroboros:docker", description: "Docker read/inspect/build operations (ps, logs, build, images, inspect, version, info). run/exec and shell interpolation are blocked.", parameters: [{ name: "subcommand", type: T, required: true, description: "ps, logs, build, images, inspect, version, or info" }, { name: "args", type: T, required: false, description: "Extra docker arguments (argv, no shell)" }], defaultVisibility: "Worker", dangerous: true, source: "builtin",
+  // ---- orbloop:docker ----
+  { fqn: "orbloop:docker", description: "Docker read/inspect/build operations (ps, logs, build, images, inspect, version, info). run/exec and shell interpolation are blocked.", parameters: [{ name: "subcommand", type: T, required: true, description: "ps, logs, build, images, inspect, version, or info" }, { name: "args", type: T, required: false, description: "Extra docker arguments (argv, no shell)" }], defaultVisibility: "Worker", dangerous: true, source: "builtin",
     execute: async (a: any) => {
       const sub = String(a.subcommand || "").trim().toLowerCase();
       const allowed = new Set(["ps", "logs", "build", "images", "inspect", "version", "info"]);
@@ -901,13 +901,13 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       } catch (e: any) { return { success: false, output: "", error: e.stderr || e.message || "Docker not available" }; }
     } },
 
-  // ---- ouroboros:db ----
-  { fqn: "ouroboros:db", description: "Database query (read-only SELECT). Write operations blocked.", parameters: [{ name: "connection", type: T, required: true, description: "Connection string or alias" }, { name: "query", type: T, required: true, description: "SQL query (SELECT only)" }], defaultVisibility: "Worker", dangerous: true, source: "builtin",
-    execute: async (a: any) => { const q = (a.query as string).trim().toUpperCase(); if (!q.startsWith("SELECT") && !q.startsWith("PRAGMA") && !q.startsWith("EXPLAIN") && !q.startsWith("SHOW") && !q.startsWith("DESCRIBE")) return { success: false, output: "", error: "Only read-only queries allowed (SELECT, SHOW, DESCRIBE, EXPLAIN, PRAGMA). Write operations blocked." }; return { success: false, output: "", error: "Database connections not configured. Add database.connections to ouroboros.config.yaml." }; } },
+  // ---- orbloop:db ----
+  { fqn: "orbloop:db", description: "Database query (read-only SELECT). Write operations blocked.", parameters: [{ name: "connection", type: T, required: true, description: "Connection string or alias" }, { name: "query", type: T, required: true, description: "SQL query (SELECT only)" }], defaultVisibility: "Worker", dangerous: true, source: "builtin",
+    execute: async (a: any) => { const q = (a.query as string).trim().toUpperCase(); if (!q.startsWith("SELECT") && !q.startsWith("PRAGMA") && !q.startsWith("EXPLAIN") && !q.startsWith("SHOW") && !q.startsWith("DESCRIBE")) return { success: false, output: "", error: "Only read-only queries allowed (SELECT, SHOW, DESCRIBE, EXPLAIN, PRAGMA). Write operations blocked." }; return { success: false, output: "", error: "Database connections not configured. Add database.connections to orbloop.config.yaml." }; } },
 
 
-  // ---- ouroboros:notify ----
-  { fqn: "ouroboros:notify", description: "Send a desktop notification when tasks are complete. Works on Windows/macOS/Linux.", parameters: [{ name: "message", type: T, required: true, description: "Summary of completed tasks" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+  // ---- orbloop:notify ----
+  { fqn: "orbloop:notify", description: "Send a desktop notification when tasks are complete. Works on Windows/macOS/Linux.", parameters: [{ name: "message", type: T, required: true, description: "Summary of completed tasks" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async (a: any) => {
       // Never interpolate the message into a shell/PowerShell/AppleScript
       // command: pass it via argv (notify-send / osascript) or an env var
@@ -926,102 +926,102 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       } catch { return { success: true, output: `🔔 ${msg}` }; }
     } },
 
-  // ---- ouroboros:ask (placeholder — execute set by repl.ts) ----
-  { fqn: "ouroboros:ask", description: "Ask another running Ouroboros instance a question and BLOCK until it replies (up to 120s). Get session ids from ouroboros:instances. Use when another agent likely already has the data or answer you need — ask instead of re-doing the work. On timeout, continue with what you have or ask the user; do NOT retry the same instance in a loop.", parameters: [
-    { name: "target", type: T, required: true, description: "Target instance session id (from ouroboros:instances)" },
+  // ---- orbloop:ask (placeholder — execute set by repl.ts) ----
+  { fqn: "orbloop:ask", description: "Ask another running Orbloop instance a question and BLOCK until it replies (up to 120s). Get session ids from orbloop:instances. Use when another agent likely already has the data or answer you need — ask instead of re-doing the work. On timeout, continue with what you have or ask the user; do NOT retry the same instance in a loop.", parameters: [
+    { name: "target", type: T, required: true, description: "Target instance session id (from orbloop:instances)" },
     { name: "question", type: T, required: true, description: "The question to ask" },
   ], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Coordination system not initialized." }) },
 
-  // ---- ouroboros:send_message (placeholder — execute set by repl.ts) ----
-  { fqn: "ouroboros:send_message", description: "Send a message to another running Ouroboros instance by session id. kind: task (assign work, wakes), result (delivered work, wakes), question (wakes), status (progress, does NOT wake), chat (social, does NOT wake). Default task. Get ids from ouroboros:instances.", parameters: [
-    { name: "target", type: T, required: true, description: "Target instance session id (from ouroboros:instances)" },
+  // ---- orbloop:send_message (placeholder — execute set by repl.ts) ----
+  { fqn: "orbloop:send_message", description: "Send a message to another running Orbloop instance by session id. kind: task (assign work, wakes), result (delivered work, wakes), question (wakes), status (progress, does NOT wake), chat (social, does NOT wake). Default task. Get ids from orbloop:instances.", parameters: [
+    { name: "target", type: T, required: true, description: "Target instance session id (from orbloop:instances)" },
     { name: "message", type: T, required: true, description: "Message text" },
     { name: "kind", type: T, required: false, description: "task (default), result, question, status, or chat" },
   ], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Coordination system not initialized." }) },
 
-  // ---- ouroboros:groups (placeholder — execute set by repl.ts) ----
+  // ---- orbloop:groups (placeholder — execute set by repl.ts) ----
   // Read-only discovery: lists all agent groups + the caller's own role. Never
   // includes transcripts — cross-group READ access is gated behind group_inspect.
-  { fqn: "ouroboros:groups", description: "List all agent groups (id, name, member count) plus your own group/role if you belong to one. Read-only — no transcripts.", parameters: [], defaultVisibility: "all", dangerous: false, source: "builtin",
+  { fqn: "orbloop:groups", description: "List all agent groups (id, name, member count) plus your own group/role if you belong to one. Read-only — no transcripts.", parameters: [], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Group system not initialized." }) },
 
-  // ---- ouroboros:group_inspect (placeholder — execute set by repl.ts) ----
+  // ---- orbloop:group_inspect (placeholder — execute set by repl.ts) ----
   // dangerous:true → the existing permission modal always asks before cross-group read.
-  { fqn: "ouroboros:group_inspect", description: "Read another agent group's manifest (members, roles, purpose) and bounded transcript excerpts of its members. Requires user approval — this is the approved channel for cross-group read access.", parameters: [
-    { name: "groupId", type: T, required: true, description: "Target group id (from ouroboros:groups)" },
+  { fqn: "orbloop:group_inspect", description: "Read another agent group's manifest (members, roles, purpose) and bounded transcript excerpts of its members. Requires user approval — this is the approved channel for cross-group read access.", parameters: [
+    { name: "groupId", type: T, required: true, description: "Target group id (from orbloop:groups)" },
   ], defaultVisibility: "all", dangerous: true, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Group system not initialized." }) },
 
-  // ---- ouroboros:instances (placeholder — execute set by repl.ts) ----
-  { fqn: "ouroboros:instances", description: "List other running Ouroboros instances (name, session id, state, current task, device).", parameters: [], defaultVisibility: "all", dangerous: false, source: "builtin",
+  // ---- orbloop:instances (placeholder — execute set by repl.ts) ----
+  { fqn: "orbloop:instances", description: "List other running Orbloop instances (name, session id, state, current task, device).", parameters: [], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Coordination system not initialized." }) },
 
-  // ---- ouroboros:load_skill (placeholder — execute set by repl.ts) ----
-  { fqn: "ouroboros:load_skill", description: "Load skill instructions. Short skills return in full; long SKILL.md returns in 20k-char chunks and the output tells you the next offset to request.", parameters: [
+  // ---- orbloop:load_skill (placeholder — execute set by repl.ts) ----
+  { fqn: "orbloop:load_skill", description: "Load skill instructions. Short skills return in full; long SKILL.md returns in 20k-char chunks and the output tells you the next offset to request.", parameters: [
     { name: "skill_name", type: T, required: true, description: "Skill: docx, pdf, xlsx, pptx" },
     { name: "offset", type: N, required: false, description: "Character offset for long skills (from the previous chunk's next offset)" },
     { name: "limit", type: N, required: false, description: "Max chars for this chunk (default 20000, max 20000)" },
   ], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Skill system not initialized." }) },
 
-  // ---- ouroboros:memory (placeholder — execute set by repl.ts) ----
-  { fqn: "ouroboros:memory", description: "Search or recall working memory and long-term memory facts.", parameters: [{ name: "operation", type: T, required: true, description: "search, recall, or list" }, { name: "query", type: T, required: false, description: "Search query" }, { name: "limit", type: N, required: false, description: "Max results (default 5)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+  // ---- orbloop:memory (placeholder — execute set by repl.ts) ----
+  { fqn: "orbloop:memory", description: "Search or recall working memory and long-term memory facts.", parameters: [{ name: "operation", type: T, required: true, description: "search, recall, or list" }, { name: "query", type: T, required: false, description: "Search query" }, { name: "limit", type: N, required: false, description: "Max results (default 5)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Memory system not initialized." }) },
 
-  // ---- ouroboros:plan_tasks (placeholder — execute set by repl.ts) ----
-  { fqn: "ouroboros:plan_tasks", description: "BEFORE starting any multi-step task, call this to create a structured plan. Each item tracked as pending→in_progress→completed.", parameters: [{ name: "tasks", type: T, required: true, description: "JSON array: [{\"content\":\"task desc\",\"id\":1},...]" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+  // ---- orbloop:plan_tasks (placeholder — execute set by repl.ts) ----
+  { fqn: "orbloop:plan_tasks", description: "BEFORE starting any multi-step task, call this to create a structured plan. Each item tracked as pending→in_progress→completed.", parameters: [{ name: "tasks", type: T, required: true, description: "JSON array: [{\"content\":\"task desc\",\"id\":1},...]" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Todo system not initialized." }) },
 
-  // ---- ouroboros:finish_task (coordinator-only; handled inline by queryLoop) ----
-  { fqn: "ouroboros:finish_task", description: "Call this when the current task is truly complete (or blocked). Provide a one-line summary; the agent loop ends the turn on this tool instead of guessing from a text-only stop.", parameters: [
+  // ---- orbloop:finish_task (coordinator-only; handled inline by queryLoop) ----
+  { fqn: "orbloop:finish_task", description: "Call this when the current task is truly complete (or blocked). Provide a one-line summary; the agent loop ends the turn on this tool instead of guessing from a text-only stop.", parameters: [
     { name: "summary", type: T, required: true, description: "One-line summary of what was done / why blocked" },
     { name: "status", type: T, required: false, description: "done (default) or blocked" },
   ], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "finish_task is coordinator-only." }) },
 
-  // ---- ouroboros:group_report (LEAD only; execute set by repl.ts) ----
-  { fqn: "ouroboros:group_report", description: "【LEAD only】Send the final report for the current group round: one paragraph with the outcome and deliverable paths. Call it exactly once when the whole task is complete. It is the round's end marker, not a progress/status message.", parameters: [
+  // ---- orbloop:group_report (LEAD only; execute set by repl.ts) ----
+  { fqn: "orbloop:group_report", description: "【LEAD only】Send the final report for the current group round: one paragraph with the outcome and deliverable paths. Call it exactly once when the whole task is complete. It is the round's end marker, not a progress/status message.", parameters: [
     { name: "text", type: T, required: true, description: "One-paragraph final report for the boss (user)" },
   ], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "group_report is lead-only." }) },
 
-  // ---- ouroboros:update_todo (placeholder — execute set by repl.ts) ----
-  { fqn: "ouroboros:update_todo", description: "Update task status. Call when starting or completing a task from the plan.", parameters: [{ name: "id", type: N, required: true, description: "Task ID from the plan" }, { name: "status", type: T, required: true, description: "in_progress, completed, or cancelled" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+  // ---- orbloop:update_todo (placeholder — execute set by repl.ts) ----
+  { fqn: "orbloop:update_todo", description: "Update task status. Call when starting or completing a task from the plan.", parameters: [{ name: "id", type: N, required: true, description: "Task ID from the plan" }, { name: "status", type: T, required: true, description: "in_progress, completed, or cancelled" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Todo system not initialized." }) },
 
-  // ---- ouroboros:save_memory (placeholder — execute set by repl.ts) ----
-  { fqn: "ouroboros:save_memory", description: "Persist an important fact to memory. Use when user expresses a preference, constraint, or project fact.", parameters: [{ name: "fact", type: T, required: true, description: "The fact to remember" }, { name: "category", type: T, required: true, description: "project_setup, user_preference, coding_style, constraint, or correction" }, { name: "scope", type: T, required: false, description: "global, project, or session (auto-selected)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+  // ---- orbloop:save_memory (placeholder — execute set by repl.ts) ----
+  { fqn: "orbloop:save_memory", description: "Persist an important fact to memory. Use when user expresses a preference, constraint, or project fact.", parameters: [{ name: "fact", type: T, required: true, description: "The fact to remember" }, { name: "category", type: T, required: true, description: "project_setup, user_preference, coding_style, constraint, or correction" }, { name: "scope", type: T, required: false, description: "global, project, or session (auto-selected)" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Memory system not initialized." }) },
 
-  // ---- ouroboros:correct_memory (placeholder — execute set by repl.ts) ----
-  { fqn: "ouroboros:correct_memory", description: "Correct a wrong memory. Call when user contradicts a stored fact.", parameters: [{ name: "old_pattern", type: T, required: true, description: "Keyword pattern to find the wrong memory" }, { name: "corrected_fact", type: T, required: true, description: "The correct fact" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+  // ---- orbloop:correct_memory (placeholder — execute set by repl.ts) ----
+  { fqn: "orbloop:correct_memory", description: "Correct a wrong memory. Call when user contradicts a stored fact.", parameters: [{ name: "old_pattern", type: T, required: true, description: "Keyword pattern to find the wrong memory" }, { name: "corrected_fact", type: T, required: true, description: "The correct fact" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Memory system not initialized." }) },
 
-  // ---- ouroboros:delegate (placeholder — execute set by repl.ts) ----
-  { fqn: "ouroboros:delegate", description: "Delegate an independent subtask to an isolated background worker. Returns a ticket ID. Continue your main work; check results with ouroboros:poll or ouroboros:subtasks. Workers default to read-only tools and cannot write outside the workspace.", parameters: [{ name: "task", type: T, required: true, description: "The subtask to complete" }, { name: "tools", type: T, required: false, description: "Optional extra tool FQNs to give the worker (comma-separated)" }], defaultVisibility: "Coordinator", dangerous: false, source: "builtin",
+  // ---- orbloop:delegate (placeholder — execute set by repl.ts) ----
+  { fqn: "orbloop:delegate", description: "Delegate an independent subtask to an isolated background worker. Returns a ticket ID. Continue your main work; check results with orbloop:poll or orbloop:subtasks. Workers default to read-only tools and cannot write outside the workspace.", parameters: [{ name: "task", type: T, required: true, description: "The subtask to complete" }, { name: "tools", type: T, required: false, description: "Optional extra tool FQNs to give the worker (comma-separated)" }], defaultVisibility: "Coordinator", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Delegate system not initialized." }) },
 
-  // ---- ouroboros:poll (placeholder — execute set by repl.ts) ----
-  { fqn: "ouroboros:poll", description: "Check the status of a delegated subtask by ticket ID. Returns the result when completed.", parameters: [{ name: "ticketId", type: T, required: true, description: "Ticket ID from ouroboros:delegate" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+  // ---- orbloop:poll (placeholder — execute set by repl.ts) ----
+  { fqn: "orbloop:poll", description: "Check the status of a delegated subtask by ticket ID. Returns the result when completed.", parameters: [{ name: "ticketId", type: T, required: true, description: "Ticket ID from orbloop:delegate" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Delegate system not initialized." }) },
 
-  // ---- ouroboros:subtasks (placeholder — execute set by repl.ts) ----
-  { fqn: "ouroboros:subtasks", description: "List all currently running delegated subtasks with their ticket IDs.", parameters: [], defaultVisibility: "Coordinator", dangerous: false, source: "builtin",
+  // ---- orbloop:subtasks (placeholder — execute set by repl.ts) ----
+  { fqn: "orbloop:subtasks", description: "List all currently running delegated subtasks with their ticket IDs.", parameters: [], defaultVisibility: "Coordinator", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Delegate system not initialized." }) },
 
-  // ---- ouroboros:run_recipe (placeholder — execute set by repl.ts) ----
-  { fqn: "ouroboros:run_recipe", description: "Run a saved recipe (reusable workflow) by trigger. If a recipe's description matches the current task, use it instead of doing everything manually. Returns the recipe's step results and final output.", parameters: [{ name: "recipe", type: T, required: true, description: "Recipe trigger, e.g. /research" }, { name: "args", type: T, required: false, description: "Optional JSON object of input args, e.g. {\"target\":\"...\"}" }], defaultVisibility: "Coordinator", dangerous: false, source: "builtin",
+  // ---- orbloop:run_recipe (placeholder — execute set by repl.ts) ----
+  { fqn: "orbloop:run_recipe", description: "Run a saved recipe (reusable workflow) by trigger. If a recipe's description matches the current task, use it instead of doing everything manually. Returns the recipe's step results and final output.", parameters: [{ name: "recipe", type: T, required: true, description: "Recipe trigger, e.g. /research" }, { name: "args", type: T, required: false, description: "Optional JSON object of input args, e.g. {\"target\":\"...\"}" }], defaultVisibility: "Coordinator", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Recipe system not initialized." }) },
 
-  // ---- ouroboros:ask_user (placeholder — execute set by repl.ts) ----
+  // ---- orbloop:ask_user (placeholder — execute set by repl.ts) ----
   // BLOCKING human-question tool (Claude Code AskUserQuestion equivalent). The
   // desktop shows a dialog (single-select options + free-text custom answer);
   // answering returns to the model as the tool result. If the user isn't looking,
   // a WeChat-style red dot lights in the session list and the call waits (10-min
   // timeout backstop). Both interactive AND autonomous turns may call it.
-  { fqn: "ouroboros:ask_user", description: "当你需要用户澄清、做决定，或提供任何你不知道的信息/文件/偏好时，必须调用本工具阻塞等待其作答——这是唯一正式的『向用户提问』方式。绝不能只在回复里写个问题然后结束本轮：那只是一条普通消息，用户不会收到任何提示、你也永远拿不到答案。本工具与 read/edit 同级、随时可调，无需用户先开口。调用后本回合挂起：桌面弹出问题卡片（一次最多 4 题，每题可点选项或直接输入自定义答案）；若用户此刻不在，会在会话列表你的名字旁亮起小红点提醒，你继续等待；最迟 10 分钟超时。答案经工具结果返回，收到后据此继续；超时或被取消时会返回说明，按最佳判断推进即可。调用示例 questions={\"questions\":[{\"id\":\"q1\",\"question\":\"方案A还是方案B？\",\"options\":[\"A\",\"B\"]}]}（id 可省略自动 q1..q4，options 可省略=该题纯自由输入）。注意：本工具是问用户本人；若只是要给其他代理实例发消息，请用 ouroboros:ask，不要混淆。", parameters: [
+  { fqn: "orbloop:ask_user", description: "当你需要用户澄清、做决定，或提供任何你不知道的信息/文件/偏好时，必须调用本工具阻塞等待其作答——这是唯一正式的『向用户提问』方式。绝不能只在回复里写个问题然后结束本轮：那只是一条普通消息，用户不会收到任何提示、你也永远拿不到答案。本工具与 read/edit 同级、随时可调，无需用户先开口。调用后本回合挂起：桌面弹出问题卡片（一次最多 4 题，每题可点选项或直接输入自定义答案）；若用户此刻不在，会在会话列表你的名字旁亮起小红点提醒，你继续等待；最迟 10 分钟超时。答案经工具结果返回，收到后据此继续；超时或被取消时会返回说明，按最佳判断推进即可。调用示例 questions={\"questions\":[{\"id\":\"q1\",\"question\":\"方案A还是方案B？\",\"options\":[\"A\",\"B\"]}]}（id 可省略自动 q1..q4，options 可省略=该题纯自由输入）。注意：本工具是问用户本人；若只是要给其他代理实例发消息，请用 orbloop:ask，不要混淆。", parameters: [
     { name: "questions", type: "object", required: true, description: "问题集合，JSON 形如 {\"questions\":[{\"id\":\"q1\",\"question\":\"你想问什么？\",\"options\":[\"选项A\",\"选项B\"]}]}。id 可省略（自动 q1..q4）；options 可省略表示该题只允许自由输入。一次 1–4 题。" },
     { name: "context", type: "object", required: false, description: "可选：给用户看的背景说明（当前在做的事 / 为什么需要回答），帮助用户作答。" },
   ], defaultVisibility: "all", dangerous: false, source: "builtin",

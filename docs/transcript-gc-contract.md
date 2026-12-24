@@ -4,7 +4,7 @@ Baseline commit: `19b29aa` (P0 complete). Scope: bounded transcript replay/resum
 
 ## 1. Transcript tail-window contract
 
-- Replay reads the last `OUROBOROS_TRANSCRIPT_TAIL_BYTES` bytes (default **4MB**, min 256 bytes). It never loads head+tail with a middle gap.
+- Replay reads the last `ORBLOOP_TRANSCRIPT_TAIL_BYTES` bytes (default **4MB**, min 256 bytes). It never loads head+tail with a middle gap.
 - A window that starts **exactly after a newline** keeps that complete first line.
 - A window that starts mid-line drops the partial first line and resumes at the next newline. UTF-8 is decoded only after a line boundary, so Chinese text is never cut into replacement characters.
 - A window with no newline at all (one gigantic line) returns **0 events** and `truncated:true`; it never parses half a JSON object.

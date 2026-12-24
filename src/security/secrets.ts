@@ -24,7 +24,7 @@ export function isSecretPath(p: string): boolean {
 
 /** Env override wins. Default deny; security.allowSecretReads: true opts in. */
 export function secretReadsAllowed(configured?: boolean, env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = env.OUROBOROS_ALLOW_SECRET_READS;
+  const raw = env.ORBLOOP_ALLOW_SECRET_READS;
   if (raw !== undefined && raw !== "") return raw === "1" || raw.toLowerCase() === "true";
   return configured === true;
 }

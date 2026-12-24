@@ -33,7 +33,7 @@ export async function handleWorkflows(parsed: any, ctx: SlashContext): Promise<b
       }
       return true;
     }
-    ln(`  ${A.y}To resume, restart with: ouroboros resume ${parsed.args[0]}${A.R}`);
+    ln(`  ${A.y}To resume, restart with: orbloop resume ${parsed.args[0]}${A.R}`);
     return true;
   }
   if (parsed.command !== "/recipe") return false;

@@ -2,7 +2,7 @@
 // Bootstrap E2E for permissions.defaultMode:
 //   real bootstrap() + real ConfigLoader/env → permission prepass → tool result.
 // The child probe never calls seam.setPermissionMode(); the mode must come from
-// YAML or OUROBOROS_PERMISSION_MODE, closing the "parsed but not wired" gap.
+// YAML or ORBLOOP_PERMISSION_MODE, closing the "parsed but not wired" gap.
 // =============================================================================
 
 import { test } from "node:test";
@@ -23,16 +23,16 @@ async function runBootstrapProbe(opts: {
   const root = mkdtempSync(join(tmpdir(), "ouro-perm-boot-"));
   const work = join(root, "project");
   const home = join(root, "data");
-  mkdirSync(join(work, ".ouroboros"), { recursive: true });
+  mkdirSync(join(work, ".orbloop"), { recursive: true });
   mkdirSync(home, { recursive: true });
-  writeFileSync(join(work, ".ouroboros", "config.yaml"), opts.yaml, "utf-8");
+  writeFileSync(join(work, ".orbloop", "config.yaml"), opts.yaml, "utf-8");
   try {
     const r = await runTsx([PROBE, opts.tools], {
       cwd: work,
       timeoutMs: 90_000,
       env: isolatedEngineEnv({
-        OUROBOROS_DATA_HOME: home,
-        OUROBOROS_WORKSPACE_ROOT: work,
+        ORBLOOP_DATA_HOME: home,
+        ORBLOOP_WORKSPACE_ROOT: work,
         ...(opts.env ?? {}),
       }),
     });
@@ -48,19 +48,19 @@ async function runBootstrapProbe(opts: {
 test("bootstrap E2E: project YAML permissions.defaultMode=bypass reaches the permission prepass", { timeout: 150_000 }, async () => {
   const r = await runBootstrapProbe({
     yaml: "permissions:\n  defaultMode: bypass\n",
-    tools: "ouroboros:write",
+    tools: "orbloop:write",
   });
   assert.equal(r.mode, "bypass", `bootstrap mode wrong; stderr:\n${r.stderr}\nstdout:\n${r.stdout}`);
-  assert.match(r.result, /ouroboros:write=yes/, `bypass write should execute; stderr:\n${r.stderr}`);
+  assert.match(r.result, /orbloop:write=yes/, `bypass write should execute; stderr:\n${r.stderr}`);
 });
 
-test("bootstrap E2E: env OUROBOROS_PERMISSION_MODE=accept-edits overrides YAML ask, allows write, denies bash", { timeout: 150_000 }, async () => {
+test("bootstrap E2E: env ORBLOOP_PERMISSION_MODE=accept-edits overrides YAML ask, allows write, denies bash", { timeout: 150_000 }, async () => {
   const r = await runBootstrapProbe({
     yaml: "permissions:\n  defaultMode: ask\n",
-    tools: "ouroboros:write,ouroboros:bash",
-    env: { OUROBOROS_PERMISSION_MODE: "accept-edits" },
+    tools: "orbloop:write,orbloop:bash",
+    env: { ORBLOOP_PERMISSION_MODE: "accept-edits" },
   });
   assert.equal(r.mode, "accept-edits", `env should override YAML; stderr:\n${r.stderr}\nstdout:\n${r.stdout}`);
-  assert.match(r.result, /ouroboros:write=yes/, "accept-edits should auto-allow write");
-  assert.match(r.result, /ouroboros:bash=no/, "accept-edits must not auto-allow bash");
+  assert.match(r.result, /orbloop:write=yes/, "accept-edits should auto-allow write");
+  assert.match(r.result, /orbloop:bash=no/, "accept-edits must not auto-allow bash");
 });

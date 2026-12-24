@@ -13,7 +13,7 @@ export function resolveToolAlias(name: string, aliases?: Record<string, string> 
 
 /**
  * Parse a ToolFQN into its parts.
- * "ouroboros:read" → { namespace: "ouroboros", toolName: "read" }
+ * "orbloop:read" → { namespace: "orbloop", toolName: "read" }
  * "mcp:github:search" → { namespace: "mcp:github", toolName: "search" }
  */
 function parseFQN(fqn: ToolFQN): ParsedFQN {
@@ -58,7 +58,7 @@ export function validateFQN(fqn: string): boolean {
  * Known namespaces
  */
 const KNOWN_NAMESPACES = [
-  "ouroboros",
+  "orbloop",
   "claude-code",
   "mcp",
   "openclaw",

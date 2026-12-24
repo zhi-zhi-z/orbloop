@@ -1,5 +1,5 @@
 // =============================================================================
-// Ouroboros Event Bus — The nervous system (Phase 2 extended)
+// Orbloop Event Bus — The nervous system (Phase 2 extended)
 //
 // Consumption modes:
 //   - Sync subscribers: `bus.on(type, handler)` — for TUI state updates
@@ -15,23 +15,23 @@
 //   - broadcast to all agents
 // =============================================================================
 
-import type { EventType, OuroborosEvent } from "../types/events.js";
+import type { EventType, OrbloopEvent } from "../types/events.js";
 
-type SyncHandler = (event: OuroborosEvent) => void;
+type SyncHandler = (event: OrbloopEvent) => void;
 type Unsubscribe = () => void;
 
 interface QueueItem {
-  event: OuroborosEvent;
+  event: OrbloopEvent;
   resolve: () => void;
 }
 
 interface TopicSubscription {
   pattern: string;
-  handler: (event: OuroborosEvent) => void;
+  handler: (event: OrbloopEvent) => void;
 }
 
 interface DeadLetterEntry {
-  event: OuroborosEvent;
+  event: OrbloopEvent;
   reason: string;
   timestamp: number;
 }
@@ -81,7 +81,7 @@ export class EventBus {
   /** Subscribe to events matching a topic pattern. Supports * wildcard. */
   subscribeTopic(
     pattern: string,
-    handler: (event: OuroborosEvent) => void,
+    handler: (event: OrbloopEvent) => void,
   ): Unsubscribe {
     const sub: TopicSubscription = { pattern, handler };
     this.topicSubscribers.push(sub);
@@ -101,7 +101,7 @@ export class EventBus {
       causalChainId: crypto.randomUUID(),
       topic,
       payload: { topic, data },
-    } as OuroborosEvent);
+    } as OrbloopEvent);
   }
 
   // ---- Dead Letter Queue ---------------------------------------------------
@@ -127,7 +127,7 @@ export class EventBus {
    *   2. If targetAgentId is set but agent doesn't exist → DLQ
    *   3. If no target → broadcast to all consumers + sync subscribers
    */
-  emit(event: OuroborosEvent): void {
+  emit(event: OrbloopEvent): void {
     // Ensure sessionId
     if (!event.sessionId) {
       (event as { sessionId: string }).sessionId = this.sessionId;
@@ -182,7 +182,7 @@ export class EventBus {
   /**
    * Send an event to a specific agent. Point-to-point with ordering guarantee.
    */
-  sendToAgent(targetAgentId: string, event: OuroborosEvent): void {
+  sendToAgent(targetAgentId: string, event: OrbloopEvent): void {
     event.targetAgentId = targetAgentId;
     this.emit(event);
   }
@@ -190,7 +190,7 @@ export class EventBus {
   /**
    * Broadcast an event to all agents except those listed.
    */
-  broadcast(event: OuroborosEvent, excludeAgentIds?: string[]): void {
+  broadcast(event: OrbloopEvent, excludeAgentIds?: string[]): void {
     delete event.targetAgentId;
     const exclude = new Set(excludeAgentIds ?? []);
 
@@ -208,7 +208,7 @@ export class EventBus {
   // ---- Async consumers -----------------------------------------------------
 
   /** Create a generic consumer (receives all broadcast events). */
-  createConsumer(): AsyncIterable<OuroborosEvent> {
+  createConsumer(): AsyncIterable<OrbloopEvent> {
     return this.buildConsumer(undefined);
   }
 
@@ -216,7 +216,7 @@ export class EventBus {
    * Create an agent-specific consumer.
    * Only receives events targeted to this agent or broadcast events.
    */
-  createAgentConsumer(agentId: string): AsyncIterable<OuroborosEvent> {
+  createAgentConsumer(agentId: string): AsyncIterable<OrbloopEvent> {
     return this.buildConsumer(agentId);
   }
 
@@ -224,9 +224,9 @@ export class EventBus {
 
   private buildConsumer(
     agentId: string | undefined,
-  ): AsyncIterable<OuroborosEvent> {
+  ): AsyncIterable<OrbloopEvent> {
     const pending: QueueItem[] = [];
-    let resolveWait: ((value: IteratorResult<OuroborosEvent>) => void) | null = null;
+    let resolveWait: ((value: IteratorResult<OrbloopEvent>) => void) | null = null;
     let done = false;
 
     const queue = {
@@ -246,9 +246,9 @@ export class EventBus {
 
     const self = this;
     return {
-      [Symbol.asyncIterator](): AsyncIterator<OuroborosEvent> {
+      [Symbol.asyncIterator](): AsyncIterator<OrbloopEvent> {
         return {
-          async next(): Promise<IteratorResult<OuroborosEvent>> {
+          async next(): Promise<IteratorResult<OrbloopEvent>> {
             if (done) return { value: undefined as never, done: true };
 
             if (pending.length > 0) {
@@ -261,7 +261,7 @@ export class EventBus {
             });
           },
 
-          async return(): Promise<IteratorResult<OuroborosEvent>> {
+          async return(): Promise<IteratorResult<OrbloopEvent>> {
             done = true;
             self.queues = self.queues.filter((q) => q !== queue);
             if (resolveWait) {
@@ -275,7 +275,7 @@ export class EventBus {
     };
   }
 
-  private notifySyncSubscribers(event: OuroborosEvent): void {
+  private notifySyncSubscribers(event: OrbloopEvent): void {
     const typeSubs = this.syncSubscribers.get(event.type);
     if (typeSubs) {
       for (const handler of typeSubs) {
@@ -290,7 +290,7 @@ export class EventBus {
     }
   }
 
-  private notifyTopicSubscribers(event: OuroborosEvent): void {
+  private notifyTopicSubscribers(event: OrbloopEvent): void {
     const topic = event.topic;
     if (!topic) return;
 
@@ -301,7 +301,7 @@ export class EventBus {
     }
   }
 
-  private validate(event: OuroborosEvent): void {
+  private validate(event: OrbloopEvent): void {
     if (!event.eventId) {
       throw new Error(`Event ${event.type} missing eventId`);
     }

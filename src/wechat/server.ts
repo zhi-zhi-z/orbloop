@@ -79,7 +79,7 @@ function parseMessage(decrypted: string): WechatMessage {
 // ---- File detection ----
 function dirSnapshot(): Set<string> {
   const s = new Set<string>();
-  try { for (const f of readdirSync(".")) s.add(f); } catch  (__ouroborosErr) { reportError("wechat.server", __ouroborosErr); }
+  try { for (const f of readdirSync(".")) s.add(f); } catch  (__orbloopErr) { reportError("wechat.server", __orbloopErr); }
   return s;
 }
 
@@ -88,10 +88,10 @@ function findNewFiles(before: Set<string>): string[] {
   try {
     for (const f of readdirSync(".")) {
       if (!before.has(f) && !f.endsWith(".jsonl") && !f.endsWith(".log") && !f.includes("node_modules") && !f.includes(".git")) {
-        try { if (statSync(f).isFile()) news.push(f); } catch  (__ouroborosErr) { reportError("wechat.server", __ouroborosErr); }
+        try { if (statSync(f).isFile()) news.push(f); } catch  (__orbloopErr) { reportError("wechat.server", __orbloopErr); }
       }
     }
-  } catch  (__ouroborosErr) { reportError("wechat.server", __ouroborosErr); }
+  } catch  (__orbloopErr) { reportError("wechat.server", __orbloopErr); }
   return news;
 }
 
@@ -156,7 +156,7 @@ async function pushFiles(toUser: string, files: string[]): Promise<void> {
       console.log(`[WeChat] Sent ${mediaType}: ${fp}`);
     } catch (e: any) {
       console.error(`[WeChat] Upload failed for ${fp}:`, e.message);
-      try { await sendText(toUser, `文件 ${fp} 发送失败: ${e.message}`); } catch  (__ouroborosErr) { reportError("wechat.server", __ouroborosErr); }
+      try { await sendText(toUser, `文件 ${fp} 发送失败: ${e.message}`); } catch  (__orbloopErr) { reportError("wechat.server", __orbloopErr); }
     }
   }
 }
@@ -206,7 +206,7 @@ export function createWechatServer(deps: WechatServerDeps, port?: number, onPort
             console.log(`[WeChat] Event: ${eventType}`);
             if (eventType === "enter_agent") {
               const replyXml = encryptXmlReply(msg.fromUser, msg.toUser,
-                `<MsgType><![CDATA[text]]></MsgType><Content><![CDATA[你好！我是 Ouroboros，你的 AI 助手。有什么可以帮你的？]]></Content>`);
+                `<MsgType><![CDATA[text]]></MsgType><Content><![CDATA[你好！我是 Orbloop，你的 AI 助手。有什么可以帮你的？]]></Content>`);
               res.writeHead(200, { "Content-Type": "application/xml" }); res.end(replyXml); return;
             }
             res.end("success"); return;
@@ -238,7 +238,7 @@ export function createWechatServer(deps: WechatServerDeps, port?: number, onPort
           const newFiles = findNewFiles(beforeSnap);
           const allFiles = [...new Set([...result.files, ...newFiles])];
 
-          console.log(`[Ouroboros] → ${result.text.slice(0, 100)}${allFiles.length > 0 ? ` + ${allFiles.length} files` : ""}`);
+          console.log(`[Orbloop] → ${result.text.slice(0, 100)}${allFiles.length > 0 ? ` + ${allFiles.length} files` : ""}`);
 
           // Build passive reply (first message via encrypted response)
           const { replyXml, extraFiles } = buildPassiveReply(msg.fromUser, msg.toUser, {

@@ -1,10 +1,10 @@
 // =============================================================================
 // Regression: `/session <id>` must NOT swap history into the current session
 // anymore (the old path wrote target history under the current sessionId).
-// It must refuse and point at `ourob continue` / `ourob resume`.
+// It must refuse and point at `orbloop continue` / `orbloop resume`.
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -13,11 +13,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-no-switch-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
-assert.ok(seam, "test seam must be exposed when OUROBOROS_TEST=1");
+const seam = (globalThis as any).__orbloopTest;
+assert.ok(seam, "test seam must be exposed when ORBLOOP_TEST=1");
 
 test("/session <id> is disabled and leaves current history untouched", async () => {
   // A different session on disk with different history/goal.

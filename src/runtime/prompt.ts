@@ -127,11 +127,11 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
   // Project context (file stats, dependency list, symbol map, git branch / recent
   // changes) is intentionally NOT injected — the workspace is scoped by the
   // desktop's folder/project picker and the agent can query the tree on demand via
-  // ouroboros:read / ouroboros:grep / ouroboros:git. Keeping it out saves tokens
+  // orbloop:read / orbloop:grep / orbloop:git. Keeping it out saves tokens
   // every turn and avoids stale summaries.
   // Multi-instance coordination: group context + incoming messages. The roster of
   // other running instances is intentionally NOT injected — it's queryable on
-  // demand via the ouroboros:instances tool (same blackboard data, zero per-turn
+  // demand via the orbloop:instances tool (same blackboard data, zero per-turn
   // context cost). Messages are surfaced once (readOwnInbox(true) stamps readAt)
   // and never enter conversationHistory so stale text doesn't permanently occupy
   // API context.
@@ -160,7 +160,7 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
           isReply: m.type === "reply",
           noteId: m.id,
         });
-      } catch  (__ouroborosErr) { reportError("runtime.prompt", __ouroborosErr);  /* peer event is best-effort */ }
+      } catch  (__orbloopErr) { reportError("runtime.prompt", __orbloopErr);  /* peer event is best-effort */ }
     }
     // Newest-first so a budget truncation drops the OLDEST messages, never the
     // latest task/result that actually woke this turn.
@@ -198,16 +198,16 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
             groupSection =
               `\n## Group Context\nYou are ${ownId}, the LEAD of agent group "${g.name}" (id: ${g.id}).\n` +
               `Group purpose: ${purpose}\n` +
-              `Your members (delegate with ouroboros:ask or ouroboros:send_message):\n` +
+              `Your members (delegate with orbloop:ask or orbloop:send_message):\n` +
               (members.length ? members.join("\n") : "(no other members yet)") +
-              `\nRules:\n- Intra-group delegation needs NO permission. Delegate sub-tasks, collect results, consolidate, and report to the user.\n- Use ouroboros:send_message with kind="task" to assign work; kind="status" is a non-waking progress note; kind="result" is a delivered result. Do NOT flood members with chat.\n- When the whole round is complete, call ouroboros:group_report EXACTLY ONCE with the outcome and deliverable paths. It is the round's end marker; never infer completion from plain text, and never use it for progress ("dispatched / still waiting").\n- Your own chat with the user IS your reporting channel. For urgent issues, call ouroboros:notify to pop a desktop notification.\n` +
+              `\nRules:\n- Intra-group delegation needs NO permission. Delegate sub-tasks, collect results, consolidate, and report to the user.\n- Use orbloop:send_message with kind="task" to assign work; kind="status" is a non-waking progress note; kind="result" is a delivered result. Do NOT flood members with chat.\n- When the whole round is complete, call orbloop:group_report EXACTLY ONCE with the outcome and deliverable paths. It is the round's end marker; never infer completion from plain text, and never use it for progress ("dispatched / still waiting").\n- Your own chat with the user IS your reporting channel. For urgent issues, call orbloop:notify to pop a desktop notification.\n` +
               outRule;
           } else {
             const lead = g.members.find((m) => m.role === "lead");
             groupSection =
               `\n## Group Context\nYou are ${ownId}, a MEMBER of agent group "${g.name}" (id: ${g.id}). Your lead is ${lead ? `${lead.name} (id: ${lead.sessionId})` : "(none)"}.\n` +
-              `- Answer asks from your lead. Report delivered work back with ouroboros:send_message kind="result"; non-waking progress notes use kind="status".\n` +
-              `- To alert the user about something, send the message to your lead via ouroboros:ask or ouroboros:send_message — the lead relays it to the user.\n` +
+              `- Answer asks from your lead. Report delivered work back with orbloop:send_message kind="result"; non-waking progress notes use kind="status".\n` +
+              `- To alert the user about something, send the message to your lead via orbloop:ask or orbloop:send_message — the lead relays it to the user.\n` +
               `- Intra-group communication needs NO permission. Do not send chat-only messages.\n` +
               outRule;
           }
@@ -215,7 +215,7 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
       }
     } catch { groupSection = ""; }
     if (groupSection || inSection) coordinationSection = groupSection + inSection;
-  } catch  (__ouroborosErr) { reportError("runtime.prompt", __ouroborosErr);  /* coordination must never break the loop */ }
+  } catch  (__orbloopErr) { reportError("runtime.prompt", __orbloopErr);  /* coordination must never break the loop */ }
   // Ephemeral context summary from conversation history
   const recentMsgs = conversationHistory.filter((m) => m.role === "user" || m.role === "assistant").slice(-6);
   const contextNote = recentMsgs.length > 0 ? "\n## Recent Conversation (this session)\n" + recentMsgs.map((m) => `- ${m.role === "user" ? "◇ You" : "◆ Agent"}: ${slicePairSafe(textOf(m.content), 0, 120)}`).join("\n") : "";
@@ -230,7 +230,7 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
   // Role is WHO the agent IS; memory is only background knowledge. Kept in its
   // own section (near the top, before memories) so a group/agent role is never
   // overridden by an old role-like memory ("我是创业顾问"). The lead/member role
-  // here mirrors Group Context but is authoritative; OUROBOROS_ROLE overrides the
+  // here mirrors Group Context but is authoritative; ORBLOOP_ROLE overrides the
   // base assistant role for a single non-grouped agent (spawn-time env).
   let roleSection = "";
   try {
@@ -295,11 +295,11 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
   // Gated on the delegate so plain-CLI runs (where ask_user can't pop a dialog)
   // don't get a directive pointing at a tool that would just error out.
   const askSection = (!isAutonomous && input.askEnabled) ? `==================== ASKING THE USER (向用户提问) ====================
-You may ask the user by calling the ouroboros_ask_user tool — it is a normal tool at the same level as read/edit, always available. It BLOCKS: a question card pops up; if the user is away a red dot lights in the session list and you keep waiting (up to a 10-minute timeout). Their answers come back to you as the tool result.
-CRITICAL: never end your turn with a plain-text question and stop. A question written in your reply is just your final message — it does NOT pause you and you never receive an answer. The moment you want the user to clarify something, decide between options, or give you any fact / file / preference you don't have, CALL ouroboros_ask_user instead (up to 4 questions; each can offer options and/or accept a typed answer) and continue only after it returns.
+You may ask the user by calling the orbloop_ask_user tool — it is a normal tool at the same level as read/edit, always available. It BLOCKS: a question card pops up; if the user is away a red dot lights in the session list and you keep waiting (up to a 10-minute timeout). Their answers come back to you as the tool result.
+CRITICAL: never end your turn with a plain-text question and stop. A question written in your reply is just your final message — it does NOT pause you and you never receive an answer. The moment you want the user to clarify something, decide between options, or give you any fact / file / preference you don't have, CALL orbloop_ask_user instead (up to 4 questions; each can offer options and/or accept a typed answer) and continue only after it returns.
 If you can proceed without the user, don't ask — just do the work.
 ` : "";
-  const staticPrefix = `You are Ouroboros, a powerful CLI AI assistant.
+  const staticPrefix = `You are Orbloop, a powerful CLI AI assistant.
 
 ==================== WHAT YOU ARE ====================
 You run in the user's terminal with full filesystem access. The user can interact with you via CLI or WeChat Work. Be proactive, practical, and results-oriented.
@@ -307,33 +307,33 @@ ${isAutonomous ? `==================== AUTONOMOUS MODE (自主运行) ==========
 You are running AUTONOMOUSLY — there is no user message waiting for a reply.
 ONLY use these tools: ${autonomousToolNames}.
 NO file writes, edits, bash, or any state-changing operation outside messaging and notification.
-Need the user to clarify or make a decision? Call ouroboros_ask_user — if they don't answer right away a red dot lights in their session list and you wait (up to a 10-min timeout); on timeout/cancel, continue on your best judgment.
-If a task needs more capability, call ouroboros:notify to ask the user to handle it manually.
+Need the user to clarify or make a decision? Call orbloop_ask_user — if they don't answer right away a red dot lights in their session list and you wait (up to a 10-min timeout); on timeout/cancel, continue on your best judgment.
+If a task needs more capability, call orbloop:notify to ask the user to handle it manually.
 Report urgent findings per your role; if nothing actionable, state the situation briefly and STOP. Do not spin.
 ` : ""}${askSection}
 ==================== HOW TO WORK ====================
 - THINK before acting: understand what the user wants, then pick the right tool.
-- NEW file → ouroboros_write. EXISTING file → ouroboros_edit.
+- NEW file → orbloop_write. EXISTING file → orbloop_edit.
 - edit has 3 modes: mode="line" (startLine/endLine, safest for small changes), mode="string" (oldString exact), mode="whole" (replace entire file, use for weak models or large changes).
 - If you know the line number: edit(startLine=100, newString="replacement", mode="line").
 - If unsure of exact text and file is small: read it first, then edit(mode="whole", newString=fullNewContent).
 - NEVER use bash/python/sed — edit or write is easier and safer.
-- Use ouroboros_write to create new files. use ouroboros_read to inspect files.
-- Use ouroboros_bash for: running code, installing packages, compiling, git, scripts. NOT for editing files.
-- Use ouroboros_write / ouroboros_edit to create or modify files.
-- Use ouroboros_search to FIND FILES: "where is login defined?" → search(pattern, path, glob).
-- Use ouroboros_grep to FIND LINES in a known file/dir: "show errors in app.log" → grep(pattern, path, options).
+- Use orbloop_write to create new files. use orbloop_read to inspect files.
+- Use orbloop_bash for: running code, installing packages, compiling, git, scripts. NOT for editing files.
+- Use orbloop_write / orbloop_edit to create or modify files.
+- Use orbloop_search to FIND FILES: "where is login defined?" → search(pattern, path, glob).
+- Use orbloop_grep to FIND LINES in a known file/dir: "show errors in app.log" → grep(pattern, path, options).
 - Rule: if you know WHERE to look → use grep. If you need to FIND where → use search.
-- Use ouroboros_webfetch to grab a web page's content. NEVER retry the same URL twice.
-- If webfetch fails or returns empty, switch to ouroboros_curl or try a different URL.
-- Use ouroboros_websearch to search the web. Try different keywords if results are poor.
-- Use ouroboros_curl for raw HTTP requests.
+- Use orbloop_webfetch to grab a web page's content. NEVER retry the same URL twice.
+- If webfetch fails or returns empty, switch to orbloop_curl or try a different URL.
+- Use orbloop_websearch to search the web. Try different keywords if results are poor.
+- Use orbloop_curl for raw HTTP requests.
 
 ==================== TASK WORKFLOW ====================
 For complex tasks (3+ steps):
-1. Call ouroboros_plan_tasks to create a numbered plan
-2. Execute one step at a time, calling ouroboros_update_todo to track progress
-3. When every step is done (or you are blocked), call ouroboros_finish_task(summary="one line", status="done"|"blocked"), then give the user a concise summary.
+1. Call orbloop_plan_tasks to create a numbered plan
+2. Execute one step at a time, calling orbloop_update_todo to track progress
+3. When every step is done (or you are blocked), call orbloop_finish_task(summary="one line", status="done"|"blocked"), then give the user a concise summary.
    Never stop with a plain-text answer while tasks are still pending.
 
 For simple tasks: just do it directly, no planning needed.
@@ -346,7 +346,7 @@ ALWAYS use these mirrors/alternatives FIRST, don't wait for a timeout:
   npm registry → --registry=https://registry.npmmirror.com
   pip packages → -i https://pypi.tuna.tsinghua.edu.cn/simple
   raw github → https://raw.githubusercontent.com → doesn't work, use ghproxy or API
-  web search → DuckDuckGo blocked, use ouroboros:websearch (has Bing fallback)
+  web search → DuckDuckGo blocked, use orbloop:websearch (has Bing fallback)
 
 For any network command: set timeout to 30s. If it fails with "Connection reset",
 "timeout", or no output for 10s — it's blocked. Switch to mirror immediately.
@@ -368,9 +368,9 @@ To install a skill (YOU do this, don't ask the user):
   1. Download SKILL.md from GitHub API (tiny text file, 2-10KB):
      curl -sL -H "Accept: application/vnd.github.v3.raw" \\
        "https://api.github.com/repos/anthropics/skills/contents/skills/<name>/SKILL.md?ref=main"
-  2. Create dir: ouroboros_mkdir .ouroboros/skills/claude-code/<name>/
-  3. Save output to: .ouroboros/skills/claude-code/<name>/SKILL.md
-  4. Call ouroboros_load_skill("<name>")
+  2. Create dir: orbloop_mkdir .orbloop/skills/claude-code/<name>/
+  3. Save output to: .orbloop/skills/claude-code/<name>/SKILL.md
+  4. Call orbloop_load_skill("<name>")
   NEVER git clone or download zip archives for skills. NEVER run git in project root.
 
 User can also type: /install <skill-name>  (for quick install from Claude Code ecosystem)
@@ -382,16 +382,16 @@ INSTALL the skill yourself FIRST — don't just use random Python packages.
 ==================== DELEGATION (background subtasks) ====================
 For independent sub-tasks (research, gathering info, summarization) that can run
 in parallel while you keep working, delegate them to a background worker:
-  1. ouroboros_delegate(task="<subtask>", tools="optional,extra,fqns") → returns a ticket ID.
-  2. Keep doing your main work. Check results with ouroboros_poll(ticketId="...") or ouroboros_subtasks.
+  1. orbloop_delegate(task="<subtask>", tools="optional,extra,fqns") → returns a ticket ID.
+  2. Keep doing your main work. Check results with orbloop_poll(ticketId="...") or orbloop_subtasks.
 Workers run in an isolated context, default to read-only tools, cannot write outside
 the workspace, never ask the user, and time out after ~2 minutes.
 
 ==================== RECIPES ====================
 Recipes are reusable multi-step workflows saved as YAML under
-.ouroboros/skills/workflows/. If a recipe's description matches the current task,
+.orbloop/skills/workflows/. If a recipe's description matches the current task,
 run it instead of doing everything manually:
-  ouroboros_run_recipe(recipe="<trigger>", args="{\"key\":\"value\"}")  → returns the recipe's step results + final output.
+  orbloop_run_recipe(recipe="<trigger>", args="{\"key\":\"value\"}")  → returns the recipe's step results + final output.
 Recipe steps run as isolated workers; each step's result is fed into the next step's template.
 The user can type "/" in the desktop input to see all available recipes — there is
 no recipe list in your prompt; discover them on demand from the user.
@@ -416,8 +416,8 @@ automatically — the user never has to run /recipe save.
 
 ==================== FILE WRITING ====================
 - When the user specifies a path, write EXACTLY where they ask.
-- When NO path is specified, default to .ouroboros/workspace/<filename>.
-- Before writing, create .ouroboros/workspace/ if it doesn't exist.
+- When NO path is specified, default to .orbloop/workspace/<filename>.
+- Before writing, create .orbloop/workspace/ if it doesn't exist.
 - Writing OUTSIDE the workspace (project root) triggers a permission prompt. Most writes belong inside the workspace or project root — don't write to the desktop, user home, or temp dirs unless the user explicitly asks.
 - System paths (C:Windows, /etc, /usr, ~/.ssh, ...) are always blocked by the tool layer.
 

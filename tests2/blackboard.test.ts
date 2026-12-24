@@ -1,7 +1,7 @@
 // =============================================================================
 // Blackboard unit tests — cross-instance status sharing.
 // Run: npx tsx tests/blackboard.test.ts
-// Uses a temp dir via the rootDir override; never touches the real ~/.ouroboros.
+// Uses a temp dir via the rootDir override; never touches the real ~/.orbloop.
 // =============================================================================
 
 import { test } from "node:test";
@@ -69,10 +69,10 @@ test("setExtras after register publishes skills to disk (write-through)", () => 
   const dir = tempDir();
   const bb = makeBB(dir, "aaaa1111aaaa", "alice");
   bb.register();
-  bb.setExtras({ skills: ["ouroboros:echo", "ouroboros:notify"] });
+  bb.setExtras({ skills: ["orbloop:echo", "orbloop:notify"] });
 
   const info = JSON.parse(readFileSync(join(dir, "aaaa1111aaaa.json"), "utf-8")) as InstanceInfo;
-  assert.deepEqual(info.skills, ["ouroboros:echo", "ouroboros:notify"]);
+  assert.deepEqual(info.skills, ["orbloop:echo", "orbloop:notify"]);
   rmSync(dir, { recursive: true, force: true });
 });
 

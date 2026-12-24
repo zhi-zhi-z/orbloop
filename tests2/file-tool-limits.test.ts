@@ -14,9 +14,9 @@ import { join } from "node:path";
 import { builtinTools, maxTextFileBytes } from "../src/tools/builtin-tools.js";
 import { _resetSecurityPathsConfigForTest, setSecurityPathsConfig, setSelectedWorkspace } from "../src/security/paths.js";
 
-const readTool = builtinTools.find((t: any) => t.fqn === "ouroboros:read")!;
-const editTool = builtinTools.find((t: any) => t.fqn === "ouroboros:edit")!;
-const writeTool = builtinTools.find((t: any) => t.fqn === "ouroboros:write")!;
+const readTool = builtinTools.find((t: any) => t.fqn === "orbloop:read")!;
+const editTool = builtinTools.find((t: any) => t.fqn === "orbloop:edit")!;
+const writeTool = builtinTools.find((t: any) => t.fqn === "orbloop:write")!;
 
 function withWorkspace(fn: (ws: string) => Promise<void> | void): Promise<void> {
   return (async () => {
@@ -32,12 +32,12 @@ function withWorkspace(fn: (ws: string) => Promise<void> | void): Promise<void> 
 }
 
 async function withLimit<T>(bytes: number | undefined, fn: () => Promise<T> | T): Promise<T> {
-  const old = process.env["OUROBOROS_MAX_TEXT_FILE_BYTES"];
-  if (bytes === undefined) delete process.env["OUROBOROS_MAX_TEXT_FILE_BYTES"];
-  else process.env["OUROBOROS_MAX_TEXT_FILE_BYTES"] = String(bytes);
+  const old = process.env["ORBLOOP_MAX_TEXT_FILE_BYTES"];
+  if (bytes === undefined) delete process.env["ORBLOOP_MAX_TEXT_FILE_BYTES"];
+  else process.env["ORBLOOP_MAX_TEXT_FILE_BYTES"] = String(bytes);
   try { return await fn(); } finally {
-    if (old === undefined) delete process.env["OUROBOROS_MAX_TEXT_FILE_BYTES"];
-    else process.env["OUROBOROS_MAX_TEXT_FILE_BYTES"] = old;
+    if (old === undefined) delete process.env["ORBLOOP_MAX_TEXT_FILE_BYTES"];
+    else process.env["ORBLOOP_MAX_TEXT_FILE_BYTES"] = old;
   }
 }
 

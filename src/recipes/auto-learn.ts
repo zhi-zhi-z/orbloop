@@ -15,7 +15,7 @@ interface TurnAnalysis {
   toolFqns: string[];
 }
 
-/** Count tool calls + collect the distinct ouroboros fqns used in a turn. */
+/** Count tool calls + collect the distinct orbloop fqns used in a turn. */
 function analyzeTurn(turnMessages: any[]): TurnAnalysis {
   let toolCallCount = 0;
   const fqns = new Set<string>();
@@ -24,7 +24,7 @@ function analyzeTurn(turnMessages: any[]): TurnAnalysis {
       for (const tc of m.toolCalls) {
         const fqn = normalizeToolFqn(tc?.function?.name || tc?.name);
         toolCallCount++;
-        if (fqn.startsWith("ouroboros:")) fqns.add(fqn);
+        if (fqn.startsWith("orbloop:")) fqns.add(fqn);
       }
     }
   }
@@ -32,7 +32,7 @@ function analyzeTurn(turnMessages: any[]): TurnAnalysis {
 }
 
 /** Marker written at the top of every auto-learned recipe YAML. */
-const AUTO_MARKER = "# auto-learned by ouroboros";
+const AUTO_MARKER = "# auto-learned by orbloop";
 
 /** True if the recipe file was written by the auto-learn machinery. */
 export function isAutoLearned(manifest: WorkflowManifest): boolean {

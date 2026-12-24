@@ -27,7 +27,7 @@ import type { Inbox } from "../coordination/inbox.js";
 import type { Responder } from "../coordination/responder.js";
 import type { WakePeer } from "../coordination/auto-receipt.js";
 import type { AgentContract } from "../types/agents.js";
-import type { OuroborosConfig } from "../types/config.js";
+import type { OrbloopConfig } from "../types/config.js";
 import type { FormattedMessage } from "../types/messages.js";
 import type { TokenUsage } from "../types/session.js";
 import type { LlmProvider } from "../llm/provider.js";
@@ -157,7 +157,7 @@ interface RuntimeServices {
   autonomyTurnTimes: number[];
   permissionDelegate: PermissionDelegate | null;
   askUserDelegate: AskUserDelegate | null;
-  config: OuroborosConfig | null;
+  config: OrbloopConfig | null;
   provider: LlmProvider | null;
   bus: EventBus | null;
   transcript: TranscriptWriter | null;
@@ -200,7 +200,7 @@ interface ReadyRuntimeServices extends Omit<RuntimeServices,
   | "toolExecutor" | "lifecycle" | "agentRegistry" | "slashParser" | "skillInstaller"
   | "hookRegistry" | "jitPermissions" | "taskRegistry" | "promptHistory" | "bashSandbox" | "virtualFS" | "compactionCache"> {
   autoVerifyFn: typeof autoVerify;
-  config: OuroborosConfig;
+  config: OrbloopConfig;
   provider: LlmProvider;
   bus: EventBus;
   transcript: TranscriptWriter;

@@ -1,5 +1,5 @@
 // =============================================================================
-// Ouroboros WeChat Work (企业微信) Bot — headless read-only entry
+// Orbloop WeChat Work (企业微信) Bot — headless read-only entry
 // =============================================================================
 // Uses the shared repl runtime (bootstrap + handle.query): same queryLoop,
 // ToolBatch, permission/caution pipeline, bash classifier, cost/turn limits,
@@ -14,7 +14,7 @@ import { createWechatSharedRuntime } from "./wechat/shared-runtime.js";
 const PORT = parseInt(process.env["WECHAT_PORT"] || "9878");
 
 const runtime = await createWechatSharedRuntime();
-console.log(`🤖 Ouroboros WeChat Bot (shared runtime, read-only) :${PORT} session=${runtime.sessionId}`);
+console.log(`🤖 Orbloop WeChat Bot (shared runtime, read-only) :${PORT} session=${runtime.sessionId}`);
 
 createWechatServer({
   enqueueQuery: async (input: string, _msgType: string) => {

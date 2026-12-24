@@ -1,5 +1,5 @@
 // E2E child for WeChat shared runtime smoke tests: real bootstrap() + local
-// OpenAI-compatible stub server (configured via OUROBOROS_DATA_HOME/config.yaml).
+// OpenAI-compatible stub server (configured via ORBLOOP_DATA_HOME/config.yaml).
 export {};
 
 const query = process.argv[2] ?? "ping";

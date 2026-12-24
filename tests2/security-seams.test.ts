@@ -1,6 +1,6 @@
 // Security-seam regression tests: transcript user events, workspace realpath
 // guards, protected metadata, git/search/grep/find argv safety, secret redaction.
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,10 +10,10 @@ import { join } from "node:path";
 import { execSync } from "node:child_process";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-secseam-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
+const seam = (globalThis as any).__orbloopTest;
 const { builtinTools, safeDecode } = await import("../src/tools/builtin-tools.js");
 const { TranscriptWriter } = await import("../src/session/transcript.js");
 const { _resetSecurityPathsConfigForTest, setSecurityPathsConfig, setSelectedWorkspace } = await import("../src/security/paths.js");
@@ -71,10 +71,10 @@ test("workspace guard resolves junctions/symlinks and protects metadata", async 
     _resetSecurityPathsConfigForTest();
     setSecurityPathsConfig({ workspaceRoot: ws });
     setSelectedWorkspace(ws);
-    const read = tool("ouroboros:read");
-    const write = tool("ouroboros:write");
-    const rm = tool("ouroboros:rm");
-    const mkdir = tool("ouroboros:mkdir");
+    const read = tool("orbloop:read");
+    const write = tool("orbloop:write");
+    const rm = tool("orbloop:rm");
+    const mkdir = tool("orbloop:mkdir");
 
     if (linked) {
       const r1: any = await read.execute({ path: join(ws, "link", "secret.txt") }, {});
@@ -84,13 +84,13 @@ test("workspace guard resolves junctions/symlinks and protects metadata", async 
       assert.equal(existsSync(join(outside, "escaped.txt")), false);
     }
 
-    for (const p of [join(ws, ".git", "config"), join(ws, ".ouroboros", "config.yaml"), join(ws, ".env"), join(ws, ".claude", "skills", "x", "SKILL.md")]) {
+    for (const p of [join(ws, ".git", "config"), join(ws, ".orbloop", "config.yaml"), join(ws, ".env"), join(ws, ".claude", "skills", "x", "SKILL.md")]) {
       mkdirSync(join(p, ".."), { recursive: true });
       const r: any = await write.execute({ path: p, content: "MUTATED" }, {});
       assert.equal(r.success, false, `protected write must be denied: ${p}`);
     }
-    const scratch: any = await write.execute({ path: join(ws, ".ouroboros", "workspace", "ok.txt"), content: "scratch ok" }, {});
-    assert.equal(scratch.success, true, ".ouroboros/workspace remains scratch-writable");
+    const scratch: any = await write.execute({ path: join(ws, ".orbloop", "workspace", "ok.txt"), content: "scratch ok" }, {});
+    assert.equal(scratch.success, true, ".orbloop/workspace remains scratch-writable");
 
     mkdirSync(join(ws, ".git"), { recursive: true });
     const rCase: any = await rm.execute({ path: join(ws, ".GIT"), recursive: true }, {});
@@ -112,7 +112,7 @@ test("git/search/grep/find never execute shell metacharacters", async () => {
   writeFileSync(join(base, "sample.txt"), "alpha\nbeta\n", "utf-8");
   _resetSecurityPathsConfigForTest(); setSecurityPathsConfig({ workspaceRoot: base }); setSelectedWorkspace(base);
   try {
-    const git = tool("ouroboros:git");
+    const git = tool("orbloop:git");
     const gitR: any = await git.execute({ subcommand: "status", args: `--short & echo PWNED > "${marker}"` }, {});
     assert.equal(existsSync(marker), false, "git args must not reach a shell");
     assert.equal(gitR.success, false, "git injection payload is not a valid read-only flag/path");
@@ -124,9 +124,9 @@ test("git/search/grep/find never execute shell metacharacters", async () => {
     const gitSafe: any = await git.execute({ subcommand: "status", args: "--short" }, {});
     assert.equal(gitSafe.success, true, "read-only git still works");
 
-    const search = tool("ouroboros:search");
-    const grep = tool("ouroboros:grep");
-    const find = tool("ouroboros:find");
+    const search = tool("orbloop:search");
+    const grep = tool("orbloop:grep");
+    const find = tool("orbloop:find");
     const payload = `" & echo PWNED > "${marker}" & "`;
     await search.execute({ pattern: payload, path: base }, {});
     await grep.execute({ pattern: payload, path: join(base, "sample.txt") }, {});
@@ -155,12 +155,12 @@ test("secret material is redacted/scrubbed from tool paths", async () => {
   writeFileSync(join(base, "private.pem"), "-----BEGIN PRIVATE KEY-----\nsecret\n", "utf-8");
   _resetSecurityPathsConfigForTest(); setSecurityPathsConfig({ workspaceRoot: base }); setSelectedWorkspace(base);
   const old = process.env.TEST_PROVIDER_API_KEY;
-  const oldAllow = process.env.OUROBOROS_ALLOW_SECRET_READS;
+  const oldAllow = process.env.ORBLOOP_ALLOW_SECRET_READS;
   process.env.TEST_PROVIDER_API_KEY = "super-secret-value-123";
-  delete process.env.OUROBOROS_ALLOW_SECRET_READS;
+  delete process.env.ORBLOOP_ALLOW_SECRET_READS;
   try {
-    const grep = tool("ouroboros:grep");
-    const read = tool("ouroboros:read");
+    const grep = tool("orbloop:grep");
+    const read = tool("orbloop:read");
     const r: any = await grep.execute({ pattern: "DEEPSEEK", path: notesFile }, {});
     assert.equal(r.success, true);
     assert.ok(!r.output.includes("sk-1234"), "grep output must be redacted");
@@ -172,18 +172,18 @@ test("secret material is redacted/scrubbed from tool paths", async () => {
     assert.equal((await read.execute({ path: join(base, "private.pem") }, {})).success, false);
     assert.equal((await read.execute({ path: exampleFile }, {})).success, true, ".env.example is safe");
 
-    process.env.OUROBOROS_ALLOW_SECRET_READS = "1";
+    process.env.ORBLOOP_ALLOW_SECRET_READS = "1";
     _resetSecurityPathsConfigForTest(); setSecurityPathsConfig({ workspaceRoot: base, allowSecretReads: true }); setSelectedWorkspace(base);
     const allowed: any = await grep.execute({ pattern: "DEEPSEEK", path: envFile }, {});
     assert.equal(allowed.success, true, "explicit opt-in allows secret read");
     assert.ok(!allowed.output.includes("sk-1234"), "opted-in secret read is still redacted");
 
-    const bash = tool("ouroboros:bash");
+    const bash = tool("orbloop:bash");
     const envOut: any = await bash.execute({ command: "echo \"key=$TEST_PROVIDER_API_KEY\"", timeout: 15000 }, {});
     assert.ok(!String(envOut.output || "").includes("super-secret-value"), "child bash must not inherit *_API_KEY env");
   } finally {
     _resetSecurityPathsConfigForTest();
-    if (oldAllow === undefined) delete process.env.OUROBOROS_ALLOW_SECRET_READS; else process.env.OUROBOROS_ALLOW_SECRET_READS = oldAllow;
+    if (oldAllow === undefined) delete process.env.ORBLOOP_ALLOW_SECRET_READS; else process.env.ORBLOOP_ALLOW_SECRET_READS = oldAllow;
     if (old === undefined) delete process.env.TEST_PROVIDER_API_KEY; else process.env.TEST_PROVIDER_API_KEY = old;
     try { rmSync(base, { recursive: true, force: true }); } catch {}
   }

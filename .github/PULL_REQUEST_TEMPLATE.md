@@ -27,7 +27,7 @@
 
 ## Safety checklist
 
-- [ ] 没有提交 `.env`/`.env.*`、密钥、真实 transcript、`.ouroboros/sessions/` 或本地编辑器元数据
+- [ ] 没有提交 `.env`/`.env.*`、密钥、真实 transcript、`.orbloop/sessions/` 或本地编辑器元数据
 - [ ] 没有削弱 fail-closed 权限、只读 latch、路径/egress、secret 脱敏、MCP 净化或费用上限；如有安全相关改动，已加回归测试
 - [ ] 没有新增空 `catch` / 显式 `any` / 未使用 import/export；桌面渲染不使用 `innerHTML` 渲染不可信内容
 - [ ] 协议/行为变化是增量兼容的；已更新 `CHANGELOG.md` 与相关文档中的测试/覆盖/审计数字

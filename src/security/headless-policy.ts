@@ -6,31 +6,31 @@
 // Two separate layers, because one mutable value cannot be both a security lock
 // and a per-runtime policy:
 //   - readOnlyBase: one-way read-only latch (never widened by set/clear). It is
-//     installed by OUROBOROS_READ_ONLY=1 OR by an unattended runtime (WeChat);
+//     installed by ORBLOOP_READ_ONLY=1 OR by an unattended runtime (WeChat);
 //   - allowlist: optional per-runtime narrowing; null here means "no extra
 //     narrowing", NOT "unrestricted" when the read-only latch is on.
 // Effective permission = readOnlyBase ∩ allowlist.
 let allowlist: Set<string> | null = null;
 
 /** Hard read-only tool surface for unattended / untrusted-input use
- *  (`OUROBOROS_READ_ONLY=1`). No bash, write/edit/rm/mkdir, docker, db, curl,
+ *  (`ORBLOOP_READ_ONLY=1`). No bash, write/edit/rm/mkdir, docker, db, curl,
  *  github, delegation or memory-save tools — only read/search/web fetch and
  *  read-only memory/skill lookups. Enforced in mkTools (schema) and ToolExecutor. */
 export const READ_ONLY_TOOL_FQNS: ReadonlySet<string> = new Set([
-  "ouroboros:read",
-  "ouroboros:ls",
-  "ouroboros:search",
-  "ouroboros:grep",
-  "ouroboros:find",
-  "ouroboros:view",
-  "ouroboros:time",
-  "ouroboros:memory",
-  "ouroboros:load_skill",
-  "ouroboros:webfetch",
-  "ouroboros:websearch",
+  "orbloop:read",
+  "orbloop:ls",
+  "orbloop:search",
+  "orbloop:grep",
+  "orbloop:find",
+  "orbloop:view",
+  "orbloop:time",
+  "orbloop:memory",
+  "orbloop:load_skill",
+  "orbloop:webfetch",
+  "orbloop:websearch",
 ]);
 
-let readOnlyBase: ReadonlySet<string> | null = process.env.OUROBOROS_READ_ONLY === "1" ? READ_ONLY_TOOL_FQNS : null;
+let readOnlyBase: ReadonlySet<string> | null = process.env.ORBLOOP_READ_ONLY === "1" ? READ_ONLY_TOOL_FQNS : null;
 
 function intersectSets(a: ReadonlySet<string>, b: ReadonlySet<string>): ReadonlySet<string> {
   const out = new Set<string>();
@@ -39,11 +39,11 @@ function intersectSets(a: ReadonlySet<string>, b: ReadonlySet<string>): Readonly
 }
 
 /** `.env` is loaded inside bootstrap(), after module evaluation. Observe the env
- *  lazily (and latch once seen) so a late-set OUROBOROS_READ_ONLY=1 still takes
+ *  lazily (and latch once seen) so a late-set ORBLOOP_READ_ONLY=1 still takes
  *  effect before the first tool check, even if repl's module-init line missed it.
  *  An existing base (e.g. WeChat) is intersected, never widened. */
 function readOnlyActive(): boolean {
-  if (process.env.OUROBOROS_READ_ONLY === "1") {
+  if (process.env.ORBLOOP_READ_ONLY === "1") {
     if (!readOnlyBase) readOnlyBase = READ_ONLY_TOOL_FQNS;
     else if (readOnlyBase !== READ_ONLY_TOOL_FQNS) readOnlyBase = intersectSets(readOnlyBase, READ_ONLY_TOOL_FQNS);
   }
@@ -57,7 +57,7 @@ function lockReadOnlyBase(fqns: readonly string[]): void {
   readOnlyBase = readOnlyBase ? intersectSets(readOnlyBase, incoming) : incoming;
 }
 
-/** One-way read-only latch (used by OUROBOROS_READ_ONLY=1). Cannot be undone by
+/** One-way read-only latch (used by ORBLOOP_READ_ONLY=1). Cannot be undone by
  *  clearHeadlessToolAllowlist() or widened by setHeadlessToolAllowlist(). */
 export function enableReadOnlyToolset(): void {
   lockReadOnlyBase([...READ_ONLY_TOOL_FQNS]);

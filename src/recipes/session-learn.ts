@@ -43,7 +43,7 @@ export function buildSessionTranscript(conversationHistory: any[], maxChars = 12
       const tools = Array.isArray(m.toolCalls)
         ? m.toolCalls
             .map((tc: any) => normalizeToolFqn(tc?.function?.name || tc?.name))
-            .filter((f: string) => f.startsWith("ouroboros:"))
+            .filter((f: string) => f.startsWith("orbloop:"))
         : [];
       const content = String(m.content ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
       lines.push(`A: ${content}${tools.length ? ` [tools: ${tools.join(", ")}]` : ""}`);
@@ -69,17 +69,17 @@ export function buildSessionTranscript(conversationHistory: any[], maxChars = 12
 
 // ---- LLM system prompt -----------------------------------------------------
 
-export const SESSION_SUMMARY_SYSTEM = `You are Ouroboros's recipe-extraction engine. Given a session transcript,
+export const SESSION_SUMMARY_SYSTEM = `You are Orbloop's recipe-extraction engine. Given a session transcript,
 extract the reusable multi-step workflows the user might repeat, and output them as JSON.
 
 RULES:
 - Only extract workflows that are genuinely reusable and multi-step (e.g. research-a-topic,
   refactor-with-checks). Skip chat, one-off lookups, and trivial actions.
 - Output NO prose and NO markdown fences — only valid JSON in this exact shape:
-  {"recipes":[{"name":"short trigger phrase (<=20 chars)","description":"specific description of WHEN this recipe applies (used to auto-match future tasks)","steps":[{"prompt":"concrete instruction for this step","tools":["ouroboros:search"]}]}]}
-- Each recipe: 2-6 steps. tools must be real ouroboros:* FQNs seen in the transcript
-  (e.g. ouroboros:search, ouroboros:read, ouroboros:grep, ouroboros:write, ouroboros:bash,
-  ouroboros:run_recipe, ouroboros:delegate). Omit the tools field if the step needs none.
+  {"recipes":[{"name":"short trigger phrase (<=20 chars)","description":"specific description of WHEN this recipe applies (used to auto-match future tasks)","steps":[{"prompt":"concrete instruction for this step","tools":["orbloop:search"]}]}]}
+- Each recipe: 2-6 steps. tools must be real orbloop:* FQNs seen in the transcript
+  (e.g. orbloop:search, orbloop:read, orbloop:grep, orbloop:write, orbloop:bash,
+  orbloop:run_recipe, orbloop:delegate). Omit the tools field if the step needs none.
 - name should be a short phrase the user might type, e.g. "调研技术话题".
 - At most 5 recipes.`;
 
@@ -99,7 +99,7 @@ function parseSessionRecipes(llmText: string): SessionRecipeCandidate[] {
     try {
       parsed = JSON.parse(candidate.trim());
       if (parsed) break;
-    } catch  (__ouroborosErr) { reportError("recipes.session-learn", __ouroborosErr); 
+    } catch  (__orbloopErr) { reportError("recipes.session-learn", __orbloopErr); 
       /* try next form */
     }
   }
@@ -118,7 +118,7 @@ function parseSessionRecipes(llmText: string): SessionRecipeCandidate[] {
       const prompt = String(s?.prompt ?? "").trim();
       if (!prompt) continue;
       const tools: string[] | undefined = Array.isArray(s?.tools)
-        ? [...new Set((s.tools as any[]).map((t: any) => normalizeToolFqn(String(t).trim())).filter((t: string) => t.startsWith("ouroboros:")))]
+        ? [...new Set((s.tools as any[]).map((t: any) => normalizeToolFqn(String(t).trim())).filter((t: string) => t.startsWith("orbloop:")))]
         : undefined;
       steps.push(tools && tools.length ? { prompt, tools } : { prompt });
     }
@@ -194,7 +194,7 @@ function emitSessionRecipeYAML(candidate: SessionRecipeCandidate): string {
   const steps = candidate.steps.slice(0, 6);
 
   const L: string[] = [];
-  L.push(`# auto-learned by ouroboros`);
+  L.push(`# auto-learned by orbloop`);
   L.push(`id: ${id}`);
   L.push(`name: "${esc(candidate.name)}"`);
   L.push(`description: "${esc(candidate.description || "Reusable workflow")}"`);
@@ -247,7 +247,7 @@ export function learnFromSession(
   if (candidates.length === 0) return [];
 
   const results: SessionLearnResult[] = [];
-  const wfDir = join(dir || process.cwd(), ".ouroboros", "skills", "workflows");
+  const wfDir = join(dir || process.cwd(), ".orbloop", "skills", "workflows");
   for (const c of candidates) {
     const plan = planSessionRecipe(c, existing);
     if (plan.action !== "save" && plan.action !== "update") continue;

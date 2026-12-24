@@ -24,7 +24,7 @@ const src = { agentId: "a", sessionId: "s" };
 
 test("updateMemory edits a working memory in place and the peer engine reads the new fact", () => {
   const home = tempHome();
-  process.env.OUROBOROS_DATA_HOME = home;
+  process.env.ORBLOOP_DATA_HOME = home;
   const a = makeStorage(home);
   const e = a.write({ fact: "alpha first draft", category: "general", scope: "project:proj", source: src, confidence: "auto_medium" });
   a.flushToDisk();
@@ -44,7 +44,7 @@ test("updateMemory edits a working memory in place and the peer engine reads the
 
 test("updateMemory on a missing id reports an error and leaves state untouched", () => {
   const home = tempHome();
-  process.env.OUROBOROS_DATA_HOME = home;
+  process.env.ORBLOOP_DATA_HOME = home;
   const a = makeStorage(home);
   assert.equal(a.updateMemory("mem-nope", { fact: "x" }).ok, false);
   assert.equal(a.removeMemory("mem-nope").ok, false);
@@ -54,7 +54,7 @@ test("updateMemory on a missing id reports an error and leaves state untouched",
 
 test("removeMemory is terminal: a peer's later write + flush cannot resurrect it", () => {
   const home = tempHome();
-  process.env.OUROBOROS_DATA_HOME = home;
+  process.env.ORBLOOP_DATA_HOME = home;
   const a = makeStorage(home);
   const gone = a.write({ fact: "doomed fact", category: "general", scope: "project:proj", source: src, confidence: "auto_medium" });
   a.write({ fact: "keeper fact", category: "general", scope: "project:proj", source: src, confidence: "auto_medium" });
@@ -77,7 +77,7 @@ test("removeMemory is terminal: a peer's later write + flush cannot resurrect it
 
 test("reloadIfChanged reloads caches only when a tier file changed on disk", () => {
   const home = tempHome();
-  process.env.OUROBOROS_DATA_HOME = home;
+  process.env.ORBLOOP_DATA_HOME = home;
   const a = makeStorage(home);
   const e = a.write({ fact: "original", category: "general", scope: "project:proj", source: src, confidence: "auto_medium" });
   a.flushToDisk();
@@ -98,7 +98,7 @@ test("reloadIfChanged reloads caches only when a tier file changed on disk", () 
 
 test("query: unrelated text returns nothing instead of top-K filler", () => {
   const home = tempHome();
-  process.env.OUROBOROS_DATA_HOME = home;
+  process.env.ORBLOOP_DATA_HOME = home;
   const a = makeStorage(home);
   a.write({ fact: "alpha fact", category: "general", scope: "project:proj", source: src, confidence: "user_confirmed" });
   a.write({ fact: "beta fact", category: "general", scope: "project:proj", source: src, confidence: "user_confirmed" });

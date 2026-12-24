@@ -1,7 +1,7 @@
 // =============================================================================
 // 会话落盘 / 恢复 / fork / rewind / checkpoint / lifecycle
 //
-// 全部状态写在 mkdtemp 出来的临时目录里：不读也不写真实的 ~/.ouroboros。
+// 全部状态写在 mkdtemp 出来的临时目录里：不读也不写真实的 ~/.orbloop。
 // 断言全部打到 src/session/*.ts 的真实现（不复制实现、不 mock 被测模块）。
 //
 // 这些用例把曾经的真实缺陷钉成回归网（checkpoint 同毫秒撞 id、pinned 下 fork
@@ -38,9 +38,9 @@ import {
 import { EventBus } from "../src/bus/event-bus.js";
 import { getDefaults } from "../src/config/defaults.js";
 import { detectCapabilities } from "../src/terminal/detector.js";
-import type { OuroborosConfig } from "../src/types/config.js";
+import type { OrbloopConfig } from "../src/types/config.js";
 import type { FormattedMessage } from "../src/types/messages.js";
-import type { OuroborosEvent } from "../src/types/events.js";
+import type { OrbloopEvent } from "../src/types/events.js";
 
 // ---- helpers ----------------------------------------------------------------
 
@@ -54,13 +54,13 @@ function cleanup(dir: string): void {
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
 }
 
-function configWithSessionsDir(dir: string): OuroborosConfig {
+function configWithSessionsDir(dir: string): OrbloopConfig {
   const cfg = getDefaults();
   cfg.storage.sessionsDir = dir;
   return cfg;
 }
 
-function event(type: string, payload: Record<string, unknown>, sessionId = "sess-under-test"): OuroborosEvent {
+function event(type: string, payload: Record<string, unknown>, sessionId = "sess-under-test"): OrbloopEvent {
   return {
     eventId: randomUUID(),
     type,
@@ -68,7 +68,7 @@ function event(type: string, payload: Record<string, unknown>, sessionId = "sess
     sessionId,
     causalChainId: randomUUID(),
     payload,
-  } as OuroborosEvent;
+  } as OrbloopEvent;
 }
 
 function writeJsonl(path: string, events: unknown[]): void {
@@ -84,15 +84,15 @@ function initEmptyGitRepo(dir: string): void {
   try { execFileSync("git", ["init", "-q"], { cwd: dir, stdio: "ignore" }); } catch { /* 无 git */ }
 }
 
-/** 生命周期/fork 都看 OUROBOROS_SESSION_ID（desktop 的 pinned identity）。测试里先摘掉。 */
+/** 生命周期/fork 都看 ORBLOOP_SESSION_ID（desktop 的 pinned identity）。测试里先摘掉。 */
 async function withoutPinnedSession(fn: () => void | Promise<void>): Promise<void> {
-  const prev = process.env.OUROBOROS_SESSION_ID;
-  delete process.env.OUROBOROS_SESSION_ID;
+  const prev = process.env.ORBLOOP_SESSION_ID;
+  delete process.env.ORBLOOP_SESSION_ID;
   try {
     await fn();
   } finally {
-    if (prev === undefined) delete process.env.OUROBOROS_SESSION_ID;
-    else process.env.OUROBOROS_SESSION_ID = prev;
+    if (prev === undefined) delete process.env.ORBLOOP_SESSION_ID;
+    else process.env.ORBLOOP_SESSION_ID = prev;
   }
 }
 
@@ -105,7 +105,7 @@ test("transcript: append/appendBatch 后逐行 JSON 可完整回放，行号从 
   try {
     const e1 = event("USER_INPUT", { text: "hello", raw: "hello" });
     const e2 = event("LLM_RESPONSE_COMPLETE", { fullText: "hi", finishReason: "stop" });
-    const e3 = event("TOOL_CALL", { id: "c1", name: "ouroboros:read", args: { path: "a.ts" } });
+    const e3 = event("TOOL_CALL", { id: "c1", name: "orbloop:read", args: { path: "a.ts" } });
     const e4 = event("TOOL_RESULT", { toolCallId: "c1", success: true, output: "OK" });
 
     writer.append(e1);
@@ -166,14 +166,14 @@ test("resume: 按 USER_INPUT→TOOL_CALL→RESPONSE→TOOL_RESULT 顺序重建�
   const usage = { promptTokens: 11, completionTokens: 7 };
   writeJsonl(join(sessionDir, "transcript.jsonl"), [
     event("USER_INPUT", { text: "read a.ts", raw: "read a.ts" }, sid),
-    event("TOOL_CALL", { id: "call-1", name: "ouroboros:read", args: { path: "a.ts" } }, sid),
+    event("TOOL_CALL", { id: "call-1", name: "orbloop:read", args: { path: "a.ts" } }, sid),
     event("LLM_RESPONSE_COMPLETE", { fullText: "let me read it", finishReason: "tool_calls", usage }, sid),
     event("TOOL_RESULT", {
       toolCallId: "call-1",
       success: true,
       output: "FILE-CONTENT",
-      fqn: "ouroboros:read",
-      name: "ouroboros:read",
+      fqn: "orbloop:read",
+      name: "orbloop:read",
     }, sid),
     event("LLM_RESPONSE_COMPLETE", { fullText: "done", finishReason: "stop" }, sid),
     event("SHARED_STATE_CHANGED", { key: "phase", oldValue: "read", newValue: "done", writtenBy: "a" }, sid),
@@ -202,13 +202,13 @@ test("resume: 按 USER_INPUT→TOOL_CALL→RESPONSE→TOOL_RESULT 顺序重建�
     assert.deepStrictEqual(assistantWithCall.toolCalls, [{
       id: "call-1",
       type: "function",
-      function: { name: "ouroboros_read", arguments: JSON.stringify({ path: "a.ts" }) },
+      function: { name: "orbloop_read", arguments: JSON.stringify({ path: "a.ts" }) },
     }]);
 
     assert.strictEqual(toolMsg.content, "FILE-CONTENT");
     assert.strictEqual(toolMsg.toolCallId, "call-1");
-    assert.strictEqual(toolMsg.toolName, "ouroboros:read");
-    assert.strictEqual(toolMsg.fqn, "ouroboros:read");
+    assert.strictEqual(toolMsg.toolName, "orbloop:read");
+    assert.strictEqual(toolMsg.fqn, "orbloop:read");
     assert.strictEqual(toolMsg.success, true);
     assert.strictEqual(finalAssistant.content, "done");
     assert.match(String(rewindNote.content), /Session rewound: manual/);
@@ -231,8 +231,8 @@ test("resume: 旧 transcript（没有 TOOL_CALL）从 TOOL_RESULT 合成 toolCal
       toolCallId: "legacy-1",
       success: true,
       output: "exit 0",
-      fqn: "ouroboros:bash",
-      name: "ouroboros:bash",
+      fqn: "orbloop:bash",
+      name: "orbloop:bash",
     }, sid),
   ]);
 
@@ -243,7 +243,7 @@ test("resume: 旧 transcript（没有 TOOL_CALL）从 TOOL_RESULT 合成 toolCal
     assert.deepStrictEqual(assistant.toolCalls, [{
       id: "legacy-1",
       type: "function",
-      function: { name: "ouroboros_bash", arguments: "{}" },
+      function: { name: "orbloop_bash", arguments: "{}" },
     }]);
   } finally {
     cleanup(root);
@@ -514,8 +514,8 @@ test("lifecycle: pinned 重入（同一个 sessionId 重启）保留 createdAt/o
     };
     writeFileSync(metaPath, JSON.stringify(durable, null, 2), "utf-8");
 
-    const prev = process.env.OUROBOROS_SESSION_ID;
-    process.env.OUROBOROS_SESSION_ID = sid;
+    const prev = process.env.ORBLOOP_SESSION_ID;
+    process.env.ORBLOOP_SESSION_ID = sid;
     try {
       const relaunched = initSession(cfg, detectCapabilities(), root);
       assert.strictEqual(relaunched.meta.sessionId, sid, "pinned 必须复用同一个会话目录");
@@ -525,8 +525,8 @@ test("lifecycle: pinned 重入（同一个 sessionId 重启）保留 createdAt/o
       assert.strictEqual(relaunched.meta.title, durable.title);
       assert.strictEqual(relaunched.meta.role, durable.role);
     } finally {
-      if (prev === undefined) delete process.env.OUROBOROS_SESSION_ID;
-      else process.env.OUROBOROS_SESSION_ID = prev;
+      if (prev === undefined) delete process.env.ORBLOOP_SESSION_ID;
+      else process.env.ORBLOOP_SESSION_ID = prev;
     }
   } finally {
     cleanup(root);
@@ -545,7 +545,7 @@ test("fork: 新会话目录独立、消息/共享状态深拷贝并带 fork 标�
 
       const messages: FormattedMessage[] = [
         { role: "user", content: "parent question" },
-        { role: "assistant", content: "parent answer", toolCalls: [{ id: "c1", type: "function", function: { name: "ouroboros_read", arguments: "{}" } }] },
+        { role: "assistant", content: "parent answer", toolCalls: [{ id: "c1", type: "function", function: { name: "orbloop_read", arguments: "{}" } }] },
       ];
       const shared = { phase: "parent", nested: { deep: [1, 2, 3] } };
 
@@ -584,7 +584,7 @@ test("fork: 新会话目录独立、消息/共享状态深拷贝并带 fork 标�
   });
 });
 
-// 回归：forkSession 曾经走 initSession 并继承 OUROBOROS_SESSION_ID（desktop 的
+// 回归：forkSession 曾经走 initSession 并继承 ORBLOOP_SESSION_ID（desktop 的
 // pinned identity），于是在 pinned 引擎里 /fork 会拿父会话 id 建“新会话”，
 // 直接覆盖父目录里的 fork_messages.json。fork 必须永远分配新 sessionId。
 test(
@@ -598,15 +598,15 @@ test(
         parentId = initSession(cfg, detectCapabilities(), root).meta.sessionId;
       });
 
-      const prev = process.env.OUROBOROS_SESSION_ID;
-      process.env.OUROBOROS_SESSION_ID = parentId;
+      const prev = process.env.ORBLOOP_SESSION_ID;
+      process.env.ORBLOOP_SESSION_ID = parentId;
       try {
         const fork = forkSession(cfg, detectCapabilities(), root, [], {});
         assert.notStrictEqual(fork.newSessionId, parentId, "fork 不能复用父会话 id");
         assert.ok(fork.path.endsWith(fork.newSessionId));
       } finally {
-        if (prev === undefined) delete process.env.OUROBOROS_SESSION_ID;
-        else process.env.OUROBOROS_SESSION_ID = prev;
+        if (prev === undefined) delete process.env.ORBLOOP_SESSION_ID;
+        else process.env.ORBLOOP_SESSION_ID = prev;
       }
     } finally {
       cleanup(root);

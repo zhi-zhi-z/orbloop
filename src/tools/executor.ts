@@ -48,7 +48,7 @@ export class ToolExecutor {
     }
     // Central fail-closed gate: never run bash without a wired classifier. Repl
     // bootstrap wires BashSandbox + config rules before any query can execute.
-    if (fqn === "ouroboros:bash" && !isBashClassifierConfigured()) {
+    if (fqn === "orbloop:bash" && !isBashClassifierConfigured()) {
       return { success: false, output: "", error: "BLOCKED: bash classifier not initialized (fail-closed)" };
     }
 

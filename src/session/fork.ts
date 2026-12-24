@@ -6,7 +6,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { initSession } from "./lifecycle.js";
 import type { FormattedMessage } from "../types/messages.js";
-import type { OuroborosConfig } from "../types/config.js";
+import type { OrbloopConfig } from "../types/config.js";
 import type { TerminalCapabilities } from "../terminal/detector.js";
 
 export interface ForkResult {
@@ -24,7 +24,7 @@ export interface ForkResult {
  * - New session ID + fresh permissions
  */
 export function forkSession(
-  config: OuroborosConfig,
+  config: OrbloopConfig,
   caps: TerminalCapabilities,
   workDir: string,
   messages: FormattedMessage[],

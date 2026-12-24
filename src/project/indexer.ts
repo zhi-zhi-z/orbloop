@@ -39,7 +39,7 @@ export class ProjectIndexer {
 
   constructor(workDir: string) {
     this.workDir = workDir;
-    this.cachePath = join(workDir, ".ouroboros", "index", "project.json");
+    this.cachePath = join(workDir, ".orbloop", "index", "project.json");
   }
 
   /** Scan the project directory. Uses cache if recent (< 5 min old) and same format version. */
@@ -50,18 +50,18 @@ export class ProjectIndexer {
         const cached = JSON.parse(readFileSync(this.cachePath, "utf-8")) as ProjectIndex & { version?: number };
         const age = Date.now() - cached.scannedAt;
         if (cached.version === ProjectIndexer.CACHE_VERSION && age < 300_000) return cached; // < 5 minutes old
-      } catch  (__ouroborosErr) { reportError("project-indexer", __ouroborosErr);  /* re-scan */ }
+      } catch  (__orbloopErr) { reportError("project-indexer", __orbloopErr);  /* re-scan */ }
     }
 
     const index = this.buildIndex();
     // Write cache
     try {
-      const cacheDir = join(this.workDir, ".ouroboros", "index");
+      const cacheDir = join(this.workDir, ".orbloop", "index");
       if (!existsSync(cacheDir)) {
         mkdirSync(cacheDir, { recursive: true });
       }
       writeFileSync(this.cachePath, JSON.stringify({ ...index, version: ProjectIndexer.CACHE_VERSION }, null, 2), "utf-8");
-    } catch  (__ouroborosErr) { reportError("project-indexer", __ouroborosErr);  /* cache write failure is non-fatal */ }
+    } catch  (__orbloopErr) { reportError("project-indexer", __orbloopErr);  /* cache write failure is non-fatal */ }
 
     return index;
   }
@@ -71,7 +71,7 @@ export class ProjectIndexer {
     // For now, just invalidate and re-scan
     try {
       if (existsSync(this.cachePath)) unlinkSync(this.cachePath);
-    } catch  (__ouroborosErr) { reportError("project-indexer", __ouroborosErr);  /* ok */ }
+    } catch  (__orbloopErr) { reportError("project-indexer", __orbloopErr);  /* ok */ }
   }
 
   /** Get human-readable summary for context injection */
@@ -208,7 +208,7 @@ export class ProjectIndexer {
 
   private scanDirectory(dir: string, baseDir?: string): IndexedFile[] {
     const results: IndexedFile[] = [];
-    const skipDirs = new Set(["node_modules", "dist", ".git", ".ouroboros", "__pycache__", "coverage"]);
+    const skipDirs = new Set(["node_modules", "dist", ".git", ".orbloop", "__pycache__", "coverage"]);
 
     try {
       const entries = readdirSync(dir, { withFileTypes: true });
@@ -229,7 +229,7 @@ export class ProjectIndexer {
             try {
               const content = readFileSync(fullPath, "utf-8");
               lines = content.split("\n").length;
-            } catch  (__ouroborosErr) { reportError("project-indexer", __ouroborosErr); 
+            } catch  (__orbloopErr) { reportError("project-indexer", __orbloopErr); 
               // Binary or unreadable — skip content analysis
             }
 
@@ -240,10 +240,10 @@ export class ProjectIndexer {
               lastModified: stats.mtimeMs,
               symbols: this.extractSymbols(fullPath, lang),
             });
-          } catch  (__ouroborosErr) { reportError("project-indexer", __ouroborosErr);  /* permission error, skip */ }
+          } catch  (__orbloopErr) { reportError("project-indexer", __orbloopErr);  /* permission error, skip */ }
         }
       }
-    } catch  (__ouroborosErr) { reportError("project-indexer", __ouroborosErr);  /* directory read error, skip */ }
+    } catch  (__orbloopErr) { reportError("project-indexer", __orbloopErr);  /* directory read error, skip */ }
     return results;
   }
 
@@ -348,7 +348,7 @@ export class ProjectIndexer {
       try {
         const pkg = JSON.parse(readFileSync(pkgPath, "utf-8"));
         Object.assign(deps, pkg.dependencies ?? {}, pkg.devDependencies ?? {});
-      } catch  (__ouroborosErr) { reportError("project-indexer", __ouroborosErr);  /* parse error */ }
+      } catch  (__orbloopErr) { reportError("project-indexer", __orbloopErr);  /* parse error */ }
     }
 
     return deps;

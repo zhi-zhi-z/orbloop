@@ -4,7 +4,7 @@ export interface FormattedMessage {
   content: string;
   toolCallId?: string;
   toolName?: string;
-  /** Resolved tool FQN (e.g. ouroboros:bash) — carried through resume → history. */
+  /** Resolved tool FQN (e.g. orbloop:bash) — carried through resume → history. */
   fqn?: string;
   /** Tool execution outcome (restored for the desktop activity stream). */
   success?: boolean;

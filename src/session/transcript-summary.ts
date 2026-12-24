@@ -56,7 +56,7 @@ export function readTranscriptSummary(tPath: string): TranscriptSummary {
         if (!text) continue;
         if (!firstUser) firstUser = text;
         lastUser = text;
-      } catch  (__ouroborosErr) { reportError("session.transcript-summary", __ouroborosErr);  /* skip malformed line */ }
+      } catch  (__orbloopErr) { reportError("session.transcript-summary", __orbloopErr);  /* skip malformed line */ }
     }
     summary.title = firstUser.slice(0, 40);
     summary.preview = lastUser.slice(0, 80);
