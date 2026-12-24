@@ -14,6 +14,32 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 > **v1.25.0 — Desktop MVP**: the one explicitly opened window in the product-feature freeze delivers a minimal usable local desktop client over the existing `src/engine.ts` JSONL protocol: streaming chat/tool cards, readable permissions, reviewable file diffs, session list/switch, status bar, and away notifications. It also adds three additive engine protocol pieces (permission clarity, `status`, non-git file diff). No new tools/channels/providers/automation; no file restore, settings platform, cloud/mobile, or auto-update. After this release the freeze resumes for product features.
 
+> **v1.25.1 — public-readiness / dependency-security patch**: fixes the two High runtime dependency advisories (`figlet`, `js-yaml`), updates `tsx`/esbuild, makes production `npm audit` clean, normalizes the lockfile to the official npm registry, adds production-audit CI/Dependabot/community files and privacy/data-flow documentation. No product features or protocol changes; repository visibility and GitHub security settings are still a maintainer action.
+
+## [1.25.1] — 2026-12-24
+
+### Highlights
+
+- **Runtime dependency security**: `figlet` 1.11.0 → 1.13.2, `js-yaml` 4.1.1 → 4.3.3, `tsx` 4.19.x → 4.23.16 (esbuild 0.27.7 → 0.28.2). `npm audit --omit=dev --audit-level=high` is now **0 findings** (before: 2 High — `figlet` whitespaceBreak DoS and `js-yaml` merge-key/!!omap quadratic CPU — plus 1 Low esbuild via tsx). Added `npm run audit:prod` and run it in Windows/Linux CI and nightly.
+- **Audit residual (dev-only, documented)**: full `npm audit` still reports **4 moderate** via `c8 → test-exclude → glob/minimatch`; `npm audit fix --force` would downgrade `c8` 12 → 10.1.3, so it was deliberately not applied. Production dependencies are clean; `audit:prod` is the blocking gate. `tsx` was updated explicitly to clear the esbuild Low.
+- **Lockfile portability**: all **170** `resolved` tarball URLs in `package-lock.json` (previous 131 Tencent + 39 npmmirror) normalized to `https://registry.npmjs.org/`; verified with a clean temp `npm ci --ignore-scripts --registry=https://registry.npmjs.org/` (102 packages, 0 errors). No version changes beyond the three upgraded root deps.
+- **Public repository hygiene**: `.gitignore` now covers `.env.*` (with `!.env.example`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `.npmrc`; added [CONTRIBUTING.md](CONTRIBUTING.md), bug/feature Issue Forms, PR template, Dependabot (weekly grouped npm + GitHub Actions), expanded `SECURITY.md` scope/reporting/safe-harbor, and README **Privacy & data flow** / Contributing & Security / source-first status.
+- **CI hardening**: `actions/checkout` uses `persist-credentials: false`; Windows/Linux jobs and nightly run `audit:prod`; nightly also sets `ELECTRON_SKIP_BINARY_DOWNLOAD=1` (GUI not needed). Dependabot config targets npm + GitHub Actions. Branch protection/rulesets, secret scanning/push protection, private vulnerability reporting, Dependabot alerts and SHA-pinning Actions still need maintainer action in GitHub settings (repo remains private in this patch).
+- **No product change**: no new tools/channels/providers, no desktop protocol/behavior change; the existing desktop MVP, freeze and documented limitations are unchanged.
+
+### 升级 / 升级注意
+
+- Run `npm install`/`npm ci` to pick up the dependency fixes; `npm run audit:prod` should report 0. The dev-only c8/glob/minimatch moderate advisory remains until upstream fixes or a deliberate c8 downgrade; do not use `npm audit fix --force` blindly.
+- Lockfile URLs now use the official npm registry; users behind a mirror can still set their own `registry` in npm config. `npm run desktop:web` still needs no Electron binary; set `ELECTRON_SKIP_BINARY_DOWNLOAD=1` when installing only CLI/tests.
+- `.env.example` remains tracked; all other `.env.*` patterns are ignored. Never force-add `.env`, session data, `.claude/` or `.trae/`.
+- Before making the repository public, complete the GitHub-side settings checklist (vulnerability alerts, secret scanning + push protection, private vulnerability reporting, branch ruleset, restrict/pin Actions, fork-PR approval) — these are not changed by this commit.
+
+### 内部实现 / Verification
+
+- Dependency/lock changes: `package.json` (`figlet ^1.13.2`, `js-yaml ^4.3.3`, `tsx ^4.23.16`, `audit:prod`), `package-lock.json` (170 `registry.npmjs.org` resolved URLs), `.gitignore`, `.github/workflows/{test,soak}.yml`, `.github/dependabot.yml`, `.github/ISSUE_TEMPLATE/{bug,feature,config}.yml`, `.github/PULL_REQUEST_TEMPLATE.md`, `CONTRIBUTING.md`, `SECURITY.md`, `README.md`, `tests2/README.md`.
+- **指标**：`tests2` **574 / 574 pass / 0 skip / 0 fail**；desktop **2 / 2**；总覆盖 **83.73% lines / 76.15% branches / 84.19% functions**；**67 gates**；`audit:any` baseline **464 / 61 files** 未变；空 catch 1；`audit:prod` **0**（full audit：4 moderate dev-only）；legacy 15/15；mutation 11/11；soak 120+20；typecheck/imports/dead 绿。
+- Repo history re-check: no real secrets or `.env` ever tracked; author email is GitHub noreply; tracked `.env.example` and `.ouroboros/config.yaml` contain only env placeholders/no keys; test fixtures contain deliberately fake keys (possible secret-scanner false positives).
+
 ## [1.25.0] — 2026-12-23
 
 ### Highlights

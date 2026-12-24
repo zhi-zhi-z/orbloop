@@ -24,6 +24,8 @@ jobs:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
@@ -41,6 +43,8 @@ jobs:
       # Baseline: existing explicit `any` is warning-equivalent debt; new ones fail.
       - name: Explicit-any ratchet
         run: npm run audit:any
+      - name: Production dependency audit
+        run: npm run audit:prod
       # Safety net: even if a case forgets its own isolation, never touch the
       # runner's real %USERPROFILE%\.ouroboros. `runner` is only available in
       # step-level env, not job-level env.
@@ -80,6 +84,8 @@ jobs:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
@@ -94,6 +100,8 @@ jobs:
         run: npm run audit:catches
       - name: Explicit-any ratchet
         run: npm run audit:any
+      - name: Production dependency audit
+        run: npm run audit:prod
       - run: npm run test:legacy
         env:
           OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci-linux

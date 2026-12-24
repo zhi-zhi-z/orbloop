@@ -23,17 +23,21 @@ jobs:
     timeout-minutes: 30
     env:
       CI: "1"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
       OUROBOROS_SOAK_TURNS: ${{ github.event.inputs.turns || '500' }}
       OUROBOROS_SOAK_GROUP_CYCLES: "50"
       OUROBOROS_SOAK_REPORT: soak-report.json
       OUROBOROS_SOAK_GROUP_REPORT: soak-groups-report.json
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
       - run: npm ci
+      - run: npm run audit:prod
       - run: npm run test:soak
       - run: npm run test:coverage
       - run: npm run test:mutation

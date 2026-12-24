@@ -3,6 +3,13 @@ dist/
 coverage/
 coverage2/
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.npmrc
 *.log
 .DS_Store
 .ouroboros/sessions/

@@ -1,0 +1,86 @@
+name: Bug report
+description: 报告可复现的 bug / regression（不是安全问题）
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **安全漏洞请不要在这里提交**，请使用 [Security Advisories](https://github.com/zhi-zhi-z/ouroboros-agent/security/advisories/new)。
+        提交前请移除 API key、token、真实会话内容和个人路径。
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索现有 Issue，没有重复报告
+          required: true
+        - label: 我已移除密钥、凭据、真实 transcript 等敏感信息
+          required: true
+        - label: 我已阅读 README 的安全边界与已知限制
+          required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 影响范围
+      options:
+        - CLI / REPL
+        - Desktop (desktop/)
+        - Tools / permissions / safety
+        - Sessions / memory / transcripts
+        - MCP / WeChat / groups
+        - Install / CI / tests
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / commit
+      description: 例如 v1.25.1、main 上的 commit SHA
+      placeholder: v1.25.1
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 环境
+      description: 操作系统、Node 版本、终端（PowerShell / bash）等
+      placeholder: Windows 11 · Node 22.22 · PowerShell 7
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 实际发生了什么？
+      description: 尽量给出精确的错误信息、退出码或截图（注意打码）
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      description: 最小复现命令或步骤；如涉及模型/provider，请说明是否使用测试 provider
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为 / 实际行为
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志（已脱敏）
+      description: 不要粘贴 .env、token 或完整真实会话
+      render: shell
+  - type: textarea
+    id: extra
+    attributes:
+      label: 其他上下文
+      description: 配置摘要（不要含密钥）、是否使用 permissionMode=bypass、只读模式、容器等

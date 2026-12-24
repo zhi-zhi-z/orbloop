@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability / 安全漏洞
+    url: https://github.com/zhi-zhi-z/ouroboros-agent/security/advisories/new
+    about: 请私下报告未修复的安全问题，不要在公开 Issue 中披露细节或密钥。
+  - name: Security boundary & known gaps / 安全边界
+    url: https://github.com/zhi-zhi-z/ouroboros-agent/blob/main/README.md
+    about: 提交前先确认这是安全漏洞、已知限制，还是使用问题。
