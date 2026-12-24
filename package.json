@@ -59,7 +59,7 @@
     "wechat-bot",
     "typescript"
   ],
-  "author": "zhi-zhi-z / zhi-zhi-z",
+  "author": "zhi-zhi-z",
   "license": "MIT",
   "engines": {
     "node": ">=22.0.0"
