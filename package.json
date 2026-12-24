@@ -68,7 +68,7 @@
   "dependencies": {
     "figlet": "^1.13.2",
     "js-yaml": "^4.3.3",
-    "openai": "^6.35.0",
+    "openai": "^7.80.0",
     "tsx": "^4.23.16"
   },
   "devDependencies": {
