@@ -151,3 +151,77 @@ test("desktop server: readable permission over API, allow-once writes and file_d
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("desktop server: fork current session and delete non-active sessions (active + live-owner guards)", { timeout: 180_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "ouro-desktop-session-admin-"));
+  const home = join(root, "data");
+  const work = join(root, "work");
+  mkdirSync(work, { recursive: true });
+  let desktop;
+  try {
+    desktop = await createDesktopServer({
+      workspace: work, cwd: work, port: 0,
+      env: {
+        OUROBOROS_DATA_HOME: home,
+        OUROBOROS_TEST: "1",
+        OUROBOROS_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
+        OUROBOROS_WORKSPACE_ROOT: work,
+        DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
+      },
+    });
+    const from = desktop.bridge.events.length;
+    const q = await api(desktop, "/api/query", { text: "hello forked session" });
+    assert.equal(q.status, 200);
+    await desktop.bridge.waitFor((e) => e.type === "done" && e.id === q.data.id, { from, timeoutMs: 30_000, label: "fork seed done" });
+    const originalId = desktop.bridge.sessionId;
+
+    // Fork: a new session with the conversation history, original preserved.
+    const forked = await api(desktop, "/api/session/fork", {});
+    assert.equal(forked.status, 200);
+    assert.equal(forked.data.result.ok, true);
+    const forkedId = forked.data.result.newSessionId;
+    assert.ok(forkedId);
+    assert.notEqual(forkedId, originalId);
+    assert.ok(forked.data.sessions.some((s) => s.id === forkedId), "fork must appear in session_list");
+    assert.ok(forked.data.sessions.some((s) => s.id === originalId), "original must be preserved");
+    assert.equal(desktop.bridge.sessionId, originalId, "fork does not silently switch the active engine");
+
+    // The active session cannot be deleted.
+    const delActive = await api(desktop, "/api/session/delete", { id: originalId });
+    assert.equal(delActive.status, 409);
+    assert.match(delActive.data.error || "", /active session/i);
+
+    // Switch to the fork; history is replayed (same id via pinned continue).
+    const switched = await api(desktop, "/api/session/switch", { id: forkedId });
+    assert.equal(switched.status, 200);
+    assert.equal(switched.data.snapshot.sessionId, forkedId);
+    assert.ok(switched.data.snapshot.history.some((m) => m.role === "assistant" && String(m.content).includes("protocol-ok")));
+
+    // A session still held by another live instance must not be deleted.
+    const instancesDir = join(home, "instances");
+    mkdirSync(instancesDir, { recursive: true });
+    const ownerFile = join(instancesDir, `${originalId}.json`);
+    writeFileSync(ownerFile, JSON.stringify({ sessionId: originalId, name: "other-desktop", pid: 999999, state: "idle", heartbeat: Date.now(), device: "test" }), "utf-8");
+    const delLive = await api(desktop, "/api/session/delete", { id: originalId });
+    assert.equal(delLive.status, 409);
+    assert.match(delLive.data.error || "", /still open in another instance/i);
+    assert.equal(existsSync(join(home, "sessions", originalId)), true, "live-owned session must remain on disk");
+
+    // Once the other owner is gone, an explicit delete permanently removes the session dir.
+    rmSync(ownerFile, { force: true });
+    const deleted = await api(desktop, "/api/session/delete", { id: originalId });
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.data.deleted.ok, true);
+    assert.ok(!deleted.data.sessions.some((s) => s.id === originalId));
+    assert.equal(existsSync(join(home, "sessions", originalId)), false);
+    assert.equal(existsSync(join(home, "sessions", forkedId)), true, "active fork must not be touched");
+
+    // The now-active fork is still protected from deletion.
+    const delActive2 = await api(desktop, "/api/session/delete", { id: forkedId });
+    assert.equal(delActive2.status, 409);
+    assert.match(delActive2.data.error || "", /active session/i);
+  } finally {
+    try { await desktop?.close(); } catch { /* cleanup */ }
+    rmSync(root, { recursive: true, force: true });
+  }
+});

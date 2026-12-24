@@ -16,6 +16,28 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 > **v1.25.1 — public-readiness / dependency-security patch**: fixes the two High runtime dependency advisories (`figlet`, `js-yaml`), updates `tsx`/esbuild, makes production `npm audit` clean, normalizes the lockfile to the official npm registry, adds production-audit CI/Dependabot/community files and privacy/data-flow documentation. No product features or protocol changes; repository visibility and GitHub security settings are still a maintainer action.
 
+> **v1.25.2 — session-management wiring fix**: closes two desktop gaps reported in review — `/api/session/fork` now has a real UI caller (“分叉”), and the README’s `session_delete` claim is now backed by `/api/session/delete`, `EngineBridge.deleteSession`, a confirmation modal + delete action in the session list, and active/live-owner guards. Docs and code now agree; no new tools/protocol.
+
+## [1.25.2] — 2026-12-24
+
+### Highlights
+
+- **Fork is actually reachable**: sidebar **“分叉”** button calls `/api/session/fork` (engine `session_fork` already existed), copies the current conversation history into a new session id, keeps the original untouched, and switches to the fork (`continue` + pinned id) so the copied history is immediately visible. Disabled while busy; errors are shown and the session list refreshes; the intermediate fork row is not rendered as deletable before the switch completes.
+- **Delete is actually implemented end-to-end**: session rows now have a **“删除”** action (disabled for the active session, while busy, or in a modal), a confirmation modal states irreversibility and scope, and `/api/session/delete` → `EngineBridge.deleteSession()` → engine `session_delete` removes **`sessions/<id>/`** (transcript, session-state, meta, checkpoints, sidechains). **No undo.** Workspace files, Git history and global memory are not touched. Deletion is refused for the active session (UI + engine guard) and for sessions still held by another live instance (bridge checks `instances_list` before sending; 409), and while a query is running.
+- **Docs/implementation alignment**: README storage bullet now describes the actual delete behavior and guards; root Desktop section and [desktop/README.md](desktop/README.md) document fork/delete; `docs/desktop-mvp-plan.md` records the wiring gap; route audit confirms every `/api/*` route has a renderer caller. No engine protocol changes (the engine already had `session_fork` / `session_delete`); no new product features.
+
+### 升级 / 行为注意
+
+- **删除会话不可恢复**（尤其别在公开演示/共享数据目录里误点）：它删除的是整个会话目录，不只是 UI 行；确认弹窗会显示会话 id。当前活动会话不能删除，需先切换/新建；被其它 CLI/桌面实例持有的会话也会拒绝（先关闭对方实例）。`clear_history` 的 `.bak` 归档语义不变。
+- Fork 复制当前会话历史到新 id 并自动切换；原会话保留。Fork 不复制正在运行的查询（按钮在 busy 时禁用）。
+- 无新增依赖/协议/数据格式；现有 v1.25.1 安全依赖与 lockfile 配置不变。
+
+### 内部实现 / Verification
+
+- `desktop/bridge.mjs`: `deleteSession(id)` with active/busy guards + `instances_list` live-owner refusal + `session_delete` request + session-list refresh. `desktop/server.mjs`: `/api/session/delete` route + 409 mapping. `desktop/renderer/{index.html,styles.css,app.js}`: `fork-session` button, `forkSession()` (auto-switch), per-row delete action, `askDeleteSession()`/`renderDeleteModal()`, Esc handling, pendingDelete state, sidebar disabled-state refresh. `desktop/tests/desktop.test.mjs`: third test covers fork → history preserved → switch to fork → active-delete refusal → live-owner refusal → delete original → active-fork refusal.
+- **指标**：`tests2` **574 / 574 pass / 0 skip / 0 fail**；desktop **3 / 3**；覆盖 **83.73% lines / 76.14% branches / 84.19% functions**；67 gates 不变；`audit:any` 464/61 不变；空 catch 1；`audit:prod` 0；legacy 15/15；mutation 11/11；soak 120+20；typecheck/imports/dead 绿。
+- Hidden Electron smoke: send message → fork (2 sessions) → auto-switch to fork → delete original via modal → original session dir gone, fork retained, 1 row, 0 console errors (manual; Electron GUI not in CI).
+
 ## [1.25.1] — 2026-12-24
 
 ### Highlights

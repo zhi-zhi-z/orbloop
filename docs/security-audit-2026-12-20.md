@@ -499,3 +499,18 @@ third-party penetration test.
 - Coverage: **83.73% lines / 76.15% branches / 84.19% functions**; 67 gates; repl 66.61/75.47/87.25; engine 81.16/47.51/76.47; permission-summary 93.04/80/87.5; file-diff 95.31/88.34/95.65.
 - Lock verification: clean temp `npm ci --ignore-scripts --registry=https://registry.npmjs.org/` succeeded; all 170 resolved URLs are npmjs.
 - CI reliability: one post-release Windows coverage run lost a tsx worker's file-lock coverage (57.35% lines vs 86.02% local; branches 66.66%, functions 88.23%); rerun was green. The file-lock line floor was lowered 60 → 50 with the existing child-process c8 caveat documented; branches 55/functions 70 unchanged. Dependabot was immediately observed opening semver-major PRs (TypeScript 7, OpenAI 7, js-yaml 5, @types/node 26); config now ignores semver-major updates (deliberate migrations only) and those four auto-PRs were closed.
+
+## Batch 27 (v1.25.2) — session-management consistency: wire fork UI, implement route/UI for delete
+
+| Finding | Resolution |
+|---|---|
+| `/api/session/fork` + `EngineBridge.forkSession()` existed but no renderer code called them (dead route). | Sidebar **“分叉”** button now calls `/api/session/fork`, verifies the result, switches to the returned new id (`continue` + pinned id) and shows the copied history; original remains. Disabled while busy; error path refreshes session list; removed premature intermediate `sessions` render before the switch so a freshly forked row cannot be acted on as non-active during the transition. Desktop test covers fork → original preserved → switch to fork → history replay. |
+| Root README storage section claimed desktop `session_delete`, but `desktop/server.mjs` had no `/api/session/delete`, bridge had no `deleteSession`, and the UI had no delete entry. | Added `EngineBridge.deleteSession(id)` (active-session guard, busy guard, `instances_list` live-owner guard, engine `session_delete`, refresh sessions), `/api/session/delete` route with 409 mapping, per-row **“删除”** action (disabled for active/busy), confirmation modal (irreversible; names session id; states scope), Esc handling, and session-list refresh. Engine `session_delete` removes only `sessions/<id>/` (transcript, session-state, meta, checkpoints, sidechains); workspace files, Git history and global memory are untouched; **no undo**. Desktop test covers active refusal, live-owner refusal, successful non-active delete (dir gone, active fork intact), and active-fork refusal. |
+| Docs claimed capabilities not reachable from UI, and other routes could have the same drift. | Route audit: all 15 `/api/*` routes in `desktop/server.mjs` now have a renderer caller. README storage/Desktop sections, `desktop/README.md`, `docs/desktop-mvp-plan.md`, and CHANGELOG updated to the actual delete/fork semantics and guards. No engine protocol changes/new features. |
+
+## Verification (v1.25.2)
+
+- `tests2`: 574 / 574 pass / 0 skip; desktop **3 / 3** (fork/delete test added); legacy 15/15; mutation 11/11; soak 120+20; typecheck / audit:imports / audit:catches (1 ≤ baseline 1) / audit:any (464 ≤ baseline 464) / audit:prod (0) / dead:check clean.
+- Coverage: **83.73% lines / 76.14% branches / 84.19% functions**; 67 gates (unchanged; desktop tests are outside c8).
+- Hidden Electron smoke: message → fork (2 rows) → auto-switch to fork → delete-confirm modal → delete original (dir removed, fork retained) → 1 row; 0 console errors (manual; Electron GUI not in CI).
+- Remaining explicit limits: session deletion is permanent (no undo/trash UI); fork copies conversation history, not a live query or arbitrary session (only current); delete only from this desktop for non-active sessions with no live other instance.

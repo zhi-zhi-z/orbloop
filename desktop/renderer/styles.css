@@ -22,6 +22,14 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .session-item { width: 100%; text-align: left; background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 9px 10px; margin: 2px 0; display: block; }
 .session-item:hover { background: var(--panel-2); }
 .session-item.active { background: #202b3d; border-color: #36527a; }
+.session-row { display: flex; align-items: stretch; gap: 2px; }
+.session-row .session-item { flex: 1; min-width: 0; }
+.session-actions { display: flex; align-items: center; opacity: .6; }
+.session-row:hover .session-actions, .session-row:focus-within .session-actions { opacity: 1; }
+.icon-btn { background: transparent; border: 1px solid transparent; color: var(--muted); border-radius: 6px; padding: 4px 5px; font-size: 10px; line-height: 1.2; }
+.icon-btn:hover:not(:disabled) { color: var(--text); border-color: var(--line); background: var(--panel-2); }
+.icon-btn.danger:hover:not(:disabled) { color: #ffb3b8; border-color: #6c3138; }
+.icon-btn:disabled { opacity: .35; }
 .session-item .s-title { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; }
 .session-item .s-title span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-item .s-sub { color: var(--muted); font-size: 11px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
