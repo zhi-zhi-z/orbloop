@@ -78,5 +78,9 @@
     "electron": "^45.8.2",
     "knip": "^6.57.0",
     "typescript": "^5.7.0"
+  },
+  "overrides": {
+    "glob": "^14.0.9",
+    "minimatch": "^11.0.22"
   }
 }
