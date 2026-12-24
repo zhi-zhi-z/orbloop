@@ -1,5 +1,11 @@
 // =============================================================================
-// Child-process PATH construction for the `orbloop` bin shim (bin/orbloop.js).
+// Child-process PATH construction — SHARED by the `orbloop` bin shim
+// (bin/orbloop.js) and the agent's shell-using tools (src/tools/shell-harness.ts
+// imports readAnyPath/normDir from here; bin/path-env.d.ts supplies its types).
+//
+// Plain ESM JavaScript on purpose: the bin shim runs under bare `node` before
+// tsx is resolvable, so this module must not need a TypeScript loader. The tool
+// layer runs under tsx and types it through the sibling .d.ts.
 //
 // Windows environment blocks spell the variable `Path`, not `PATH`. Spreading
 // `process.env` into a plain object keeps that casing, so `env.PATH` reads
@@ -8,8 +14,11 @@
 // `env.PATH` therefore loses every inherited entry (e.g. `D:\Tools\nodejs`)
 // and the child can no longer resolve `npx`/`node`.
 //
+// Keep the casing rule in ONE place: read via readAnyPath, then `delete` the
+// `Path` spelling and write a single `PATH` key.
+//
 // Kept pure and platform-parameterised so the behaviour is unit-testable on any
-// OS (see tests2/bin-path-env.test.ts).
+// OS (see tests2/bin-path-env.test.ts, tests2/shell-harness-path.test.ts).
 // =============================================================================
 import { join } from "node:path";
 
