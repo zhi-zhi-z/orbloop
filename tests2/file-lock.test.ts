@@ -115,6 +115,43 @@ test("bestEffort opt-in preserves legacy unlocked fallback", () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test("waits out a lock held longer than the old fixed ~750ms budget", async () => {
+  // Regression guard for the Windows flake: the retry budget used to be
+  // attempts×delay = 31×25ms ≈ 750ms, so a holder that kept the lock for ~1s
+  // made every waiter die with "lock busy after 31 attempts". Backoff + a
+  // wall-clock budget must survive that without loosening the strictness.
+  const dir = tempDir();
+  const file = join(dir, "data.jsonl");
+  const holdMs = 1_200;
+  const childSrc = `
+import { withFileLock } from ${JSON.stringify(`${repoRoot}/src/coordination/file-lock.js`)};
+const file = process.argv[2];
+const holdMs = Number(process.argv[3]);
+withFileLock(file, () => {
+  process.stdout.write("held\\n");
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, holdMs);
+});
+`;
+  const childPath = join(dir, "holder.ts");
+  writeFileSync(childPath, childSrc, "utf-8");
+  const child = spawnTsx([childPath, file, String(holdMs)], {
+    cwd: repoRoot,
+    env: isolatedProcessEnv(),
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  try {
+    await new Promise<void>((resolve) => child.stdout!.on("data", (d) => { if (String(d).includes("held")) resolve(); }));
+    const t0 = Date.now();
+    let ran = false;
+    withFileLock(file, () => { ran = true; });
+    assert.ok(ran, "critical section must run once the holder releases");
+    assert.ok(Date.now() - t0 >= 500, "must keep retrying while the lock is genuinely held");
+  } finally {
+    child.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("release only removes its own lock token", () => {
   const dir = tempDir();
   const file = join(dir, "data.jsonl");
