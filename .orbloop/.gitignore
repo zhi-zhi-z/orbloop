@@ -1,0 +1,9 @@
+# Orbloop runtime files (local state — never committed)
+sessions/
+sandbox/
+index/
+workspace/
+skills/
+agents/
+*.lock
+pet.pid

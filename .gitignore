@@ -15,6 +15,9 @@ coverage2/
 .orbloop/sessions/
 .orbloop/workspace/
 .orbloop/skills/
+.orbloop/agents/
+.orbloop/index/
+.orbloop/sandbox/
 .orbloop/pet.pid
 .claude/
 *.tsbuildinfo
