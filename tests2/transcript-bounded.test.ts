@@ -134,12 +134,12 @@ test("task-tree rebuild uses the bounded read and flags truncation", async () =>
   const dir = mkdtempSync(join(tmpdir(), "ouro-tx-tree-"));
   const file = join(dir, "transcript.jsonl");
   let body = "";
-  body += event("TOOL_CALL", { id: "old-plan", name: "ouroboros:plan_tasks", args: { tasks: JSON.stringify(["OLD"]) } }, 1);
+  body += event("TOOL_CALL", { id: "old-plan", name: "orbloop:plan_tasks", args: { tasks: JSON.stringify(["OLD"]) } }, 1);
   body += event("TOOL_RESULT", { toolCallId: "old-plan", success: true, output: "ok" }, 2);
   for (let i = 3; i <= 50; i++) {
     body += event("USER_INPUT", { text: `filler-${i}-` + "f".repeat(110) }, i);
   }
-  body += event("TOOL_CALL", { id: "new-plan", name: "ouroboros:plan_tasks", args: { tasks: JSON.stringify(["NEW1", "NEW2"]) } }, 51);
+  body += event("TOOL_CALL", { id: "new-plan", name: "orbloop:plan_tasks", args: { tasks: JSON.stringify(["NEW1", "NEW2"]) } }, 51);
   body += event("TOOL_RESULT", { toolCallId: "new-plan", success: true, output: "ok" }, 52);
   writeFileSync(file, body, "utf-8");
 

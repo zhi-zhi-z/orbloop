@@ -9,10 +9,10 @@
 //
 // It measures the framework, not model quality. No network, no API key.
 // Run: npm run test:soak                 (default 120 turns)
-//      OUROBOROS_SOAK_TURNS=300 npm run test:soak
+//      ORBLOOP_SOAK_TURNS=300 npm run test:soak
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,16 +21,16 @@ import { getHeapStatistics } from "node:v8";
 import { TranscriptWriter } from "../src/session/transcript.js";
 import { resumeSession } from "../src/session/resume.js";
 
-const TURNS = Math.max(1, Math.min(2000, parseInt(process.env.OUROBOROS_SOAK_TURNS ?? "120", 10) || 120));
-const CTX_WIN = Math.max(4_000, parseInt(process.env.OUROBOROS_SOAK_CTX_WIN ?? "12000", 10) || 12_000);
+const TURNS = Math.max(1, Math.min(2000, parseInt(process.env.ORBLOOP_SOAK_TURNS ?? "120", 10) || 120));
+const CTX_WIN = Math.max(4_000, parseInt(process.env.ORBLOOP_SOAK_CTX_WIN ?? "12000", 10) || 12_000);
 const TOOL_OUTPUT_CHARS = 1_200;
 const WARMUP_TURNS = Math.min(10, Math.floor(TURNS / 4));
 const HOME = mkdtempSync(join(tmpdir(), "ouro-soak-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
-if (!seam) throw new Error("test seam missing (OUROBOROS_TEST=1 was not honored)");
+const seam = (globalThis as any).__orbloopTest;
+if (!seam) throw new Error("test seam missing (ORBLOOP_TEST=1 was not honored)");
 
 const telemetry = seam.telemetry();
 telemetry.reset();
@@ -48,7 +48,7 @@ mkdirSync(SESSION_DIR, { recursive: true });
 const transcript = new TranscriptWriter(join(SESSION_DIR, "transcript.jsonl"));
 seam.setTranscript(transcript);
 
-const tools = ["ouroboros:read"];
+const tools = ["orbloop:read"];
 const registry = {
   listAll: () => tools.map((fqn) => ({
     fqn, source: "builtin", defaultVisibility: "all", parameters: [], description: fqn, dangerous: false,
@@ -75,8 +75,8 @@ const provider = {
         ? { type: "usage", promptTokens: 1_200, completionTokens: 80, totalTokens: 1_280, cacheHitTokens: 900, cacheMissTokens: 300 }
         : { type: "usage", promptTokens: 1_400, completionTokens: 20, totalTokens: 1_420, cacheHitTokens: 1_000, cacheMissTokens: 420 };
       if (phase === 0) {
-        yield { type: "tool_use_start", id: `soak-t${turn}`, name: "ouroboros:read", index: 0 };
-        yield { type: "tool_use_stop", id: `soak-t${turn}`, name: "ouroboros:read", parsedArgs: { path: `soak/file-${turn}.txt` }, rawArgs: "{}" };
+        yield { type: "tool_use_start", id: `soak-t${turn}`, name: "orbloop:read", index: 0 };
+        yield { type: "tool_use_stop", id: `soak-t${turn}`, name: "orbloop:read", parsedArgs: { path: `soak/file-${turn}.txt` }, rawArgs: "{}" };
       } else {
         yield { type: "text_delta", delta: `SOAK_OK_${turn}`, index: 0 };
       }
@@ -168,7 +168,7 @@ const report = {
   checks,
   metrics,
 };
-const reportPath = process.env.OUROBOROS_SOAK_REPORT ? resolve(process.env.OUROBOROS_SOAK_REPORT) : join(HOME, "soak-report.json");
+const reportPath = process.env.ORBLOOP_SOAK_REPORT ? resolve(process.env.ORBLOOP_SOAK_REPORT) : join(HOME, "soak-report.json");
 try { writeFileSync(reportPath, JSON.stringify(report, null, 2), "utf-8"); } catch { /* report is best-effort */ }
 
 console.log(`\nsoak: ${TURNS} turns, ${report.durationMs}ms, heap ${report.heapGrowthMB}MB growth, history ${history.length} msgs/${historyChars} chars, transcript ${transcriptLines} lines/${transcriptBytes}B, resume ${resumedMessages} msgs`);

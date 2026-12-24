@@ -40,14 +40,14 @@ function parseJson<T>(raw: string | undefined): T | undefined {
 }
 
 export function getCostLimits(configured?: Partial<CostConfig>, env: NodeJS.ProcessEnv = process.env): CostLimits {
-  const envPricing = parseJson<Record<string, ModelPrice>>(env.OUROBOROS_PRICING_JSON);
-  const envFallback = parseJson<ModelPrice>(env.OUROBOROS_FALLBACK_PRICING_JSON);
+  const envPricing = parseJson<Record<string, ModelPrice>>(env.ORBLOOP_PRICING_JSON);
+  const envFallback = parseJson<ModelPrice>(env.ORBLOOP_FALLBACK_PRICING_JSON);
   return {
     pricing: envPricing ?? configured?.pricing ?? {},
     fallback: envFallback ?? configured?.fallback ?? DEFAULT_FALLBACK,
-    maxTurnUsd: envNum("OUROBOROS_MAX_TURN_COST_USD", configured?.maxTurnUsd ?? 1, env),
-    maxSessionUsd: envNum("OUROBOROS_MAX_SESSION_COST_USD", configured?.maxSessionUsd ?? 10, env),
-    maxDailyUsd: envNum("OUROBOROS_MAX_DAILY_COST_USD", configured?.maxDailyUsd ?? 25, env),
+    maxTurnUsd: envNum("ORBLOOP_MAX_TURN_COST_USD", configured?.maxTurnUsd ?? 1, env),
+    maxSessionUsd: envNum("ORBLOOP_MAX_SESSION_COST_USD", configured?.maxSessionUsd ?? 10, env),
+    maxDailyUsd: envNum("ORBLOOP_MAX_DAILY_COST_USD", configured?.maxDailyUsd ?? 25, env),
   };
 }
 

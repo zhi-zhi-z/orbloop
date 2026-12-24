@@ -1,6 +1,6 @@
 // P1 security seams: SSRF egress policy, skill-name traversal, MCP trust,
 // docker argv safety, notify out-of-band message passing.
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -56,8 +56,8 @@ test("SSRF policy classifies IP literals, encoded loopback and protocols", async
 });
 
 test("curl is permission-gated and curl/webfetch reject internal targets", async () => {
-  const curl = tool("ouroboros:curl");
-  const webfetch = tool("ouroboros:webfetch");
+  const curl = tool("orbloop:curl");
+  const webfetch = tool("orbloop:webfetch");
   assert.equal(curl.dangerous, true, "curl can exfiltrate/POST → must require approval");
   const c1: any = await curl.execute({ url: "http://127.0.0.1:9/" }, {});
   assert.equal(c1.success, false);
@@ -117,7 +117,7 @@ test("MCP servers are approval-required unless explicitly trusted", () => {
 });
 
 test("docker uses argv (no shell), blocks run/exec", async () => {
-  const docker = tool("ouroboros:docker");
+  const docker = tool("orbloop:docker");
   const base = mkdtempSync(join(tmpdir(), "ouro-docker-"));
   const marker = join(base, "PWNED.txt");
   try {
@@ -135,7 +135,7 @@ test("docker uses argv (no shell), blocks run/exec", async () => {
 test("notify message is never embedded in PowerShell/AppleScript args", () => {
   const payload = `x"'); Start-Process calc; (' & echo PWNED > pwn.txt $(calc) \`id\``;
   const win = buildNotifyPlan("win32", payload);
-  assert.equal(win.env?.OURO_NOTIFY_MSG, payload);
+  assert.equal(win.env?.ORBLOOP_NOTIFY_MSG, payload);
   assert.equal(win.args.join(" ").includes("PWNED"), false);
   assert.equal(win.args.join(" ").includes("calc"), false);
   assert.equal((win.fallback?.args || []).join(" ").includes("PWNED"), false);
@@ -146,7 +146,7 @@ test("notify message is never embedded in PowerShell/AppleScript args", () => {
   assert.equal(mac.args[1].includes("\n"), false);
 
   const linux = buildNotifyPlan("linux", payload);
-  assert.deepEqual(linux.args, ["Ouroboros", payload]);
+  assert.deepEqual(linux.args, ["Orbloop", payload]);
 });
 
 test("ReDoS guard rejects nested quantifiers and oversized search patterns", async () => {
@@ -155,7 +155,7 @@ test("ReDoS guard rejects nested quantifiers and oversized search patterns", asy
   assert.match(unsafeRegexReason("a".repeat(401)) || "", /too long/);
   assert.equal(unsafeRegexReason("alpha|beta"), null);
   assert.equal(unsafeRegexReason("^\\s*function\\s+\\w+"), null);
-  const search = tool("ouroboros:search");
+  const search = tool("orbloop:search");
   const r: any = await search.execute({ pattern: "(a+)+$", path: "." }, {});
   assert.equal(r.success, false);
   assert.match(r.error || "", /rejected/);

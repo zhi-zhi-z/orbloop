@@ -35,7 +35,7 @@ function baseInput(overrides: Record<string, any> = {}): any {
     saved: [] as boolean[],
   };
   const registry = overrides.registry ?? {
-    resolve: (fqn: string) => ({ fqn, dangerous: fqn === "ouroboros:bash" }),
+    resolve: (fqn: string) => ({ fqn, dangerous: fqn === "orbloop:bash" }),
   };
   const input: any = {
     state,
@@ -56,7 +56,7 @@ function baseInput(overrides: Record<string, any> = {}): any {
         return { success: true, output: `out:${fqn}` };
       },
     },
-    autonomousToolFqns: overrides.autonomousToolFqns ?? new Set(["ouroboros:read"]),
+    autonomousToolFqns: overrides.autonomousToolFqns ?? new Set(["orbloop:read"]),
     resolveToolFqn: overrides.resolveToolFqn ?? ((n: string) => n),
     askPermission: async (toolName: string) => {
       state.permissionAsked.push(toolName);
@@ -97,8 +97,8 @@ function baseInput(overrides: Record<string, any> = {}): any {
 test("plan/permission/concurrency: dangerous denied, safe executes, boxes/messages order, spinner/abort lifecycle", async () => {
   const { input, state } = baseInput({
     toolCalls: [
-      { id: "t1", name: "ouroboros:read", args: { path: "a.txt" } },
-      { id: "t2", name: "ouroboros:bash", args: { command: "echo hi" } },
+      { id: "t1", name: "orbloop:read", args: { path: "a.txt" } },
+      { id: "t2", name: "orbloop:bash", args: { command: "echo hi" } },
     ],
     // executor exercises the write-outside-workspace gate too
     toolExecutor: {
@@ -111,17 +111,17 @@ test("plan/permission/concurrency: dangerous denied, safe executes, boxes/messag
   });
   const res = await runToolBatch(input);
 
-  assert.deepEqual(state.permissionAsked, ["ouroboros_bash"], "only dangerous tools prompt");
-  assert.deepEqual(state.tools.map((t: any) => t[0]), ["ouroboros:read"], "denied tool never executes");
+  assert.deepEqual(state.permissionAsked, ["orbloop_bash"], "only dangerous tools prompt");
+  assert.deepEqual(state.tools.map((t: any) => t[0]), ["orbloop:read"], "denied tool never executes");
   assert.deepEqual(state.lockedAsked, ["write_outside_workspace"], "executor outside-write gate is bridged");
-  assert.deepEqual(state.boxesIn, ["ouroboros:read", "ouroboros:bash"]);
-  assert.deepEqual(state.boxesOut, ["ouroboros:read", "ouroboros:bash"]);
+  assert.deepEqual(state.boxesIn, ["orbloop:read", "orbloop:bash"]);
+  assert.deepEqual(state.boxesOut, ["orbloop:read", "orbloop:bash"]);
 
   // Result messages in tool-call order; denied error format; instrumentation.
   assert.equal(state.messages.length, 2);
   assert.equal(state.messages[0].role, "tool");
   assert.equal(state.messages[0].toolCallId, "t1");
-  assert.equal(state.messages[0].content, "out:ouroboros:read");
+  assert.equal(state.messages[0].content, "out:orbloop:read");
   assert.equal(state.messages[1].toolCallId, "t2");
   assert.match(state.messages[1].content, /Denied by user/);
   const toolResults = state.events.filter((e: any) => e[0] === "TOOL_RESULT");
@@ -130,18 +130,18 @@ test("plan/permission/concurrency: dangerous denied, safe executes, boxes/messag
   assert.equal(toolResults[1][1].success, false);
   const telemetryTools = state.events.filter((e: any) => e[0] === "TELEMETRY_TOOL");
   assert.equal(telemetryTools.length, 1, "telemetry records executed tools only");
-  assert.equal(telemetryTools[0][1].name, "ouroboros:read");
+  assert.equal(telemetryTools[0][1].name, "orbloop:read");
   assert.equal(state.emitted.filter((e: any) => e.type === "tool_result").length, 2);
 
   // Old order: prepass → IN boxes → spinner → execute → auto-verify → stop spinner → p("\n") → clear abort.
   assert.deepEqual(state.order, [
     "abort:clear",
-    "in:ouroboros:read",
-    "in:ouroboros:bash",
+    "in:orbloop:read",
+    "in:orbloop:bash",
     "spin:start",
     "abort:set",
-    "out:ouroboros:read",
-    "out:ouroboros:bash",
+    "out:orbloop:read",
+    "out:orbloop:bash",
     "spin:stop",
     "batch:done",
     "abort:clear",
@@ -154,7 +154,7 @@ test("caution bash command is surfaced to audit and the permission prompt", asyn
   let caution: any = null;
   let warning: any = null;
   const { input } = baseInput({
-    toolCalls: [{ id: "c1", name: "ouroboros:bash", args: { command: "echo x > out.txt" } }],
+    toolCalls: [{ id: "c1", name: "orbloop:bash", args: { command: "echo x > out.txt" } }],
     classifyBash: () => ({ class: "caution", reason: "File write redirection" }),
     onCaution: (reason: string, args: any) => { caution = [reason, args]; },
     askPermission: async (_name: string, _args: any, cautionReason?: string) => { warning = cautionReason; return false; },
@@ -168,22 +168,22 @@ test("autonomy and cross-group policy hard-deny without prompting or executing",
   const { input, state } = baseInput({
     isAutonomous: true,
     toolCalls: [
-      { id: "a1", name: "ouroboros:read", args: { path: "a" } },
-      { id: "a2", name: "ouroboros:write", args: { path: "b", content: "x" } },
+      { id: "a1", name: "orbloop:read", args: { path: "a" } },
+      { id: "a2", name: "orbloop:write", args: { path: "b", content: "x" } },
     ],
-    autonomousToolFqns: new Set(["ouroboros:read"]),
+    autonomousToolFqns: new Set(["orbloop:read"]),
   });
   await runToolBatch(input);
   assert.deepEqual(state.permissionAsked, [], "autonomous blocked tools never prompt");
-  assert.deepEqual(state.tools.map((t: any) => t[0]), ["ouroboros:read"]);
+  assert.deepEqual(state.tools.map((t: any) => t[0]), ["orbloop:read"]);
   const denied = state.messages.find((m: any) => m.toolCallId === "a2");
   assert.match(denied.content, /自主运行模式下禁止该操作/);
 
   const cross = baseInput({
-    toolCalls: [{ id: "c1", name: "ouroboros:send_message", args: { target: "x" } }],
+    toolCalls: [{ id: "c1", name: "orbloop:send_message", args: { target: "x" } }],
     myGroupContext: { groupId: "g1", role: "member" },
     groups: {
-      isCrossGroupToolCall: (fqn: string) => fqn === "ouroboros:send_message",
+      isCrossGroupToolCall: (fqn: string) => fqn === "orbloop:send_message",
       getGroup: () => ({ id: "g1" }),
       groupPolicy: () => ({ allowViewOthers: true, allowMessageOthers: false }),
     },
@@ -197,9 +197,9 @@ test("autonomy and cross-group policy hard-deny without prompting or executing",
 test("autonomous dangerous tools require lead + allowAutonomousDangerous; bypass-style allow cannot override", async () => {
   const mk = (opts: { allowPolicy: boolean; role: string }) => baseInput({
     isAutonomous: true,
-    toolCalls: [{ id: "d1", name: "ouroboros:send_message", args: { target: "x" } }],
-    autonomousToolFqns: new Set(["ouroboros:send_message"]),
-    registry: { resolve: () => ({ fqn: "ouroboros:send_message", dangerous: true }) },
+    toolCalls: [{ id: "d1", name: "orbloop:send_message", args: { target: "x" } }],
+    autonomousToolFqns: new Set(["orbloop:send_message"]),
+    registry: { resolve: () => ({ fqn: "orbloop:send_message", dangerous: true }) },
     myGroupContext: { groupId: "g1", role: opts.role },
     // Simulate permissionMode=bypass: askPermission would always return true.
     askPermission: async (toolName: string) => { (globalThis as any).__autoPermAsked = toolName; return true; },
@@ -225,7 +225,7 @@ test("autonomous dangerous tools require lead + allowAutonomousDangerous; bypass
     const allowed = mk({ allowPolicy: true, role: "lead" });
     await runToolBatch(allowed.input);
     assert.deepEqual(allowed.state.permissionAsked, [], "explicit group opt-in auto-allows (autonomous turn does not prompt)");
-    assert.deepEqual(allowed.state.tools.map((t: any) => t[0]), ["ouroboros:send_message"]);
+    assert.deepEqual(allowed.state.tools.map((t: any) => t[0]), ["orbloop:send_message"]);
   } finally { delete (globalThis as any).__autoPermAsked; }
 });
 
@@ -235,7 +235,7 @@ test("finish_task control tool: clears live todo/goal, updates registry, never r
     { id: 2, content: "done step", status: "completed" },
   ];
   const { input, state } = baseInput({
-    toolCalls: [{ id: "f1", name: "ouroboros:finish_task", args: { summary: "blocked by api", status: "BLOCKED" } }],
+    toolCalls: [{ id: "f1", name: "orbloop:finish_task", args: { summary: "blocked by api", status: "BLOCKED" } }],
     todoList: todos,
   });
   const res = await runToolBatch(input);
@@ -259,7 +259,7 @@ test("auto-verify: failure feeds back; second failure on same step cancels/block
   const todos = [{ id: 7, content: "fix types", status: "in_progress" }];
   const vres = { ran: true, pass: false, summary: "tsc failed", errors: ["a.ts(1,1): error TS1", "b.ts(2,2): error TS2"] };
   const { input, state } = baseInput({
-    toolCalls: [{ id: "w1", name: "ouroboros:write", args: { path: "/tmp/fake-cwd/a.ts" } }],
+    toolCalls: [{ id: "w1", name: "orbloop:write", args: { path: "/tmp/fake-cwd/a.ts" } }],
     toolExecutor: { execute: async () => ({ success: true, output: "written", modifiedFiles: ["/tmp/fake-cwd/a.ts"] }) },
     todoList: todos,
     autoVerify: async () => vres,
@@ -284,7 +284,7 @@ test("auto-verify: failure feeds back; second failure on same step cancels/block
 
 test("auto-verify: first failure only counts; pass resets the counter", async () => {
   const first = baseInput({
-    toolCalls: [{ id: "w1", name: "ouroboros:write", args: { path: "/tmp/fake-cwd/a.ts" } }],
+    toolCalls: [{ id: "w1", name: "orbloop:write", args: { path: "/tmp/fake-cwd/a.ts" } }],
     toolExecutor: { execute: async () => ({ success: true, output: "written", modifiedFiles: ["/tmp/fake-cwd/a.ts"] }) },
     todoList: [{ id: 3, content: "step", status: "in_progress" }],
     autoVerify: async () => ({ ran: true, pass: false, summary: "lint failed", errors: ["e1"] }),
@@ -298,7 +298,7 @@ test("auto-verify: first failure only counts; pass resets the counter", async ()
   assert.ok(first.state.messages.some((m: any) => m.role === "system" && /This is step 3: step/.test(m.content)));
 
   const pass = baseInput({
-    toolCalls: [{ id: "w2", name: "ouroboros:write", args: { path: "/tmp/fake-cwd/a.ts" } }],
+    toolCalls: [{ id: "w2", name: "orbloop:write", args: { path: "/tmp/fake-cwd/a.ts" } }],
     toolExecutor: { execute: async () => ({ success: true, output: "written", modifiedFiles: ["/tmp/fake-cwd/a.ts"] }) },
     todoList: [{ id: 3, content: "step", status: "in_progress" }],
     autoVerify: async () => ({ ran: true, pass: true, summary: "checks passed", errors: [] }),
@@ -323,7 +323,7 @@ test("rm commands take a before/after snapshot and emit delete file_written + FI
     const bash = baseInput({
       allowDangerous: true,
       bashCwd: ws,
-      toolCalls: [{ id: "rm-bash", name: "ouroboros:bash", args: { command: "rm src/gone.txt", cwd: ws } }],
+      toolCalls: [{ id: "rm-bash", name: "orbloop:bash", args: { command: "rm src/gone.txt", cwd: ws } }],
       toolExecutor: { execute: async () => { rmSync(gone); return { success: true, output: "removed" }; } },
     });
     await runToolBatch(bash.input);
@@ -333,11 +333,11 @@ test("rm commands take a before/after snapshot and emit delete file_written + FI
     assert.ok(bash.state.events.some(([t, p]: any) => t === "FILE_WRITTEN" && p.path === gone && p.op === "delete"), "delete persisted in FILE_WRITTEN");
     assert.ok(!fw.some((e: any) => e.path === join(ws, "keep.txt")), "untouched file not reported");
 
-    // Direct ouroboros:rm tool (file is already gone when the result is indexed).
+    // Direct orbloop:rm tool (file is already gone when the result is indexed).
     const directPath = join(ws, "direct.txt");
     writeFileSync(directPath, "x");
     const direct = baseInput({
-      toolCalls: [{ id: "rm-tool", name: "ouroboros:rm", args: { path: directPath } }],
+      toolCalls: [{ id: "rm-tool", name: "orbloop:rm", args: { path: directPath } }],
       toolExecutor: { execute: async () => { rmSync(directPath); return { success: true, output: "removed" }; } },
     });
     await runToolBatch(direct.input);
@@ -365,7 +365,7 @@ test("mv commands take a before/after snapshot: source delete emitted, including
     const outMove = baseInput({
       allowDangerous: true,
       bashCwd: ws,
-      toolCalls: [{ id: "mv-out", name: "ouroboros:bash", args: { command: "mv src/a.txt ../outside/moved.txt", cwd: ws } }],
+      toolCalls: [{ id: "mv-out", name: "orbloop:bash", args: { command: "mv src/a.txt ../outside/moved.txt", cwd: ws } }],
       toolExecutor: { execute: async () => { renameSync(src, dst); return { success: true, output: "moved" }; } },
     });
     await runToolBatch(outMove.input);
@@ -379,7 +379,7 @@ test("mv commands take a before/after snapshot: source delete emitted, including
     const inMove = baseInput({
       allowDangerous: true,
       bashCwd: ws,
-      toolCalls: [{ id: "mv-in", name: "ouroboros:bash", args: { command: "mv b.txt b-renamed.txt", cwd: ws } }],
+      toolCalls: [{ id: "mv-in", name: "orbloop:bash", args: { command: "mv b.txt b-renamed.txt", cwd: ws } }],
       toolExecutor: { execute: async () => { renameSync(oldPath, newPath); return { success: true, output: "moved" }; } },
     });
     await runToolBatch(inMove.input);

@@ -1,5 +1,5 @@
 // =============================================================================
-// Ouroboros Budget Types — Resource limits & enforcement
+// Orbloop Budget Types — Resource limits & enforcement
 // =============================================================================
 
 // ---- Budget Specification ---------------------------------------------------
@@ -53,7 +53,7 @@ export const DEFAULT_WORKER_BUDGET: BudgetSpec = {
   maxTurns: 20,
   maxTokens: 100_000,
   timeoutMs: 120_000, // 2 minutes
-  maxToolCalls: { "ouroboros:bash": 10, "ouroboros:write": 5 },
+  maxToolCalls: { "orbloop:bash": 10, "orbloop:write": 5 },
   maxFilesModified: 10,
 };
 

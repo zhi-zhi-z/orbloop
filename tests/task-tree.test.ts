@@ -13,13 +13,13 @@ test("task tree rebuilds plan + delegated subtask from the transcript", () => {
   const dir = mkdtempSync(join(tmpdir(), "ouro-tree-"));
   const file = join(dir, "transcript.jsonl");
   const lines = [
-    event("TOOL_CALL", { id: "c1", name: "ouroboros:plan_tasks", args: { tasks: JSON.stringify(["读代码", "写结论"]) } }, 1),
+    event("TOOL_CALL", { id: "c1", name: "orbloop:plan_tasks", args: { tasks: JSON.stringify(["读代码", "写结论"]) } }, 1),
     event("TOOL_RESULT", { toolCallId: "c1", output: "plan set", success: true }, 2),
-    event("TOOL_CALL", { id: "c2", name: "ouroboros:update_todo", args: { id: 1, status: "completed" } }, 3),
+    event("TOOL_CALL", { id: "c2", name: "orbloop:update_todo", args: { id: 1, status: "completed" } }, 3),
     event("TOOL_RESULT", { toolCallId: "c2", output: "ok", success: true }, 4),
-    event("TOOL_CALL", { id: "c3", name: "ouroboros:delegate", args: { task: "查日志" } }, 5),
+    event("TOOL_CALL", { id: "c3", name: "orbloop:delegate", args: { task: "查日志" } }, 5),
     event("TOOL_RESULT", { toolCallId: "c3", output: "Delegated -> ticket t-abc123", success: true }, 6),
-    event("TOOL_CALL", { id: "c4", name: "ouroboros:poll", args: { ticketId: "t-abc123" } }, 7),
+    event("TOOL_CALL", { id: "c4", name: "orbloop:poll", args: { ticketId: "t-abc123" } }, 7),
     event("TOOL_RESULT", { toolCallId: "c4", output: "[t-abc123] completed (12s, 340 tokens)\n结果正文", success: true }, 8),
   ];
   writeFileSync(file, lines.join("\n") + "\n", "utf-8");

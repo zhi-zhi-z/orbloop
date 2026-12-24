@@ -10,8 +10,8 @@ export function normalizeCautionPolicy(value: unknown): CautionPolicy {
 
 /** Env override wins over config; invalid values fall back to the default. */
 export function getCautionPolicy(configured?: unknown, env: NodeJS.ProcessEnv = process.env): CautionPolicy {
-  if (env.OUROBOROS_CAUTION_POLICY !== undefined && env.OUROBOROS_CAUTION_POLICY !== "") {
-    return normalizeCautionPolicy(env.OUROBOROS_CAUTION_POLICY);
+  if (env.ORBLOOP_CAUTION_POLICY !== undefined && env.ORBLOOP_CAUTION_POLICY !== "") {
+    return normalizeCautionPolicy(env.ORBLOOP_CAUTION_POLICY);
   }
   return normalizeCautionPolicy(configured);
 }

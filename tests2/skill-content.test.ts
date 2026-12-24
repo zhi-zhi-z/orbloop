@@ -5,7 +5,7 @@
 // through the seam, and the load_skill tool layer allows up to 30k.
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -16,8 +16,8 @@ import { SkillInstaller } from "../src/cli/skill-installer.js";
 import { sliceSkillContent, SKILL_CHUNK_CHARS } from "../src/skills/skill-content.js";
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
-assert.ok(seam, "test seam must be exposed when OUROBOROS_TEST=1");
+const seam = (globalThis as any).__orbloopTest;
+assert.ok(seam, "test seam must be exposed when ORBLOOP_TEST=1");
 
 test("sliceSkillContent: short content is whole; long content pages with nextOffset", () => {
   const short = "small skill";
@@ -62,10 +62,10 @@ test("load_skill returns full short skills; long skills page and survive the too
     assert.ok(!second.output.includes("next offset"), "last chunk should not advertise another offset");
 
     // The load_skill-specific cap keeps the 20k chunk intact; other tools stay 8k.
-    const kept = seam.sanitizeToolOutput(first.output, "ouroboros:load_skill");
+    const kept = seam.sanitizeToolOutput(first.output, "orbloop:load_skill");
     assert.ok(kept.length > 8_000 && kept.length <= 30_000);
     assert.ok(!kept.includes("chars truncated"), "a 20k page must not be truncated by the tool layer");
-    const cut = seam.sanitizeToolOutput("X".repeat(20_000), "ouroboros:read");
+    const cut = seam.sanitizeToolOutput("X".repeat(20_000), "orbloop:read");
     assert.ok(cut.length <= 8_000);
     assert.match(cut, /chars truncated/);
   } finally {

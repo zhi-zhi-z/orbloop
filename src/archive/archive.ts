@@ -33,7 +33,7 @@ import { reportError } from "../util/error-report.js";
 //    header says so explicitly.
 //  - Every read/write is wrapped in try/catch: a corrupt archive must never break
 //    the engine.
-//  - Pruning only removes Ouroboros-generated folders (marked with .ouroboros-archive)
+//  - Pruning only removes Orbloop-generated folders (marked with .orbloop-archive)
 //    whose target vanished; user-placed files are never touched.
 // =============================================================================
 
@@ -54,7 +54,7 @@ import type { AgentGroup, GroupMember } from "../coordination/groups.js";
 
 const ARCHIVE_ROOT = "archive";
 /** Marker file written into every generated folder — pruning only touches these. */
-const MARKER = ".ouroboros-archive";
+const MARKER = ".orbloop-archive";
 const TXT_LIMIT = 400; // history.md output truncation
 
 // ---- small shared helpers -----------------------------------------------------
@@ -85,7 +85,7 @@ function readJson<T>(p: string): T | null {
 function writeMarker(dir: string): void {
   try {
     writeFileSync(join(dir, MARKER), "", "utf-8");
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* best-effort */
   }
 }
@@ -137,7 +137,7 @@ function readInstances(): Map<string, InstanceRecord> {
       const rec = readJson<InstanceRecord>(join(dir, f));
       if (rec && rec.sessionId) out.set(rec.sessionId, rec);
     }
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* no instances dir yet */
   }
   return out;
@@ -195,10 +195,10 @@ function writeReadme(dir: string, sessionId: string, ctx: MemberCtx): void {
   const lines = [`# ${rows[0][1]} 归档`];
   for (const [k, v] of rows) lines.push(`| ${k} | ${v} |`);
   lines.push("");
-  lines.push(`> 归档文件由 Ouroboros 自动生成（\`archive_rebuild\`），源数据见 \`sessions/<sessionId>/\` 等。`);
+  lines.push(`> 归档文件由 Orbloop 自动生成（\`archive_rebuild\`），源数据见 \`sessions/<sessionId>/\` 等。`);
   try {
     writeFileSync(join(dir, "README.md"), lines.join("\n") + "\n", "utf-8");
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* best-effort */
   }
 }
@@ -207,7 +207,7 @@ function copyTranscript(dir: string, sessionId: string): void {
   try {
     const src = dataPath("sessions", sessionId, "transcript.jsonl");
     if (existsSync(src)) copyFileSync(src, join(dir, "transcript.jsonl"));
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* best-effort */
   }
 }
@@ -232,7 +232,7 @@ function writeHistoryMd(dir: string, sessionId: string): void {
   }
   try {
     writeFileSync(join(dir, "history.md"), lines.join("\n"), "utf-8");
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* best-effort */
   }
 }
@@ -244,7 +244,7 @@ function writeToolFlow(dir: string, sessionId: string): void {
   try {
     const body = flow.map((e) => JSON.stringify({ type: e.type, ...e.payload })).join("\n");
     writeFileSync(join(dir, "tool-flow.jsonl"), `${body}\n`, "utf-8");
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* best-effort */
   }
 }
@@ -267,7 +267,7 @@ function writeExecution(dir: string, sessionId: string, ctx: MemberCtx): void {
   };
   try {
     writeFileSync(join(dir, "execution.json"), JSON.stringify(exec, null, 2) + "\n", "utf-8");
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* best-effort */
   }
 }
@@ -291,7 +291,7 @@ function writeGitCommits(dir: string, sessionId: string): void {
     "# git 相关工具调用（由 tool-flow.jsonl 推导；同一仓库内所有代理共享 Git 历史，本文件仅记录该代理发起的调用）";
   try {
     writeFileSync(join(dir, "git-commits.jsonl"), `${header}\n${rows.map((r) => JSON.stringify(r)).join("\n")}\n`, "utf-8");
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* best-effort */
   }
 }
@@ -313,7 +313,7 @@ function writeTaskTree(dir: string, sessionId: string, ctx: MemberCtx): void {
   };
   try {
     writeFileSync(join(dir, "task-tree.json"), JSON.stringify(tree, null, 2) + "\n", "utf-8");
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* best-effort */
   }
 }
@@ -328,47 +328,47 @@ function writeMemory(dir: string): void {
   try {
     const c = readFileSync(working, "utf-8").trim();
     if (c) parts.push(c);
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* no working memory yet */
   }
   parts.push("# ---- 长期记忆（全局共享） ----");
   try {
     const c = readFileSync(longterm, "utf-8").trim();
     if (c) parts.push(c);
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* no longterm yet */
   }
   if (parts.length <= 1) return;
   try {
     writeFileSync(join(dir, "memory.jsonl"), parts.join("\n") + "\n", "utf-8");
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* best-effort */
   }
 }
 
 function writeWorkflows(dir: string): void {
-  const dirs = [dataPath("skills", "workflows"), join(process.cwd(), ".ouroboros", "skills", "workflows")];
+  const dirs = [dataPath("skills", "workflows"), join(process.cwd(), ".orbloop", "skills", "workflows")];
   const files: string[] = [];
   for (const d of dirs) {
     try {
       for (const f of readdirSync(d)) {
         if (f.endsWith(".yaml") || f.endsWith(".yml")) files.push(join(d, f));
       }
-    } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+    } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
       /* missing dir */
     }
   }
   const lines = [
     "# 工作流（共享库）",
     "",
-    "> 工作流是共享库（`~/.ouroboros/skills/workflows` 与项目 `.ouroboros/skills/workflows`），不属于单个代理，此处仅做索引。",
+    "> 工作流是共享库（`~/.orbloop/skills/workflows` 与项目 `.orbloop/skills/workflows`），不属于单个代理，此处仅做索引。",
     "",
   ];
   if (files.length === 0) lines.push("（暂无工作流）");
   else for (const f of files) lines.push(`- \`${f}\``);
   try {
     writeFileSync(join(dir, "workflows.md"), lines.join("\n") + "\n", "utf-8");
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* best-effort */
   }
 }
@@ -394,7 +394,7 @@ function copyGroupYaml(g: AgentGroup, groupDir: string): void {
   try {
     const src = join(groupsDir(), g.id, "group.yaml");
     if (existsSync(src)) copyFileSync(src, join(groupDir, "_group.yaml"));
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* best-effort */
   }
 }
@@ -425,7 +425,7 @@ function writeGroupReadme(g: AgentGroup, groupDir: string, memberFolders: Record
   }
   try {
     writeFileSync(join(groupDir, "README.md"), lines.join("\n") + "\n", "utf-8");
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* best-effort */
   }
 }
@@ -433,8 +433,8 @@ function writeGroupReadme(g: AgentGroup, groupDir: string, memberFolders: Record
 // ---- pruning ---------------------------------------------------------------------
 
 /**
- * Remove Ouroboros-generated folders whose target vanished. Only touches dirs
- * containing the .ouroboros-archive marker. Keeps: current group dirs (and their
+ * Remove Orbloop-generated folders whose target vanished. Only touches dirs
+ * containing the .orbloop-archive marker. Keeps: current group dirs (and their
  * member subdirs) + current ungrouped dirs.
  */
 function prune(root: string, keepGroup: Set<string>, keepMember: Set<string>, keepUngrouped: Set<string>): void {
@@ -452,11 +452,11 @@ function prune(root: string, keepGroup: Set<string>, keepMember: Set<string>, ke
           const sp = join(p, sub);
           if (hasMarker(sp) && !keepMember.has(sp)) rmSync(sp, { recursive: true, force: true });
         }
-      } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+      } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
         /* best-effort */
       }
     }
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* best-effort */
   }
 }
@@ -532,7 +532,7 @@ function build(): void {
       JSON.stringify({ generatedAt: isoNow(), groups: groupsSummary, ungrouped: ungroupedSummary }, null, 2) + "\n",
       "utf-8",
     );
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* best-effort */
   }
 
@@ -547,7 +547,7 @@ function build(): void {
 export function buildArchive(): void {
   try {
     build();
-  } catch  (__ouroborosErr) { reportError("archive", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
     /* archive must never break the engine */
   }
 }

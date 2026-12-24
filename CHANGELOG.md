@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
+All notable changes to Orbloop Agent. Dates are local (Asia/Shanghai).
 
 > **How to read / 怎么读**: start with **Highlights** and **Upgrade / 升级注意** in each release. Internal refactors, coverage baselines and test counts are in the indented "内部实现 / Verification" details. For current security boundaries read [README 安全边界](README.md#安全边界先读--security-boundary--read-first).
 
@@ -60,20 +60,20 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 - Dependency/lock changes: `package.json` (`figlet ^1.13.2`, `js-yaml ^4.3.3`, `tsx ^4.23.16`, `audit:prod`), `package-lock.json` (170 `registry.npmjs.org` resolved URLs), `.gitignore`, `.github/workflows/{test,soak}.yml`, `.github/dependabot.yml`, `.github/ISSUE_TEMPLATE/{bug,feature,config}.yml`, `.github/PULL_REQUEST_TEMPLATE.md`, `CONTRIBUTING.md`, `SECURITY.md`, `README.md`, `tests2/README.md`.
 - **指标**：`tests2` **574 / 574 pass / 0 skip / 0 fail**；desktop **2 / 2**；总覆盖 **83.73% lines / 76.15% branches / 84.19% functions**；**67 gates**；`audit:any` baseline **464 / 61 files** 未变；空 catch 1；`audit:prod` **0**（full audit：4 moderate dev-only）；legacy 15/15；mutation 11/11；soak 120+20；typecheck/imports/dead 绿。
-- Repo history re-check: no real secrets or `.env` ever tracked; author email is GitHub noreply; tracked `.env.example` and `.ouroboros/config.yaml` contain only env placeholders/no keys; test fixtures contain deliberately fake keys (possible secret-scanner false positives).
+- Repo history re-check: no real secrets or `.env` ever tracked; author email is GitHub noreply; tracked `.env.example` and `.orbloop/config.yaml` contain only env placeholders/no keys; test fixtures contain deliberately fake keys (possible secret-scanner false positives).
 
 ## [1.25.0] — 2026-12-23
 
 ### Highlights
 
 - **First-party desktop MVP (`desktop/`)** — local HTTP/SSE server + `EngineBridge` + plain-DOM renderer + Electron shell, all driving the existing `src/engine.ts` child (no second agent loop, no `repl.ts` in the renderer):
-  - Chat stream with text deltas, tool start/stop/result cards, cancel, history replay and switching/new sessions; session switches use `continue <id>` with a pinned `OUROBOROS_SESSION_ID` so the same id + transcript are reused (bare `resume` deliberately loads history into a fresh id). One active session; switch is refused while a query runs.
+  - Chat stream with text deltas, tool start/stop/result cards, cancel, history replay and switching/new sessions; session switches use `continue <id>` with a pinned `ORBLOOP_SESSION_ID` so the same id + transcript are reused (bare `resume` deliberately loads history into a fresh id). One active session; switch is refused while a query runs.
   - Readable permission dialog: title, risk, target, caution reason, details, bounded/redacted preview, countdown, Deny (default/Esc) + Allow once; session/all scopes hidden for `explicitOnly`; ask_user questions/options modal; timeouts close the dialog and **deny**.
   - Review: changed files list + session baseline unified diff (write/edit/rm pre-images, works in non-git folders), falling back to git diff then bounded file preview (text/images/binary/missing). No restore/undo; baseline is in-memory and lost on engine restart.
   - Status bar (model, tokens, context bar, daily cost/limit, permission mode, busy/queued), Electron tray + hide-to-tray, OS notifications for completion/error/permission/ask while unfocused, browser notifications in web mode when hidden; never auto-approves.
   - Local-only security: `127.0.0.1`, random per-launch token for page/API/SSE, CSP, text-only DOM rendering, Electron `contextIsolation`/no `nodeIntegration`, navigation/window-open denied; permission display redacts secrets and bounds length.
 - **Engine protocol additions (additive)**:
-  - `permission_request` now includes `summary` (`{tool,title,risk,summary,target,details,preview,caution,explicitOnly,truncated,redacted}`), `caution`, `explicitOnly`, `expiresAt`; emits `permission_resolved` and `permission_timeout`; the permission delegate now receives `(tool,args,caution,explicitOnly)`. `src/security/permission-summary.ts` builds safe readable summaries (redaction + caps; never throws). `OUROBOROS_PERMISSION_TIMEOUT_MS` (200ms–10min) overrides the 120s test/backstop timeout; timed-out requests still deny.
+  - `permission_request` now includes `summary` (`{tool,title,risk,summary,target,details,preview,caution,explicitOnly,truncated,redacted}`), `caution`, `explicitOnly`, `expiresAt`; emits `permission_resolved` and `permission_timeout`; the permission delegate now receives `(tool,args,caution,explicitOnly)`. `src/security/permission-summary.ts` builds safe readable summaries (redaction + caps; never throws). `ORBLOOP_PERMISSION_TIMEOUT_MS` (200ms–10min) overrides the 120s test/backstop timeout; timed-out requests still deny.
   - New `{cmd:"status"}` → `status` event: `sessionId`, model provider/name, persistent usage + cost, cost limits, context occupancy, permission mode, workspace, busy/queued/state. UI also keeps using live `usage`/`context`/`state` events.
   - New `{cmd:"file_diff",path}` → `file_diff` event backed by `src/session/file-diff.ts`: bounded, session-scoped, memory-only pre-image baselines captured for direct `write`/`edit`/`rm` in `tool-batch` (first capture wins). Non-git write/edit/rm changes now get a unified diff; binary/oversized/unreadable baselines return `ok:false` explicitly. Caps: 256 KiB/file, 256 files/session, 8 MiB total, 200 KiB diff.
 - **Freeze note**: v1.25.0 is the only feature window; no new tools/channels/providers/config editors/workflow/KB/group editors, settings platform, mobile/cloud/multi-user, auto-update/signing, remote access or file restore. Continue with bug/security/docs/test fixes and the existing desktop surface only unless a new explicit decision reopens features.
@@ -82,7 +82,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 - Desktop is an opt-in local app; running `npm install` now also fetches Electron (devDependency). `npm run desktop` (web mode) does not need the Electron binary; CI sets `ELECTRON_SKIP_BINARY_DOWNLOAD=1` and only runs the Node-side bridge/server tests (`npm run test:desktop`).
 - Permission display is now summarized/redacted; raw args remain in the engine event for protocol compatibility, but the MVP renderer never shows raw args instead of the summary. `explicitOnly` (caution-confirm) cannot be session/all allowed in the dialog; the central engine permission/JIT gates are unchanged.
-- `OUROBOROS_PERMISSION_TIMEOUT_MS` only affects the desktop engine child's permission backstop. Unanswered requests deny; they never auto-approve.
+- `ORBLOOP_PERMISSION_TIMEOUT_MS` only affects the desktop engine child's permission backstop. Unanswered requests deny; they never auto-approve.
 - Non-git diffs are only available for direct write/edit/rm actions and only while the engine process lives; bash edits in non-git folders still fall back to preview/git. No file restore/undo.
 - Background notifications require the desktop app (or browser page in web mode) to stay alive. If the app is fully quit, runs stop; use the CLI/daemon for detached jobs.
 
@@ -92,7 +92,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 - New desktop: `desktop/bridge.mjs` (spawn/continue/stop, event buffer, request helpers, pending permissions/asks, session/files/status/file ops), `desktop/server.mjs` (tokenized page/API/SSE, 127.0.0.1), `desktop/renderer/{index.html,styles.css,app.js}`, `desktop/electron-main.cjs`, `desktop/preload.cjs`, `desktop/launch-electron.mjs`, `desktop/assets/icon.png`, `desktop/tests/desktop.test.mjs`, `desktop/README.md`.
 - Tests: `tests2/permission-summary.test.ts` (4), `tests2/desktop-protocol.test.ts` (2, incl. timeout deny + file_diff + deny/allow), `tests2/file-diff.test.ts` (21), `permission-ask` delegate propagation (+1), `desktop/tests/desktop.test.mjs` (2: auth/snapshot/chat/status/preview/session new-switch; permission/file_diff). Electron hidden-window smoke verified renderer connect → permission modal → allow-once write → streaming final text → file list → baseline diff with 0 console errors (not CI; Electron GUI not run in CI).
 - **指标**：`tests2` **574 / 574 pass / 0 skip / 0 fail**；总覆盖 **83.72% lines / 76.13% branches / 84.19% functions**；**67 gates**；`audit:any` baseline **464 / 61 files**（新增代码 0 新增 any，未改基线）；`error-report.ts` 86.31/94.64/60；`permission-summary.ts` 93.04/80/87.5；`file-diff.ts` 95.31/88.34/95.65；`engine.ts` 81.16/47.51/76.47；`repl.ts` 66.61/75.4/87.25；空 catch 1；mutation 11/11；legacy 15/15；soak 120+20；desktop tests 2/2；typecheck/audit:imports/audit:catches/dead:check 绿。
-- **CI / Release**：main `tests` [51353490064](https://github.com/zhi-zhi-z/ouroboros-agent/actions/runs/51353490064)（Windows+Linux，含 `test:desktop`）、tag `v1.25.0` `tests` [51353541642](https://github.com/zhi-zhi-z/ouroboros-agent/actions/runs/51353541642)、nightly `soak` [51354450692](https://github.com/zhi-zhi-z/ouroboros-agent/actions/runs/51354450692)（500+50 soak、coverage、mutation）均 **success**；发布 [v1.25.0](https://github.com/zhi-zhi-z/ouroboros-agent/releases/tag/v1.25.0)。
+- **CI / Release**：main `tests` [51353490064](https://github.com/zhi-zhi-z/orbloop/actions/runs/51353490064)（Windows+Linux，含 `test:desktop`）、tag `v1.25.0` `tests` [51353541642](https://github.com/zhi-zhi-z/orbloop/actions/runs/51353541642)、nightly `soak` [51354450692](https://github.com/zhi-zhi-z/orbloop/actions/runs/51354450692)（500+50 soak、coverage、mutation）均 **success**；发布 [v1.25.0](https://github.com/zhi-zhi-z/orbloop/releases/tag/v1.25.0)。
 
 ## [1.24.3] — 2026-12-23
 
@@ -100,7 +100,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 - **WeChat 走单向只读 latch**：`createWechatSharedRuntime()` 不再只调用可被清除的 `setHeadlessToolAllowlist()`，而是用新增 `lockHeadlessToolset()` 安装 **one-way read-only base**；bootstrap 失败/畸形仍清 runtime 收窄，但 base 保持锁定（`isReadOnlyToolsetLocked()` 为 true，bash/write 仍被拒）。测试覆盖失败路径、`set`/`clear` 不能放宽、自定义 allowlist 只能收窄。
 - **权限策略真正只有一份**：`wechat/headless-policy.ts` 改为纯兼容 facade（`WECHAT_ALLOWED_TOOLS` 与 `READ_ONLY_TOOL_FQNS` **同一对象**，无本地 `new Set`；`wechatToolAllowed` 直接查 canonical set，`wechatWritesAllowed` 由 canonical set 推导）。新增 identity + 静态防漂移测试；`wechat/shared-runtime.ts` 与 `security/headless-policy.ts` 共用同一 base。
-- **reportError 去重，stderr 不再每轮刷屏**：相同 `(scope, code, message, context)` 合并到一条 `recentErrorReports` 记录并累计 `occurrences/lastAt`；stderr 行默认 **5 分钟**窗口内只打一次（`OUROBOROS_ERROR_DEDUPE_MS` 可调，`0` 关闭）；超过 200 条不同记录按最旧淘汰。`session.resume` 在非 git 目录的 `git diff` 现在识别为预期（Linux 128 / Windows 129 两种退出码），并用 `stdio: pipe` 捕获 usage 文本不再污染终端；其它 git 错误仍上报。
+- **reportError 去重，stderr 不再每轮刷屏**：相同 `(scope, code, message, context)` 合并到一条 `recentErrorReports` 记录并累计 `occurrences/lastAt`；stderr 行默认 **5 分钟**窗口内只打一次（`ORBLOOP_ERROR_DEDUPE_MS` 可调，`0` 关闭）；超过 200 条不同记录按最旧淘汰。`session.resume` 在非 git 目录的 `git diff` 现在识别为预期（Linux 128 / Windows 129 两种退出码），并用 `stdio: pipe` 捕获 usage 文本不再污染终端；其它 git 错误仍上报。
 - **explicit-any 基线（不引入 ESLint）**：新增零依赖 AST 审计 `npm run audit:any`（TS `AnyKeyword` 等价于 `@typescript-eslint/no-explicit-any`）。当前 **464 occurrences / 61 files** 写入 `scripts/any-baseline.json`，作为 warn-equivalent 债务；**任何文件或总数新增即失败**，减少时提示下调基线。CI Windows + Linux 都加步骤。
 - **桌面 MVP 判断**：建议 v1.24.3 全量验证/CI 绿后冻结**产品新功能**（bug/security/桌面协议例外），按 [docs/desktop-mvp-plan.md](docs/desktop-mvp-plan.md) 做最小可用桌面；六个能力的现状、缺口、后台任务和验收标准见该文档。
 
@@ -111,8 +111,8 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 ### 升级注意 / Behavior changes
 
-- 嵌入 WeChat runtime 后，**整个进程**的只读 base 一直保留（fail-closed）；释放只读需用未设置 WeChat/`OUROBOROS_READ_ONLY` 的新进程。自定义 `opts.allowlist` 只能收窄 canonical WeChat 集，不能加入写工具。
-- `reportError` 相同错误在窗口内只打第一行，后续次数体现在 `recentErrorReports` 的 `occurrences`；`OUROBOROS_QUIET_ERRORS=1` 仍只静默 stderr、保留内存记录。
+- 嵌入 WeChat runtime 后，**整个进程**的只读 base 一直保留（fail-closed）；释放只读需用未设置 WeChat/`ORBLOOP_READ_ONLY` 的新进程。自定义 `opts.allowlist` 只能收窄 canonical WeChat 集，不能加入写工具。
+- `reportError` 相同错误在窗口内只打第一行，后续次数体现在 `recentErrorReports` 的 `occurrences`；`ORBLOOP_QUIET_ERRORS=1` 仍只静默 stderr、保留内存记录。
 - `git diff` 在非 git 目录不再产生 `session.resume` 错误；仓库外 plain folder 的恢复日志干净。
 - `build`/`test` 的 CI 多一步 `npm run audit:any`；新增显式 `any` 需具体类型或显式更新基线并说明理由。
 
@@ -126,7 +126,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 ### Highlights
 
-- **MCP 8KB 边界补齐**：`formatMcpResultForTool` 现在按**最终格式化输出**（`[UNTRUSTED ...]` 头、注入告警、分页 footer 全部计入）是否超过 8KB 来决定是否进入分页；此前 7.95KB body + wrapper 可能总长 > 8KB，却因 body ≤ 8KB 直接返回，随后被 `sanitizeToolOutput` 的 8KB 通用上限头尾截断而没有分页入口（仍有静默丢失边缘）。现在超限即进入 `ouroboros:mcp_read_result` 分页。
+- **MCP 8KB 边界补齐**：`formatMcpResultForTool` 现在按**最终格式化输出**（`[UNTRUSTED ...]` 头、注入告警、分页 footer 全部计入）是否超过 8KB 来决定是否进入分页；此前 7.95KB body + wrapper 可能总长 > 8KB，却因 body ≤ 8KB 直接返回，随后被 `sanitizeToolOutput` 的 8KB 通用上限头尾截断而没有分页入口（仍有静默丢失边缘）。现在超限即进入 `orbloop:mcp_read_result` 分页。
 - 回归测试：7950 字符 MCP body + JSON/wrapper 超 8KB 时必须分页且最终输出 ≤ 8000；9000 字符无损取回仍通过。
 
 ### Verification
@@ -137,22 +137,22 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 ### Highlights（用户可见）
 
-- **只读硬开关不可逆**：`OUROBOROS_READ_ONLY=1` 现在是**单向 base latch**；`setHeadlessToolAllowlist()` 只能在其上继续收窄，`clearHeadlessToolAllowlist()` 不会再把它清回“全部放行”。WeChat bootstrap 失败后也不会重新打开写工具；env 在模块加载后才出现（`.env` 在 bootstrap 内加载）也能在第一次工具检查时生效。
-- **MCP 结果不再被 4KB 截断**：`sanitizeExternal` 只负责**全量**注入检测与 UNTRUSTED 包裹，长度预算交给调用层；MCP 结果上限对齐普通工具的 **8KB**，超长结果通过新增 `ouroboros:mcp_read_result` 工具按 `result_id + offset` 分页取回，不再静默丢 5KB。注入出现在 4KB 之后也会被发现（检测扫描完整结果）。
+- **只读硬开关不可逆**：`ORBLOOP_READ_ONLY=1` 现在是**单向 base latch**；`setHeadlessToolAllowlist()` 只能在其上继续收窄，`clearHeadlessToolAllowlist()` 不会再把它清回“全部放行”。WeChat bootstrap 失败后也不会重新打开写工具；env 在模块加载后才出现（`.env` 在 bootstrap 内加载）也能在第一次工具检查时生效。
+- **MCP 结果不再被 4KB 截断**：`sanitizeExternal` 只负责**全量**注入检测与 UNTRUSTED 包裹，长度预算交给调用层；MCP 结果上限对齐普通工具的 **8KB**，超长结果通过新增 `orbloop:mcp_read_result` 工具按 `result_id + offset` 分页取回，不再静默丢 5KB。注入出现在 4KB 之后也会被发现（检测扫描完整结果）。
 - **`mv` / `rename` 不再留下幽灵文件**：`mv`、`Move-Item`、`ren`、`Rename-Item` 以及可能删除文件的 git 写操作现在一律做 before/after 快照；移动出工作区/工作区内重命名都会产生 source `delete` 事件并持久化为 `FILE_WRITTEN`，`file_written` 事件的 `op` 类型补上 `"delete"`。
 - **`daily-usd.json` 损坏可自愈且日预算 fail closed**：坏文件先隔离到 `.corrupt-<时间>-<随机>` 保留证据；优先从 `.bak` 恢复，否则用本地 seed。**配置了 `maxDailyUsd` 时恢复值至少为 cap，当天剩余调用按“已到上限”阻断**（不会静默归零把预算放大 N 倍）；没有配置上限时用本地累计恢复并继续。每次写入带 fsync + `.bak` 镜像；传输失败的本地差额通过下次 `seedUsd` 对账补回。
 
 ### 升级注意 / Behavior changes
 
 - `sanitizeExternal(content, source, mode, { maxChars })` 默认**不再截断**；需要 prompt 级预算的调用方显式传 `maxChars`（peer inbox、MCP 描述仍为 4000）。webfetch / 外部文件等工具输出改由统一的 8KB `sanitizeToolOutput` 截断，和普通工具一致。
-- 只读模式下 `clearHeadlessToolAllowlist()` 现在只清 per-runtime 收窄，不解除环境锁；需要解除只读的进程应重新以未设置 `OUROBOROS_READ_ONLY` 的环境启动。
+- 只读模式下 `clearHeadlessToolAllowlist()` 现在只清 per-runtime 收窄，不解除环境锁；需要解除只读的进程应重新以未设置 `ORBLOOP_READ_ONLY` 的环境启动。
 - 配置了 daily cap 且遇到损坏存储时会**保守封锁当天剩余调用**；确认要重置时显式清理当日 `daily-usd.json`（坏文件已隔离保留）或等到下一天 rollover。`readDailyCost()` 仍是严格诊断读（坏文件会抛 `DailyCostCorruptionError`）；预算路径用 `readDailyCostRecovering()` / `addDailyCost()`。
 - `mv` / `rename` / `git checkout` 等可能删除文件的操作从 `none`/`post-only` 改为 `before-after` 树快照：换来删除事件完整性，代价是这类命令多一次有界树扫描（仍受 `TREE_MAX_FILES` / `TREE_MAX_DEPTH` 限制）。
 
 ### 内部实现 / Verification
 
 - **read-only 不变量**：`src/security/headless-policy.ts` 拆 `readOnlyLocked` base 与 per-runtime `allowlist`，effective = base ∩ narrowing；env 惰性单向后锁；测试覆盖 `set`/`clear` 不能放宽、WeChat bootstrap 失败不清锁、`.env` 晚加载探针（子进程）。
-- **MCP 分页**：新增 `src/mcp/output.ts`（`McpResultStore` 32 条 / 2M chars / 30min TTL、8KB 输出预算、纯函数分页渲染、代理工具 `ouroboros:mcp_read_result`）；`mcp/policy.ts` 只保留描述/短结果格式化；`repl.ts` 注册 companion reader。
+- **MCP 分页**：新增 `src/mcp/output.ts`（`McpResultStore` 32 条 / 2M chars / 30min TTL、8KB 输出预算、纯函数分页渲染、代理工具 `orbloop:mcp_read_result`）；`mcp/policy.ts` 只保留描述/短结果格式化；`repl.ts` 注册 companion reader。
 - **mv 删除链**：`command-actions.ts` 增 `MOVE_VERBS`、`ren/rename/rename-item` 写意图、git 可删除子命令 `mayDelete` → before-after；`file-index.ts` 补 rename 输出动词；`tool-batch.ts` 依赖 `commandSnapshotMode`，不新增重复逻辑；`EngineEvent` 的 `file_written.op` 增 `"delete"`。新增 command-actions、snapshot-dir-tree、tool-batch 集成测试（含移出工作区、目录/重命名、FILE_WRITTEN 持久化）。
 - **daily cost**：`readStored` 区分 IO error 与 JSON/shape corruption；`loadLocked` 隔离 + `.bak`/seed + cap fail-closed；`writeStored` fsync（Windows EPERM/EINVAL 降级 best-effort）+ `.bak`；`repl.ts` 两处 sync 与 add 传 cap/seed；新增 cap/backup/旧日 backup/坏 backup/IO error/zero delta/并发测试。
 - **指标**：`tests2` **539 / 539 pass / 0 skip**；总覆盖 **83.17% lines / 75.46% branches / 84.03% functions**；**65** gates（新增 `mcp/output.ts` 85/70/85）；`repl.ts` 1929 行（65.62/76.61/87.25）；空 catch 仍 **1**；src `: any` 315（v1.24.0 314）；mutation 11/11；legacy 15/15；soak 120+20；CI main/tag/nightly。
@@ -162,11 +162,11 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 ### Highlights（用户可见）
 
 - **安全边界写在 README 最顶部**：这是可信本地工具，**不是沙箱**；`permissionMode=bypass` 等于把本机交给模型/工具链。无人值守或接收外部输入时，明确两条硬路径：
-  1. **容器 / VM**：把 Ouroboros、shell、工作区放进一次性容器/VM（不挂 Docker socket/凭据/完整 home，限制网络），OS 边界由容器/VM 提供；
-  2. **只读工具集**：新增 `OUROBOROS_READ_ONLY=1` —— 模型 schema + `ToolExecutor` 双重 allowlist，只允许 read/ls/search/grep/find/view/time/memory/load_skill/webfetch/websearch；bash/write/edit/rm/mkdir/delegate 等不可见也不可执行，`bypass` 也不能放行。
+  1. **容器 / VM**：把 Orbloop、shell、工作区放进一次性容器/VM（不挂 Docker socket/凭据/完整 home，限制网络），OS 边界由容器/VM 提供；
+  2. **只读工具集**：新增 `ORBLOOP_READ_ONLY=1` —— 模型 schema + `ToolExecutor` 双重 allowlist，只允许 read/ls/search/grep/find/view/time/memory/load_skill/webfetch/websearch；bash/write/edit/rm/mkdir/delegate 等不可见也不可执行，`bypass` 也不能放行。
 - **非生产推荐 / Experimental 清单**：README 明示 WeChat 全链路、第三方 MCP server、Skills 适配器、Recipes 自动学习适合容器 + 只读模式、仅接可信来源；并给这些模块加了**低基线覆盖率门禁**（总门禁 **49 → 64**），同时新增 MCP stdio 真实子进程接线测试（`mcp/client.ts` 27.77% → **93.43%** lines）。
-- **诚实的默认值**：README 不再写 "No hard step limit"；实际默认 **40 steps / 15 分钟 / 300k tokens / 180s LLM timeout**，对应 `OUROBOROS_MAX_STEPS` / `OUROBOROS_TURN_TIMEOUT_MS` / `OUROBOROS_TURN_MAX_TOKENS` / `OUROBOROS_LLM_TIMEOUT_MS`，设为 `0` 即关闭该项。
-- **仓库与工具配置对齐**：`package.json` repository 改为 `zhi-zhi-z/ouroboros-agent`；Windows ACL 测试与生产实现都用绝对路径 `%SystemRoot%\System32\whoami.exe` / `icacls.exe`，不依赖 PATH。
+- **诚实的默认值**：README 不再写 "No hard step limit"；实际默认 **40 steps / 15 分钟 / 300k tokens / 180s LLM timeout**，对应 `ORBLOOP_MAX_STEPS` / `ORBLOOP_TURN_TIMEOUT_MS` / `ORBLOOP_TURN_MAX_TOKENS` / `ORBLOOP_LLM_TIMEOUT_MS`，设为 `0` 即关闭该项。
+- **仓库与工具配置对齐**：`package.json` repository 改为 `zhi-zhi-z/orbloop`；Windows ACL 测试与生产实现都用绝对路径 `%SystemRoot%\System32\whoami.exe` / `icacls.exe`，不依赖 PATH。
 - **更可读的文档**：README 顶部加入安全边界、硬路径与实验清单；本 CHANGELOG 增加阅读说明；详细 lint/覆盖率分解从 README 移到 [tests2/README.md](tests2/README.md) 与 [docs/security-audit-2026-12-20.md](docs/security-audit-2026-12-20.md)。
 
 ### 内部实现 / Verification（折叠）
@@ -193,7 +193,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 2. **`repl.ts` coverage ratchet**: the debt-heavy file (53 optional catches) is now gated instead of excluded — `src/repl.ts`: lines floor **60**, branches 65, functions 70; actual 66.30/74.32/86.23. Raise floors only upward. `coverage-gates.test.ts` updated; header comment no longer says "trend only".
 3. **Global daily USD bucket**: new `runtime/daily-cost.ts` (`readDailyCost` / `addDailyCost`, `dataPath("cost","daily-usd.json")`). Read-modify-write under `withFileLock` + atomic temp/rename; `queryLoop` syncs before every limit check and adds spend after each LLM step, so `maxDailyUsd` is one shared budget across sessions/engines, not N×25. Session meta `dayUsd` remains as a dashboard mirror (legacy value overwritten on first sync); lock/read failure falls back to the stricter in-memory total. Corrupt file → caller falls back (no silent reset to zero). Tests: rollover, corruption, 4 concurrent worker processes × 3 adds (no lost update), and a queryLoop test proving another session's global spend stops the turn before any LLM call. **Upgrade note**: today's pre-existing per-session `dayUsd` is not migrated into the new global file.
 4. **`engine.ts` subprocess coverage**: `isolatedProcessEnv` now pins relative `NODE_V8_COVERAGE` absolute (child temp cwd was writing coverage into a temp dir that got deleted); engine E2Es exit cleanly (`exit` command) so V8 flushes coverage; new `engine-protocol-e2e.test.ts` drives the JSONL protocol (config/session/workspace/file preview/files/memory/completions/groups/kb/skills/instances/permissions/workflows/query/checkpoint/rewind/fork/translate/git/set_instance_name/archive/config_set/session_delete/clear_history/error cases + clean exit) with a fake provider module. `engine.ts` now reports **77.88% lines / 42.17% branches / 70.58% functions**; gate 70/35/60. `group-workspace.test.ts` exits engine gracefully.
-5. **Delete/chmod/mkdir write-intent + deletion diffs**: removed `mkdir/chmod/chown/rmdir/rm/rimraf/unlink/del/erase/rd/remove-item/ri` from `READ_ONLY_VERBS`; added delete/chmod/chown/xcopy verbs to `WRITE_VERBS`; any delete command (`rm x`, PowerShell deletes, `find -delete` / `find -exec rm …`) sets `deletes=true` → write intent + **before-after** snapshot. `diffDirTree` now emits `{op:"delete"}` for removed files; `FileOp`/tool-batch/file-index support `delete`; bash diffs and direct `ouroboros:rm` emit `file_written`/`FILE_WRITTEN` with `op:"delete"`; transcript `FILE_WRITTEN`/`:rm` replay handles tombstones (current file list still drops missing files by design). Tests: write-intent/snapshot updates, diffDirTree delete, tool-batch bash-rm + direct-rm events. `chmod`/`mkdir` are write-intent but remain post-only (mode bits aren't part of the tree snapshot).
+5. **Delete/chmod/mkdir write-intent + deletion diffs**: removed `mkdir/chmod/chown/rmdir/rm/rimraf/unlink/del/erase/rd/remove-item/ri` from `READ_ONLY_VERBS`; added delete/chmod/chown/xcopy verbs to `WRITE_VERBS`; any delete command (`rm x`, PowerShell deletes, `find -delete` / `find -exec rm …`) sets `deletes=true` → write intent + **before-after** snapshot. `diffDirTree` now emits `{op:"delete"}` for removed files; `FileOp`/tool-batch/file-index support `delete`; bash diffs and direct `orbloop:rm` emit `file_written`/`FILE_WRITTEN` with `op:"delete"`; transcript `FILE_WRITTEN`/`:rm` replay handles tombstones (current file list still drops missing files by design). Tests: write-intent/snapshot updates, diffDirTree delete, tool-batch bash-rm + direct-rm events. `chmod`/`mkdir` are write-intent but remain post-only (mode bits aren't part of the tree snapshot).
 6. **Docs drift**: README CI section now describes Windows **and Linux** jobs + PR coverage gates; per-module coverage refreshed from `coverage-summary.json` (e.g. `openai-provider.ts` 91.05%, `coordination/file-lock.ts` 84.44%, `runtime/tool-batch.ts` 97.31% etc.); `docs/repl-refactor-plan.md` updated beyond v1.5.0 with v1.20–v1.23 modules, current line/coverage baseline, and the new module-level state/singletons table (`EngineApiContext` in engine/api.ts, `cachedUserSid` in private-files, repl-owned controller/runtimeState, engine.ts subprocess state, file-index maps).
 
 ### Verification
@@ -291,8 +291,8 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
   - Blind spots documented: opaque scripts that preserve mtime or write with old mtime can be missed by post-only; preserve verbs/unparsed shell use before-after; 1.5s tolerance may include files written just before start.
 - **JIT secret persistence + private file modes**:
   - New `util/private-files.ts`: `writePrivateFile` / `appendPrivateFile` create with mode `0o600` and tighten existing POSIX modes; Windows mode bits are not an ACL boundary (documented residual).
-  - JIT secret now persisted at `permissions/jit-secret` (0o600) and reused across restart (env `OUROBOROS_JIT_SECRET` still wins); `permissions/tokens.jsonl` written 0o600. Session tokens validate after restart; one-shot tokens are never reloaded; revocations/consumptions append audit records so they stay revoked/consumed across restart.
-  - Engine writes `.ouroboros/config.yaml` and `.env` via `writePrivateFile` (0o600). Combined with JIT tokens: three existing secret-bearing writes hardened + new JIT secret.
+  - JIT secret now persisted at `permissions/jit-secret` (0o600) and reused across restart (env `ORBLOOP_JIT_SECRET` still wins); `permissions/tokens.jsonl` written 0o600. Session tokens validate after restart; one-shot tokens are never reloaded; revocations/consumptions append audit records so they stay revoked/consumed across restart.
+  - Engine writes `.orbloop/config.yaml` and `.env` via `writePrivateFile` (0o600). Combined with JIT tokens: three existing secret-bearing writes hardened + new JIT secret.
   - Tests: `jit-secret-persistence.test.ts` (restart validation, one-shot/revoke non-replay, modes on POSIX, private file helper).
 - **CI decision & changes**:
   - **Coverage gates moved to PR/push**: Windows `test` job now runs `npm run test:coverage` (instead of plain tests2); nightly keeps mutation + 500-turn soak + coverage artifact. PR feedback now fails on module gates before merge.
@@ -332,10 +332,10 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 ### First-priority verification & closure: real WeChat E2E, permission audit, rewind recovery
 
 - **Real WeChat shared-runtime E2E** (`wechat-shared-e2e.test.ts`, 2 tests): spawns a child running the actual `bootstrap()` + `createWechatSharedRuntime()` against a local OpenAI-compatible SSE stub (temp data home, temp workspace, isolated env). Proves:
-  - model-requested `ouroboros_bash` is absent from the schema and never executes (marker file absent); follow-up answer works;
-  - an allowed `ouroboros_read` flows through shared ToolBatch and its body reaches the follow-up model call;
+  - model-requested `orbloop_bash` is absent from the schema and never executes (marker file absent); follow-up answer works;
+  - an allowed `orbloop_read` flows through shared ToolBatch and its body reaches the follow-up model call;
   - shared runtime persists a real transcript (`sessions/<id>/transcript.jsonl`, USER_INPUT present).
-  - E2E uncovered/fixed real bugs: remaining ESM `require("node:fs")` in `project/indexer.ts` cache-dir creation; git branch/log probes leaking `fatal: not a git repository` stderr for non-git workspaces (stdio stderr ignored); misleading "use engine.ts" notice (new `OUROBOROS_EMBEDDED=1` set by shared runtime, repl guard respects it). Child stdout flush handled (no Windows libuv exit assertion).
+  - E2E uncovered/fixed real bugs: remaining ESM `require("node:fs")` in `project/indexer.ts` cache-dir creation; git branch/log probes leaking `fatal: not a git repository` stderr for non-git workspaces (stdio stderr ignored); misleading "use engine.ts" notice (new `ORBLOOP_EMBEDDED=1` set by shared runtime, repl guard respects it). Child stdout flush handled (no Windows libuv exit assertion).
 - **Permission-combination audit**:
   - **Real gap fixed**: group `allowAutonomousDangerous` existed in config/UI/tests but was never enforced. `runToolBatch` now hard-denies autonomous dangerous tools unless `groupAllowsAutoDangerous(lead)` is true; `permissionMode=bypass` no longer auto-approves dangerous autonomous calls. Tests: lead+opt-in executes without prompt; non-lead/missing policy denied even with bypass-style allow; no prompt.
   - `allowAutonomousCreate` documented as reserved/no-op (no autonomous agent-creation tool exists; write/bash never in AUTONOMOUS_TOOL_FQNS).
@@ -367,7 +367,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 ### WeChat now runs on the shared runtime (custom ReAct loop deleted)
 
-- **`wechat/shared-runtime.ts`**: WeChat boots the same `bootstrap()` used by CLI/desktop engine (sets `OUROBOROS_ENGINE=1` before dynamic import so banner/update/autostart are skipped) and calls the serialized `handle.query` — shared `queryLoop`, `ToolBatch`, permission/caution pipeline, bash classifier, turn/cost budgets, transcript, resume/rewind, telemetry.
+- **`wechat/shared-runtime.ts`**: WeChat boots the same `bootstrap()` used by CLI/desktop engine (sets `ORBLOOP_ENGINE=1` before dynamic import so banner/update/autostart are skipped) and calls the serialized `handle.query` — shared `queryLoop`, `ToolBatch`, permission/caution pipeline, bash classifier, turn/cost budgets, transcript, resume/rewind, telemetry.
 - **`wechat-bot.ts`** is now a thin entry: `createWechatSharedRuntime()` + `createWechatServer({ enqueueQuery })`; the old custom `wechat/headless-loop.ts` (independent provider/tool loop) is **deleted**.
 - **Read-only policy now central**: new `security/headless-policy.ts` (`setHeadlessToolAllowlist` / `isHeadlessToolAllowed` / `filterHeadlessTools`); enforced both in `repl.mkTools` (model-facing schema) and `ToolExecutor.execute` (execution gate). `wechat/headless-policy.ts` defines the allowlist; write/bash/rm/docker/curl remain excluded. Bootstrap failure clears the allowlist.
 - Tests: `wechat-shared-runtime.test.ts` — allowlist read-only; shared handle delegation/session/abort/blank input; bootstrap without query/exception clears allowlist; ToolExecutor blocks disallowed bash even when registered. Old headless-loop tests removed. Total stays 474.
@@ -387,7 +387,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
   - `coordination/file-lock.ts` cleanup/legacy-JSON read catches (critical acquire failures already throw since v1.10).
 - Empty-catch AST count: **198 → 66** (59 in `repl.ts`, 5 file-lock, 1 shell-harness, 1 error-report's own non-throwing guard); `npm run audit:catches` baseline lowered to **66**; CI comment updated.
 - Repl catches now reporting include: transcript append, telemetry, meta owner/role/usage persistence, state snapshot write, fork transcript write, saveSessionState after rewind/clear, transcript archive rename.
-- Noise check: full test suite emits only 12 `[ouroboros:error]` lines total (mostly deliberate resume/concurrency/post-turn error paths); expected registry probes are not spammed.
+- Noise check: full test suite emits only 12 `[orbloop:error]` lines total (mostly deliberate resume/concurrency/post-turn error paths); expected registry probes are not spammed.
 - Still open: 59 repl UI/optional catches, WeChat full shared runtime, classifier parsing/OS boundary, RuntimeState DI, shell secret/TLS.
 
 ### Verification
@@ -399,7 +399,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 ### Empty-catch policy wave 2: non-fatal failures become observable
 
-- **New `util/error-report.ts`**: `reportError(scope, err, context?)` records the last 200 unexpected non-fatal errors and writes a concise `[ouroboros:error]` stderr line; expected `ENOENT` (optional missing files) is ignored; `OUROBOROS_QUIET_ERRORS=1` suppresses stderr but keeps in-memory reports; `recentErrorReports()` / `clearErrorReports()` for diagnostics.
+- **New `util/error-report.ts`**: `reportError(scope, err, context?)` records the last 200 unexpected non-fatal errors and writes a concise `[orbloop:error]` stderr line; expected `ENOENT` (optional missing files) is ignored; `ORBLOOP_QUIET_ERRORS=1` suppresses stderr but keeps in-memory reports; `recentErrorReports()` / `clearErrorReports()` for diagnostics.
 - **41 empty catches instrumented** via AST-guided rewrite:
   - `archive/archive.ts` (20 best-effort archive mirror reads/writes),
   - `session/session-gc.ts` (6 GC stat/delete failures),
@@ -424,7 +424,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
   - `writeEntities` atomic rename fallback: if both tmp+rename and direct write fail, throws `MemoryStorage: failed to persist <path>: …` (before: `catch {}` returned success).
   - Test (`memory-persistence-failure.test.ts`): tier target unwritable → write surfaces an error.
 - **Project indexer**: removed a stray CommonJS `require("node:fs")` inside ESM (cache invalidation silently failed) → static `unlinkSync` import.
-- **Central classifier fail-closed**: `ToolExecutor.execute` refuses `ouroboros:bash` when no classifier is wired (`isBashClassifierConfigured()`); repl bootstrap wires BashSandbox before queries; test (`bash-central-gate.test.ts`): classifier null → BLOCKED, after wiring → runs. (Direct `builtinTools[].execute` test calls still bypass; production uses executor.)
+- **Central classifier fail-closed**: `ToolExecutor.execute` refuses `orbloop:bash` when no classifier is wired (`isBashClassifierConfigured()`); repl bootstrap wires BashSandbox before queries; test (`bash-central-gate.test.ts`): classifier null → BLOCKED, after wiring → runs. (Direct `builtinTools[].execute` test calls still bypass; production uses executor.)
 - **Empty-catch ratchet**: new `scripts/check-empty-catches.mjs` (TypeScript AST count; current **238**, baseline locked) + `npm run audit:catches`, now a CI step. It lists top offenders (`repl.ts` 70, `archive.ts` 20, `tool-batch.ts` 9, `storage.ts` 8, `skill-installer.ts` 7, `indexer.ts` 7, …). Not a mass catch rewrite; new silent catches are blocked, critical memory write paths surfaced this round.
 - Still open: remaining empty catches (archive/checkpoint/indexer/session-gc failure policy), WeChat full shared runtime, complete Windows classifier/OS boundary, RuntimeState DI, shell secret/TLS.
 
@@ -462,7 +462,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
   - Lock file records `{ pid, host, token, acquiredAt }`; same-host live pid is never stolen by TTL; dead-owner/unknown/remote-TTL locks may be broken; release only removes its own token.
   - Tests: live owner not stolen + fn not run; bestEffort opt-in; own-token release; existing stale/2-process serial tests still pass.
 - **Cost budgets (USD)**:
-  - New `runtime/cost.ts` + `cost` config (`pricing` per model, conservative `fallback`, `maxTurnUsd` default 1, `maxSessionUsd` 10, `maxDailyUsd` 25; env `OUROBOROS_*_COST_USD`, `OUROBOROS_PRICING_JSON`, `OUROBOROS_FALLBACK_PRICING_JSON`).
+  - New `runtime/cost.ts` + `cost` config (`pricing` per model, conservative `fallback`, `maxTurnUsd` default 1, `maxSessionUsd` 10, `maxDailyUsd` 25; env `ORBLOOP_*_COST_USD`, `ORBLOOP_PRICING_JSON`, `ORBLOOP_FALLBACK_PRICING_JSON`).
   - `queryLoop` accumulates prompt/completion/cache cost per call; hard-stops at turn/session/daily ceilings before further model calls/tools (`TURN_LIMIT_EXCEEDED` includes `costUsd`); `persistentUsage.cost` persists session/day spend across restarts and rolls the daily bucket by local date.
   - Pricing is planning estimates (fallback deliberate conservative); override per model for exactness. Token/step/wall caps remain.
   - Tests: pricing/cache math, env override, day rollover, and a queryLoop stop at $0.1 vs $0.00001 cap before tool execution.
@@ -527,7 +527,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
   - New `tests2/model-recovery.test.ts` (4 tests): auth/balance fatal, 1s→2s→4s backoff + max-3 + failure memory, context rollback/compression, strategy-switch message; module coverage 100% / 93.54% / 100%.
 - **Secret-file deny policy** (`src/security/secrets.ts`):
   - File tools (`read`, `grep`, `search` via `guardRead`/grep walker) deny secret-like files by default: `.env`, `.env.*` (except `.env.example/.sample/.template/.dist`), `*.pem/key/p12/pfx/jks`, `id_rsa*`, `.npmrc/.pypirc/.netrc`, `credentials`, `secrets.*`, `.ssh/.aws/.kube` paths.
-  - Opt-in via `security.allowSecretReads: true` or `OUROBOROS_ALLOW_SECRET_READS=1`; opted-in reads are still redacted (regression tests updated; non-secret `output.txt` still proves redaction).
+  - Opt-in via `security.allowSecretReads: true` or `ORBLOOP_ALLOW_SECRET_READS=1`; opted-in reads are still redacted (regression tests updated; non-secret `output.txt` still proves redaction).
   - `bash` remains shell access governed by caution/redaction; this is a file-tool policy, not a shell jail. Residual: unusual secret formats / shell reads.
 - **dead:check now blocking**: CI dead-code/export step no longer `continue-on-error`; knip baseline remains 0 (new recovery/secrets files included).
 - Still open: RuntimeState singleton/full DI threading + reset helpers; 5 N/A skips; shell secret reads/redaction breadth.
@@ -548,7 +548,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
   - Details: [docs/dead-code-baseline-2026-12-20.md](docs/dead-code-baseline-2026-12-20.md).
 - **Caution policy (no longer silently auto-allowed)**:
   - Refined `CAUTION_PATTERNS`: plain `>` redirects are safe again; `npm/yarn/pnpm publish|unpublish|deprecate`, `docker rm|rmi|prune`, recursive `rm -rf`, `git clean -f*`, `git branch -D` remain caution.
-  - New `security.cautionPolicy`: **`confirm` default** (explicit approval required even in `bypass`/`accept-edits`/cached-allow; non-TTY denies), `warn` (legacy advisory/bypass behavior), `block` (hard deny); env `OUROBOROS_CAUTION_POLICY`.
+  - New `security.cautionPolicy`: **`confirm` default** (explicit approval required even in `bypass`/`accept-edits`/cached-allow; non-TTY denies), `warn` (legacy advisory/bypass behavior), `block` (hard deny); env `ORBLOOP_CAUTION_POLICY`.
   - `askPermission` skips permission cache + auto-allow for caution under `confirm`; desktop/delegate and TTY prompt require explicit per-invocation approval; caution prompts do not cache session/all in confirm mode.
   - Tests: classification (redirect safe, publish/delete/clean caution, dangerous precedence), policy defaults/env, bypass integration for confirm/warn/block.
 - **Pinned-DNS egress (DNS rebinding residual closed)**:
@@ -567,7 +567,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 - **Docker argv-only**: subcommand allowlist (ps/logs/build/images/inspect/version/info), run/exec/compose blocked, no shell interpolation; injection test.
 - **Notify**: pure `buildNotifyPlan()` (Windows env var, macOS escaped argv, Linux argv) exported/tested; message never enters script text.
 - **Search ReDoS guard**: `unsafeRegexReason()` caps pattern length at 400 and rejects nested quantifiers/repeated wildcards before pure-Node search/grep.
-- **Tests are now typechecked**: new `tsconfig.tests.json`; `npm run typecheck` = `tsc --noEmit && tsc -p tsconfig.tests.json` (CI already runs this script); fixed 28 test type errors across 12 files (spawn tickets, OuroborosEvent, N/A scout expectations, event helper, etc.); `subtask-notice` was already removed. Golden prompt fixture refreshed for the intentional docker descriptor change.
+- **Tests are now typechecked**: new `tsconfig.tests.json`; `npm run typecheck` = `tsc --noEmit && tsc -p tsconfig.tests.json` (CI already runs this script); fixed 28 test type errors across 12 files (spawn tickets, OrbloopEvent, N/A scout expectations, event helper, etc.); `subtask-notice` was already removed. Golden prompt fixture refreshed for the intentional docker descriptor change.
 - **Phase 5c RuntimeState typing/domains**:
   - `RuntimeState` is now Conversation (8) + LoopControl (8) + Permission (3) + Accounting (14) + RuntimeIdentity (4) state plus one `services` container (46 typed service fields: config/provider/connectors/registries/engine/lifecycle/tooling/autonomy delegates); the old 83-field flat object is gone.
   - Typed service fields replace 36 `any` fields; only `engineSink` callback remains `any`; **22 `undefined as any` → 0**; `ReadyRuntimeServices`/`ReadyRuntimeState` document the post-bootstrap invariant with one boundary cast; 334 repl + 49 slash + 13 test refs moved to `runtimeState.services.*`.
@@ -586,13 +586,13 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 ### Security & correctness hardening (post-v1.3.0 audit)
 
 - **Fixed v1.3.0 regression: duplicate `USER_INPUT` transcript event** (introduced by the Phase 2 prompt extraction). Every turn wrote two events, affecting resume/display-history/archive/file-index/summary consumers. Removed the duplicate; new transcript test asserts exactly one `USER_INPUT` per turn.
-- **Workspace guard realpath hardening**: `security/paths.ts` now canonicalizes via `realpathSync.native` (nearest-existing-ancestor for new paths), closing symlink/junction read/write escapes confirmed by probe. `.git/.ouroboros/.claude/.env` (and `.env.*`) are protected from write/edit/mkdir/rm; `rm` protections are canonical/case-insensitive and cover workspace root, `node_modules`, `~/.ssh` and system paths; `.ouroboros/workspace` scratch remains writable.
+- **Workspace guard realpath hardening**: `security/paths.ts` now canonicalizes via `realpathSync.native` (nearest-existing-ancestor for new paths), closing symlink/junction read/write escapes confirmed by probe. `.git/.orbloop/.claude/.env` (and `.env.*`) are protected from write/edit/mkdir/rm; `rm` protections are canonical/case-insensitive and cover workspace root, `node_modules`, `~/.ssh` and system paths; `.orbloop/workspace` scratch remains writable.
 - **Removed shell-injection seams in built-in tools**:
-  - `ouroboros:git` now uses `execFileSync` argv only, subcommand allowlist (status/diff/log/show/branch), per-subcommand flag allowlist and branch list-only; write ops/config/`--output`/`-c` rejected.
-  - `search`/`grep`/`find` switched to pure-Node walkers (no `rg`/`grep`/`find` shell interpolation); `notify` passes messages via argv or `OURO_NOTIFY_MSG` env, never into a command string.
+  - `orbloop:git` now uses `execFileSync` argv only, subcommand allowlist (status/diff/log/show/branch), per-subcommand flag allowlist and branch list-only; write ops/config/`--output`/`-c` rejected.
+  - `search`/`grep`/`find` switched to pure-Node walkers (no `rg`/`grep`/`find` shell interpolation); `notify` passes messages via argv or `ORBLOOP_NOTIFY_MSG` env, never into a command string.
 - **Caution is no longer silent**: bash classifier result reaches the tool-batch plan, `onCaution` logs/audits `BASH_CAUTION`, and `askPermission` prints the caution reason before cache/auto/delegate/TTY decisions. Under explicit `bypass`/auto modes caution remains advisory+audited (documented open policy question).
 - **Secret hygiene**: `shellEnv()` strips `*_API_KEY/*_TOKEN/*_SECRET/*_PASSWORD` from child tools; search/grep/git outputs are redacted (bash already redacted stdout/stderr).
-- **Hard turn limits + explicit LLM timeout** (`runtime/turn-limits.ts`): defaults max 40 steps, 15 min wall clock, 300k tokens, 180s per LLM call; env override `OUROBOROS_MAX_STEPS`, `OUROBOROS_TURN_TIMEOUT_MS`, `OUROBOROS_TURN_MAX_TOKENS`, `OUROBOROS_LLM_TIMEOUT_MS` (0 disables). `TURN_LIMIT_EXCEEDED` event + user-facing stop message; per-call `AbortSignal.any` timeout; provider `maxRetries: 0` (retries owned by bounded recovery).
+- **Hard turn limits + explicit LLM timeout** (`runtime/turn-limits.ts`): defaults max 40 steps, 15 min wall clock, 300k tokens, 180s per LLM call; env override `ORBLOOP_MAX_STEPS`, `ORBLOOP_TURN_TIMEOUT_MS`, `ORBLOOP_TURN_MAX_TOKENS`, `ORBLOOP_LLM_TIMEOUT_MS` (0 disables). `TURN_LIMIT_EXCEEDED` event + user-facing stop message; per-call `AbortSignal.any` timeout; provider `maxRetries: 0` (retries owned by bounded recovery).
 - **Hygiene**: `iconv-lite` ESM `require`/undeclared dependency replaced by built-in `TextDecoder("gbk")`; `adm-zip`, `docx`, `pptxgenjs` removed (unused); `figlet` retained (dynamic import in bootstrap); stale `dist/` removed and `npm start` now runs `tsx src/repl.ts`; obsolete all-skip `subtask-notice.test.ts` (9 tsc errors) deleted.
 - New tests: `tests2/security-seams.test.ts` (5), `tests2/turn-limits.test.ts` (5), tool-batch caution test. Audit details + open findings: [docs/security-audit-2026-12-20.md](docs/security-audit-2026-12-20.md).
 
@@ -650,10 +650,10 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 ### Security / hardening
 
-- **`/switch` idle TTL**: the local config server now auto-closes after 30 minutes of inactivity (`OUROBOROS_SWITCH_TTL_MS`, min 1000ms; activity resets the timer). `/switch` prints the auto-close notice. A closed server requires re-running `/switch` for a fresh token/port.
+- **`/switch` idle TTL**: the local config server now auto-closes after 30 minutes of inactivity (`ORBLOOP_SWITCH_TTL_MS`, min 1000ms; activity resets the timer). `/switch` prints the auto-close notice. A closed server requires re-running `/switch` for a fresh token/port.
 - **Env write API removed from `/switch`**: `POST /api/config` no longer modifies `.env`; non-empty `envVars` are rejected before any config write (legacy empty `envVars: {}` is tolerated). `GET /api/env` remains presence-only, and the dashboard no longer sends `envVars`. Edit `.env` manually and restart to change API keys.
-- **`write` content cap**: `ouroboros:write` now enforces the same 8MB cap as read/edit, including append (`existing + appended`), and rejects non-string content. Oversized writes do not create/modify files.
-- **Truthfulness cleanup**: removed the non-existent `ouroboros:cat` from README, Responder allowlist and autonomous-tool lists; also removed README rows for unimplemented `ouroboros:test`/`lint`/`format`/`build`/`mcp`. Added a consistency test that fails if README/allowlist advertise unregistered tools.
+- **`write` content cap**: `orbloop:write` now enforces the same 8MB cap as read/edit, including append (`existing + appended`), and rejects non-string content. Oversized writes do not create/modify files.
+- **Truthfulness cleanup**: removed the non-existent `orbloop:cat` from README, Responder allowlist and autonomous-tool lists; also removed README rows for unimplemented `orbloop:test`/`lint`/`format`/`build`/`mcp`. Added a consistency test that fails if README/allowlist advertise unregistered tools.
 
 ### Added / tooling
 
@@ -665,8 +665,8 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 - `POST /api/config` no longer accepts env changes; scripts that used `envVars` must edit `.env` directly.
 - `/switch` closes after 30 min idle; re-run `/switch` if the dashboard is no longer reachable.
-- `ouroboros:write` rejects content >8MB (and appends that would exceed 8MB); tune `OUROBOROS_MAX_TEXT_FILE_BYTES` if needed.
-- `ouroboros:cat` was never implemented; references/docs are removed (no runtime behavior to migrate).
+- `orbloop:write` rejects content >8MB (and appends that would exceed 8MB); tune `ORBLOOP_MAX_TEXT_FILE_BYTES` if needed.
+- `orbloop:cat` was never implemented; references/docs are removed (no runtime behavior to migrate).
 
 ### Verification
 
@@ -681,11 +681,11 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 - **`/switch` config server lockdown**: binds `127.0.0.1` only; per-launch random token in the printed URL; root and APIs require Bearer/cookie/query token; Host + Origin allowlists block DNS rebinding and cross-site writes; config POST body capped at 64KB; unknown routes 404; no wildcard CORS; config/env writes are atomic (0600).
 - **No secret values over `/api/env`**: returns only key-presence (`{KEY: true}`); env writes validate names/values, cap size/count, never contain newlines, and never overwrite existing keys.
-- **File tools bounded**: `read` and `edit` reject text files larger than **8MB** (`OUROBOROS_MAX_TEXT_FILE_BYTES`, min 512) before loading; read output is truncated even for ≤200-line long-line files; redaction runs only on bounded output and covers quoted/unquoted API keys, `sk-…`, `ghp_…`, Bearer tokens. `edit(mode=whole)` no longer reads the old file before replacing it.
+- **File tools bounded**: `read` and `edit` reject text files larger than **8MB** (`ORBLOOP_MAX_TEXT_FILE_BYTES`, min 512) before loading; read output is truncated even for ≤200-line long-line files; redaction runs only on bounded output and covers quoted/unquoted API keys, `sk-…`, `ghp_…`, Bearer tokens. `edit(mode=whole)` no longer reads the old file before replacing it.
 
 ### Added
 
-- **`permissions.defaultMode` now has real behavior**: `ask` (prompt), `accept-edits` (auto-allow write/edit/mkdir only), `bypass` (auto-allow permission prompts; system-path blocks, dangerous-command classification and group/autonomy gates still apply). `OUROBOROS_PERMISSION_MODE` / `config.yaml` are wired at bootstrap; mode switch clears the permission cache. Added `src/security/permission-mode.ts` + runtime matrix tests.
+- **`permissions.defaultMode` now has real behavior**: `ask` (prompt), `accept-edits` (auto-allow write/edit/mkdir only), `bypass` (auto-allow permission prompts; system-path blocks, dangerous-command classification and group/autonomy gates still apply). `ORBLOOP_PERMISSION_MODE` / `config.yaml` are wired at bootstrap; mode switch clears the permission cache. Added `src/security/permission-mode.ts` + runtime matrix tests.
 - **Abort propagation**: `OpenAiProvider` passes `params.signal` to the SDK request options; queryLoop treats both thrown `AbortError`/`APIUserAbortError` and cleanly-ended aborted streams as interrupts (no retry/tool execution), so Ctrl+C and the 30s/45s helper timeouts actually cancel the request.
 - **Coverage baseline tooling**: `npm run test:coverage` (c8 over full `tests2`, output in `coverage/`), nightly artifact upload. Baseline: **75.31% lines / 74.46% branches / 72.84% functions** (`repl.ts` 61.09% line tracked as a refactor target, not a gate). The new bootstrap E2E probe also exercises `bootstrap()` in a child process, so the baseline now includes that path.
 - **Incremental refactor start**: pure `planAutoReceipt` extracted to `src/coordination/auto-receipt.ts` (queryLoop only executes the plan); plan for further prompt/finish/model-call/tool-batch/state extraction in `docs/repl-refactor-plan.md`.
@@ -705,7 +705,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 - **`/api/env`** now returns `{KEY: true}` presence only; it no longer returns values. The `/switch` UI was updated accordingly (it only used presence for warnings).
 - **`/switch`** now prints a tokenized `http://127.0.0.1:<port>/?token=…` URL; opening the bare `/` returns 401. Scripts calling `/api/config` must send `Authorization: Bearer <token>` (or use the cookie from the tokenized page).
-- **`read`/`edit`** now reject files >8MB with a clear error; huge logs must be inspected via `grep`/`bash`. Set `OUROBOROS_MAX_TEXT_FILE_BYTES` to tune.
+- **`read`/`edit`** now reject files >8MB with a clear error; huge logs must be inspected via `grep`/`bash`. Set `ORBLOOP_MAX_TEXT_FILE_BYTES` to tune.
 - **Permission modes now take effect**: `bypass` really skips permission prompts (hard guards still apply); `accept-edits` auto-allows edit tools. Review any existing config that relied on the old ignored behavior.
 - `permissions.defaultMode` docs are now in README; current default remains `ask`.
 
@@ -722,7 +722,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 - **Multi-instance loop guards**: a member (or ungrouped agent) woken only by a peer's `result` no longer auto-ACKs it, breaking the member↔member result ping-pong; `task`/`question` wakes keep auto-receipt and the lead still replies with a non-waking `status`. `ask` now has a per-turn budget (4 total / 2 per target) that resets at every `queryLoop` start; exact duplicates are still suppressed for 2 minutes and do not consume the budget.
 - **3-member group soak**: `soak-groups.ts` now runs lead + member A + member B with a member→member task/result cross-check, asserting exactly 3 turns/cycle, zero drain turns (no result ACK ping-pong), ledger accounting, and prune only keeping A's unread status (14 checks).
-- **Bounded transcript replay**: large `transcript.jsonl` files are replayed from a line-aligned tail window (default 4MB, `OUROBOROS_TRANSCRIPT_TAIL_BYTES`) instead of loading the whole file. `resume` reports `Transcript truncated: …` and prepends a `[Transcript truncated: …]` system marker; task-tree rebuilds set `transcriptTruncated`/`transcriptOmittedBytes`. `readTranscriptSummary` shares the 2MB/128KB threshold constants from `src/session/transcript-io.ts`.
+- **Bounded transcript replay**: large `transcript.jsonl` files are replayed from a line-aligned tail window (default 4MB, `ORBLOOP_TRANSCRIPT_TAIL_BYTES`) instead of loading the whole file. `resume` reports `Transcript truncated: …` and prepends a `[Transcript truncated: …]` system marker; task-tree rebuilds set `transcriptTruncated`/`transcriptOmittedBytes`. `readTranscriptSummary` shares the 2MB/128KB threshold constants from `src/session/transcript-io.ts`.
 - **Session GC / checkpoint retention**: new `garbageCollection` policy (sweep interval, `sessionRetentionDays`, `keepRecentSessions`, `maxTotalSessionBytes`, `pruneCheckpointsKeep`, `trashRetentionHours`). Inactive sessions beyond the keep-recent floor move to `sessions/.trash` (age or total-size), trash expires after TTL, checkpoints beyond the keep count are pruned for inactive/oversized sessions, and `storage.maxSessionSizeBytes` triggers checkpoint pruning + `SESSION_GC` oversized warnings (never active-transcript truncation). Current/live/recently-exited sessions are protected.
 - **Cross-instance telemetry**: each instance writes `instances/<sessionId>/metrics.json` (atomic, counters + bounded latency samples; no audit payloads) every 10s, at turn end, and on exit. `/api/metrics` now returns an aggregate view: self in-memory + live instances, stale/exited listed separately, `?includeStale=1`, and `?scope=self` for the legacy flat shape. Percentiles are recomputed from merged samples; rates from summed numerators/denominators. Dead snapshots are pruned after 24h without touching inbox files.
 - **P0 adversarial group tests**: protocol contract in `docs/group-protocol-contract.md`, real-group fixture/isolation harness (`tests2/helpers/group-harness.ts`), real-group auto-receipt matrix, and a real inbox → `autonomyTick` → runner → `queryLoop` path (legacy no-kind, question, ask/reply exclusion, lead status). Mutation checks: disabling the member-result guard makes 6 tests + 8 soak checks fail; disabling the ask budget gate makes 2 tests fail.
@@ -739,16 +739,16 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 ### Changed
 
 - `garbageCollection` config now describes the real session/metrics maintenance sweep; the previously dead agent-lifecycle placeholder fields (`terminatedRetentionMinutes`, `archivedRetentionDays`) were removed (extra keys in old YAML are ignored).
-- `prompt-budget` is now wired into the dynamic context block: hard total cap (default 6000 chars, `OUROBOROS_DYNAMIC_PROMPT_BUDGET`), priority order group/inbox → resume → subtasks → memory → skills → failures → recent, visible truncation mark, and newest-20 inbox surfacing with an explicit omitted count. `prefix-stability` still holds (dynamic block stays after history).
+- `prompt-budget` is now wired into the dynamic context block: hard total cap (default 6000 chars, `ORBLOOP_DYNAMIC_PROMPT_BUDGET`), priority order group/inbox → resume → subtasks → memory → skills → failures → recent, visible truncation mark, and newest-20 inbox surfacing with an explicit omitted count. `prefix-stability` still holds (dynamic block stays after history).
 - Dead-code cleanup: removed `ContextAssembler` and `KeywordRetriever` (never wired; superseded by the stable-prefix prompt and `MemoryStorage.query`). `MemoryRetriever` interface remains for a future semantic implementation.
 
 ### Breaking / Upgrade notes
 
 - **`/api/metrics` default shape changed**: it now returns the cross-instance aggregate view (`self`, `aggregate`, `instances`). Scripts expecting the old flat `TelemetryMetrics` must use `/api/metrics?scope=self` (or read `self.metrics`). `?includeStale=1` opts stale/exited instances into the aggregate.
 - **`garbageCollection` config redefined**: `terminatedRetentionMinutes` / `archivedRetentionDays` are gone (extra keys in old YAML are ignored). New fields: `sweepIntervalMinutes` (60), `sessionRetentionDays` (30), `keepRecentSessions` (20), `maxTotalSessionBytes` (2GB), `pruneCheckpointsKeep` (10), `trashRetentionHours` (24).
-- **Session GC is enabled by default**: on startup and each sweep, inactive sessions beyond the newest 20 that are older than 30 days (or beyond the 2GB sessions budget) move to `sessions/.trash/<id>-<time>` and are deleted after 24h. Current/live/recently-exited sessions and corrupt-heartbeat sessions are protected. Set `sessionRetentionDays: 0` and `maxTotalSessionBytes: 0` to disable session eviction; set `pruneCheckpointsKeep: -1` to disable checkpoint pruning. Recovery within 24h is a manual move back from `.trash/` (no CLI restore yet). Upgrading users should back up `~/.ouroboros/sessions` or adjust these values before first launch.
-- **`TranscriptReader.readAll()` is bounded**: for transcripts >4MB it replays only a line-aligned tail window (`OUROBOROS_TRANSCRIPT_TAIL_BYTES`, default 4MB); earlier history is omitted with a `Transcript truncated: …` warning + system marker. Callers that truly need more can call `readBounded({ maxBytes })` with a larger explicit window; full-file loading is no longer automatic.
-- **Dynamic prompt budget**: post-history dynamic context is hard-capped at 6000 chars (`OUROBOROS_DYNAMIC_PROMPT_BUDGET`); lower-priority sections may be truncated with `…[已截断]` and older inbox messages beyond the newest 20 are explicitly reported as omitted.
+- **Session GC is enabled by default**: on startup and each sweep, inactive sessions beyond the newest 20 that are older than 30 days (or beyond the 2GB sessions budget) move to `sessions/.trash/<id>-<time>` and are deleted after 24h. Current/live/recently-exited sessions and corrupt-heartbeat sessions are protected. Set `sessionRetentionDays: 0` and `maxTotalSessionBytes: 0` to disable session eviction; set `pruneCheckpointsKeep: -1` to disable checkpoint pruning. Recovery within 24h is a manual move back from `.trash/` (no CLI restore yet). Upgrading users should back up `~/.orbloop/sessions` or adjust these values before first launch.
+- **`TranscriptReader.readAll()` is bounded**: for transcripts >4MB it replays only a line-aligned tail window (`ORBLOOP_TRANSCRIPT_TAIL_BYTES`, default 4MB); earlier history is omitted with a `Transcript truncated: …` warning + system marker. Callers that truly need more can call `readBounded({ maxBytes })` with a larger explicit window; full-file loading is no longer automatic.
+- **Dynamic prompt budget**: post-history dynamic context is hard-capped at 6000 chars (`ORBLOOP_DYNAMIC_PROMPT_BUDGET`); lower-priority sections may be truncated with `…[已截断]` and older inbox messages beyond the newest 20 are explicitly reported as omitted.
 - **`ask` per-turn budget**: at most 4 asks per turn and 2 per target; over-limit returns an error. Exact duplicate questions are still suppressed for 2 minutes.
 - **Member auto-receipt change**: a member/ungrouped agent woken only by a peer's `result` no longer auto-ACKs it (the turn still runs and is ledgered); `task`/`question` wakes keep auto-receipt, and the lead still replies with a non-waking `status`.
 - **`ContextAssembler` / `KeywordRetriever` removed**: never wired into the runtime; their tests were removed. `MemoryRetriever` interface remains.
@@ -774,7 +774,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 - **P2 多实例组协议**
   - 消息 `kind`：`task` / `result` / `question` 唤醒；`status` / `chat` 不唤醒；`chat` 进 prompt 前丢弃；旧消息默认 `task`。
   - 自动回执：lead 回 `status`、member 回 `result`；member 被非 lead 的 peer 叫醒时自动 CC lead。
-  - `ouroboros:group_report`（仅 lead）作为轮次收口；成员空闲但未汇报时只发一次 `[FINALIZE]` 提醒。
+  - `orbloop:group_report`（仅 lead）作为轮次收口；成员空闲但未汇报时只发一次 `[FINALIZE]` 提醒。
   - 组级预算：`onMessageCooldownSec`、`maxTurnsPerHour`、`maxTokensPerHour`；跨实例共享 `groups/<id>/autonomy-spend.jsonl`；ask 同问题 2 分钟去重。
 - **P3 记忆**
   - `/memory migrate` 默认 dry-run，`--apply` 拆分 legacy 共享事实并写 tombstone；`--rollback [backup]` 恢复旧文件、清理已迁移 session 事实与 tombstone。
@@ -782,7 +782,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
   - `query()` 只返回关键词命中的记忆，不再用 recency/confidence 填 top-K。
 - **P4 任务状态**
   - `session-state.json` 持久化 goal / todos / tasks；`plan_tasks`、`update_todo` 每次变更静默保存。
-  - `ourob resume` 后 goal 归属当前 session；`finish_task` 清 plan/task table/active goal；`status="blocked"` 记录 `TASK_BLOCKED`。
+  - `orbloop resume` 后 goal 归属当前 session；`finish_task` 清 plan/task table/active goal；`status="blocked"` 记录 `TASK_BLOCKED`。
   - auto-verify 连续两次失败取消当前 step 并记录 `AUTO_VERIFY_BLOCKED`。
 - **P5-lite 技能**
   - `load_skill` 20k 分页 + `offset`/`limit`；load_skill 专用 30k 输出上限（其他工具仍 8k）。
@@ -793,15 +793,15 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
   - `tests2/soak-loop.ts`：真 `queryLoop` + 真实 `TranscriptWriter` + `resumeSession`；`tests2/soak-groups.ts`：lead/member 多轮组协议。
   - `npm run test:soak` 同时跑两者；CI 60 turns + 20 cycles，nightly 500 turns + 50 cycles。
 - **会话**
-  - `ourob continue <id>`：重启后复用同一 sessionId（transcript / per-session memory / goal / group / usage），live 实例占用时拒绝。
-  - `ourob resume <id>` 保留“旧历史进新 session（fork）”语义；`/fork` 补写 transcript。
+  - `orbloop continue <id>`：重启后复用同一 sessionId（transcript / per-session memory / goal / group / usage），live 实例占用时拒绝。
+  - `orbloop resume <id>` 保留“旧历史进新 session（fork）”语义；`/fork` 补写 transcript。
   - `subtasks-security.test.ts`（原 `p1.test.ts`）与新 `continue`/disable 回归。
 - **发布工程**
   - `src/version.ts` 统一运行时版本；`CHANGELOG.md`；`v1.0.0` tag。
 
 ### Changed
 
-- **BREAKING**：`/session <id>` 进程内切换禁用（旧实现会把 target 历史写进当前 session 并污染保存）；改用 `ourob continue <id>`（同 session）或 `ourob resume <id>`（新 session）。`/session` 无参仍列会话。
+- **BREAKING**：`/session <id>` 进程内切换禁用（旧实现会把 target 历史写进当前 session 并污染保存）；改用 `orbloop continue <id>`（同 session）或 `orbloop resume <id>`（新 session）。`/session` 无参仍列会话。
 - **BREAKING**：`load_skill` 超长内容改为分页；需要按输出中的 `offset` 继续读取，而不是一次拿全。
 - `/memory migrate --apply` 迁移后 legacy 事实由 tombstone 隐藏；global/裸 project 仍共享。
 - debug dashboard 根路径也需 token（`/?token=...`），不再有 wildcard CORS。
@@ -826,7 +826,7 @@ All notable changes to Ouroboros Agent. Dates are local (Asia/Shanghai).
 
 ### Upgrade notes
 
-1. `/session <id>` → 退出后 `ourob continue <id>`；需要 fork 时用 `ourob resume <id>`。
+1. `/session <id>` → 退出后 `orbloop continue <id>`；需要 fork 时用 `orbloop resume <id>`。
 2. 旧 debug 书签请改为启动时打印的 `/?token=...`。
 3. 长技能请按 `load_skill` 返回的下一 offset 继续读。
 4. 若曾手改 `group.yaml` 的 `autonomy`，新字段会被保留，patch 不会清除未提供字段。

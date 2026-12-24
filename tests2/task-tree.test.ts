@@ -7,7 +7,7 @@
 // Run: npx tsx --test tests/task-tree.test.ts
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -33,14 +33,14 @@ function makeTranscript(): string {
     writeEvent({ type: "USER_INPUT", payload: { text: "做个大项目" } }),
     writeEvent({
       type: "TOOL_CALL",
-      payload: { id: "tc-plan", name: "ouroboros:plan_tasks", args: { tasks: JSON.stringify(["研究需求", "写代码", "测试"]) } },
+      payload: { id: "tc-plan", name: "orbloop:plan_tasks", args: { tasks: JSON.stringify(["研究需求", "写代码", "测试"]) } },
     }),
     writeEvent({ type: "TOOL_RESULT", payload: { toolCallId: "tc-plan", success: true, output: "plan set" } }),
-    writeEvent({ type: "TOOL_CALL", payload: { id: "tc-todo", name: "ouroboros:update_todo", args: { id: 1, status: "in_progress" } } }),
+    writeEvent({ type: "TOOL_CALL", payload: { id: "tc-todo", name: "orbloop:update_todo", args: { id: 1, status: "in_progress" } } }),
     writeEvent({ type: "TOOL_RESULT", payload: { toolCallId: "tc-todo", success: true, output: "ok" } }),
-    writeEvent({ type: "TOOL_CALL", payload: { id: "tc-del", name: "ouroboros:delegate", args: { task: "让副手研究需求" } } }),
+    writeEvent({ type: "TOOL_CALL", payload: { id: "tc-del", name: "orbloop:delegate", args: { task: "让副手研究需求" } } }),
     writeEvent({ type: "TOOL_RESULT", payload: { toolCallId: "tc-del", success: true, output: "Delegated → ticket t-aaaa01" } }),
-    writeEvent({ type: "TOOL_CALL", payload: { id: "tc-poll", name: "ouroboros:poll", args: { ticketId: "t-aaaa01" } } }),
+    writeEvent({ type: "TOOL_CALL", payload: { id: "tc-poll", name: "orbloop:poll", args: { ticketId: "t-aaaa01" } } }),
     writeEvent({ type: "TOOL_RESULT", payload: { toolCallId: "tc-poll", success: true, output: "[t-aaaa01] completed (12s, 340 tokens)\n研究报告写好了" } }),
   ].join("");
 }
@@ -77,14 +77,14 @@ test("rebuildTaskTreeFromTranscript: a session with MANY tasks keeps only the LA
   mkdirSync(sessDir, { recursive: true });
   const twoPlans = [
     writeEvent({ type: "USER_INPUT", payload: { text: "任务一" } }),
-    writeEvent({ type: "TOOL_CALL", payload: { id: "p1", name: "ouroboros:plan_tasks", args: { tasks: JSON.stringify(["A1", "A2"]) } } }),
+    writeEvent({ type: "TOOL_CALL", payload: { id: "p1", name: "orbloop:plan_tasks", args: { tasks: JSON.stringify(["A1", "A2"]) } } }),
     writeEvent({ type: "TOOL_RESULT", payload: { toolCallId: "p1", success: true, output: "plan" } }),
-    writeEvent({ type: "TOOL_CALL", payload: { id: "t1", name: "ouroboros:update_todo", args: { id: 1, status: "completed" } } }),
+    writeEvent({ type: "TOOL_CALL", payload: { id: "t1", name: "orbloop:update_todo", args: { id: 1, status: "completed" } } }),
     writeEvent({ type: "TOOL_RESULT", payload: { toolCallId: "t1", success: true, output: "ok" } }),
     writeEvent({ type: "USER_INPUT", payload: { text: "任务二" } }),
-    writeEvent({ type: "TOOL_CALL", payload: { id: "p2", name: "ouroboros:plan_tasks", args: { tasks: JSON.stringify(["B1", "B2", "B3"]) } } }),
+    writeEvent({ type: "TOOL_CALL", payload: { id: "p2", name: "orbloop:plan_tasks", args: { tasks: JSON.stringify(["B1", "B2", "B3"]) } } }),
     writeEvent({ type: "TOOL_RESULT", payload: { toolCallId: "p2", success: true, output: "plan" } }),
-    writeEvent({ type: "TOOL_CALL", payload: { id: "t2", name: "ouroboros:update_todo", args: { id: 2, status: "in_progress" } } }),
+    writeEvent({ type: "TOOL_CALL", payload: { id: "t2", name: "orbloop:update_todo", args: { id: 2, status: "in_progress" } } }),
     writeEvent({ type: "TOOL_RESULT", payload: { toolCallId: "t2", success: true, output: "ok" } }),
   ].join("");
   writeFileSync(join(sessDir, "transcript.jsonl"), twoPlans, "utf-8");

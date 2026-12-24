@@ -122,7 +122,7 @@ test("GET /api/env returns key presence only — never secret values", async () 
 
 test("POST /api/config validates shape, writes atomically, rejects env writes, caps body", async () => {
   await withServer(async ({ root, port, token }) => {
-    mkdirSync(join(root, ".ouroboros"), { recursive: true });
+    mkdirSync(join(root, ".orbloop"), { recursive: true });
     writeFileSync(join(root, ".env"), "EXISTING_KEY=keep-me\n", "utf-8");
 
     // Valid write; .env is untouched (env editing is no longer exposed).
@@ -133,19 +133,19 @@ test("POST /api/config validates shape, writes atomically, rejects env writes, c
       }),
     });
     assert.equal(good.status, 200);
-    const cfg = yaml.load(readFileSync(join(root, ".ouroboros", "config.yaml"), "utf-8")) as any;
+    const cfg = yaml.load(readFileSync(join(root, ".orbloop", "config.yaml"), "utf-8")) as any;
     assert.equal(cfg.providers[0].name, "deepseek");
     assert.equal(readFileSync(join(root, ".env"), "utf-8"), "EXISTING_KEY=keep-me\n", "POST /api/config must not touch .env");
 
     // envVars are rejected (including newline injection attempts) before any write.
-    const before = readFileSync(join(root, ".ouroboros", "config.yaml"), "utf-8");
+    const before = readFileSync(join(root, ".orbloop", "config.yaml"), "utf-8");
     const envAttempt = await httpReq(port, {
       path: "/api/config", method: "POST", token,
       body: JSON.stringify({ config: { version: 1, providers: [], modelOverrides: {}, hacked: true }, envVars: { NEW_API_KEY: "new-secret" } }),
     });
     assert.equal(envAttempt.status, 400);
     assert.match(envAttempt.body, /envVars cannot be modified/);
-    assert.equal(readFileSync(join(root, ".ouroboros", "config.yaml"), "utf-8"), before, "rejected env write must not modify config");
+    assert.equal(readFileSync(join(root, ".orbloop", "config.yaml"), "utf-8"), before, "rejected env write must not modify config");
     assert.equal(readFileSync(join(root, ".env"), "utf-8"), "EXISTING_KEY=keep-me\n", "rejected env write must not modify .env");
     const newlineEnv = await httpReq(port, {
       path: "/api/config", method: "POST", token,
@@ -168,13 +168,13 @@ test("POST /api/config validates shape, writes atomically, rejects env writes, c
     assert.equal(badShape.status, 400);
 
     // Oversized body -> 413; config remains unchanged.
-    const beforeOversized = readFileSync(join(root, ".ouroboros", "config.yaml"), "utf-8");
+    const beforeOversized = readFileSync(join(root, ".orbloop", "config.yaml"), "utf-8");
     const oversized = await httpReq(port, {
       path: "/api/config", method: "POST", token,
       body: JSON.stringify({ config: { version: 1, padding: "x".repeat(70 * 1024) } }),
     });
     assert.equal(oversized.status, 413);
-    assert.equal(readFileSync(join(root, ".ouroboros", "config.yaml"), "utf-8"), beforeOversized);
+    assert.equal(readFileSync(join(root, ".orbloop", "config.yaml"), "utf-8"), beforeOversized);
   });
 });
 

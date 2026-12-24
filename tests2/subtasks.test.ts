@@ -1,6 +1,6 @@
 // =============================================================================
 // SubtaskRegistry extra-tool grant — regression for the "delegate stays running"
-// report. A coordinator calling delegate(task, tools="ouroboros:bash,…") must
+// report. A coordinator calling delegate(task, tools="orbloop:bash,…") must
 // actually put bash (a dangerous tool, filtered out of the read-only default
 // set) into the worker's schema; otherwise the worker spins calling the LLM and
 // can never execute the requested shell work.
@@ -8,7 +8,7 @@
 // Run: npx tsx --test tests/subtasks.test.ts
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -17,12 +17,12 @@ import { SubtaskRegistry } from "../src/orchestration/subtasks.js";
 // OpenAI-shaped tool builders that mirror workerToolDefs' read-only filtering:
 // the DEFAULT set carries no dangerous tools; explicit extras resolve from the
 // full registry and may include dangerous ones.
-const READONLY_FQNS = ["ouroboros:view", "ouroboros:ls"];
+const READONLY_FQNS = ["orbloop:view", "orbloop:ls"];
 const FULL = new Map<string, boolean>([
-  ["ouroboros:view", false],
-  ["ouroboros:ls", false],
-  ["ouroboros:bash", true], // dangerous — absent from the read-only default set
-  ["ouroboros:write", true],
+  ["orbloop:view", false],
+  ["orbloop:ls", false],
+  ["orbloop:bash", true], // dangerous — absent from the read-only default set
+  ["orbloop:write", true],
 ]);
 const shape = (fqn: string) => ({
   name: fqn.replace(/:/g, "_"),
@@ -43,7 +43,7 @@ async function waitTerminal(reg: SubtaskRegistry, ticket: string): Promise<any> 
   return s;
 }
 
-test("delegate with tools='ouroboros:bash' puts bash in the worker's schema and executes it", async () => {
+test("delegate with tools='orbloop:bash' puts bash in the worker's schema and executes it", async () => {
   const seenSchemas: any[][] = [];
   const seenExec: Array<[string, any]> = [];
   let calls = 0;
@@ -54,7 +54,7 @@ test("delegate with tools='ouroboros:bash' puts bash in the worker's schema and 
         seenSchemas.push(opts.tools ?? []);
         calls++;
         if (calls === 1) {
-          yield { type: "tool_use_stop", id: "tc-bash", name: "ouroboros_bash", parsedArgs: { command: "ls -l" } };
+          yield { type: "tool_use_stop", id: "tc-bash", name: "orbloop_bash", parsedArgs: { command: "ls -l" } };
           yield { type: "usage", totalTokens: 10, promptTokens: 5, completionTokens: 5 };
         } else {
           yield { type: "text_delta", delta: "任务完成：已列出目录。" };
@@ -71,14 +71,14 @@ test("delegate with tools='ouroboros:bash' puts bash in the worker's schema and 
     systemPromptFor: (task) => `task: ${task}`,
   });
 
-  const ticket = registry.spawn("用 bash 列目录", ["ouroboros:bash"])!;
+  const ticket = registry.spawn("用 bash 列目录", ["orbloop:bash"])!;
   const s = await waitTerminal(registry, ticket);
 
   assert.equal(s.status, "completed", "worker finishes once it can act");
   const names = (seenSchemas[0] ?? []).map((t: any) => t.name);
-  assert.ok(names.includes("ouroboros_bash"), `granted bash IS in the schema (got: ${names.join(",")})`);
+  assert.ok(names.includes("orbloop_bash"), `granted bash IS in the schema (got: ${names.join(",")})`);
   assert.equal(seenExec.length, 1, "worker executed the granted tool once");
-  assert.equal(seenExec[0][0], "ouroboros:bash", "executed FQN is ouroboros:bash");
+  assert.equal(seenExec[0][0], "orbloop:bash", "executed FQN is orbloop:bash");
   assert.deepEqual(seenExec[0][1], { command: "ls -l" });
 });
 
@@ -103,8 +103,8 @@ test("default worker (no tools=) never sees a dangerous tool", async () => {
 
   assert.equal(s.status, "completed");
   const names = (seenSchemas[0] ?? []).map((t: any) => t.name);
-  assert.ok(!names.includes("ouroboros_bash"), "dangerous tools must stay out of the default schema");
-  assert.ok(names.includes("ouroboros_ls"), "read-only tools remain available");
+  assert.ok(!names.includes("orbloop_bash"), "dangerous tools must stay out of the default schema");
+  assert.ok(names.includes("orbloop_ls"), "read-only tools remain available");
 });
 
 // The worker slot's model string must reach the wire: SubtaskRegistry deps now
@@ -133,20 +133,20 @@ test("worker passes the deps model accessor onto every provider call", async () 
 });
 
 // Per-ticket budget opts: a workflow step worker (spawn 4th arg) may raise the
-// turn budget past the registry default — the ouroboros:delegate tool keeps the
+// turn budget past the registry default — the orbloop:delegate tool keeps the
 // tight default. Regression for "worker reached its turn budget (6 turns)".
 test("spawn opts override the default turn budget", async () => {
   const calls: any[] = [];
   const alwaysTools = () => ({
     async *call(opts: any): AsyncGenerator<any> {
       calls.push(opts);
-      yield { type: "tool_use_stop", id: "tc-" + calls.length, name: "ouroboros_ls", parsedArgs: {} };
+      yield { type: "tool_use_stop", id: "tc-" + calls.length, name: "orbloop_ls", parsedArgs: {} };
       yield { type: "usage", totalTokens: 5, promptTokens: 3, completionTokens: 2 };
     },
   });
   const reg = new SubtaskRegistry({
     provider: alwaysTools, // never completes — always asks for a tool
-    buildWorkerTools: () => [shape("ouroboros:ls")],
+    buildWorkerTools: () => [shape("orbloop:ls")],
     executeTool: async () => ({ success: true, output: "ok" }),
     systemPromptFor: (t) => t,
   });
@@ -172,7 +172,7 @@ test("worker still accepts granted extras (scout's read-only rule must not leak)
   const seen: any[] = [];
   const reg = new SubtaskRegistry({
     provider: () => instant(seen),
-    buildWorkerTools: () => [shape("ouroboros:ls")],
+    buildWorkerTools: () => [shape("orbloop:ls")],
     buildExtraTools: (fqns) => fqns.map(shape),
     executeTool: async () => ({ success: true, output: "" }),
     systemPromptFor: () => "task",
@@ -180,22 +180,22 @@ test("worker still accepts granted extras (scout's read-only rule must not leak)
     scout: { buildTools: () => [] },
   });
 
-  const ticket = reg.spawn("要 bash", ["ouroboros:bash"])!;
+  const ticket = reg.spawn("要 bash", ["orbloop:bash"])!;
   await waitTerminal(reg, ticket);
 
   const names = (seen[0].tools ?? []).map((t: any) => t.name);
-  assert.ok(names.includes("ouroboros_bash"), `worker 仍能拿到显式授予的工具（got ${names.join(",")}）`);
+  assert.ok(names.includes("orbloop_bash"), `worker 仍能拿到显式授予的工具（got ${names.join(",")}）`);
 });
 
 test("concurrency cap rejects instead of silently queueing", async () => {
   const stuck = () => ({
     async *call(): AsyncGenerator<any> {
-      yield { type: "tool_use_stop", id: "tc", name: "ouroboros_ls", parsedArgs: {} };
+      yield { type: "tool_use_stop", id: "tc", name: "orbloop_ls", parsedArgs: {} };
     },
   });
   const reg = new SubtaskRegistry({
     provider: stuck,
-    buildWorkerTools: () => [shape("ouroboros:ls")],
+    buildWorkerTools: () => [shape("orbloop:ls")],
     executeTool: async () => ({ success: true, output: "ok" }),
     systemPromptFor: () => "task",
     maxConcurrent: 2,

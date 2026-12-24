@@ -130,7 +130,7 @@ test("resume at a TOOL_RESULT boundary drops the orphan tool message and keeps t
   const dir = writeSession(home, sid);
   const lines = [
     ev("USER_INPUT", { text: "early question" }),
-    ev("TOOL_CALL", { id: "tc1", name: "ouroboros:read", args: { path: "x" } }),
+    ev("TOOL_CALL", { id: "tc1", name: "orbloop:read", args: { path: "x" } }),
     ev("LLM_RESPONSE_COMPLETE", { fullText: "calling tool" }),
     ev("TOOL_RESULT", { toolCallId: "tc1", name: "read", success: true, output: "tool output" }),
     ev("LLM_RESPONSE_COMPLETE", { fullText: "final answer" }),
@@ -157,7 +157,7 @@ test("resume keeps a complete TOOL_CALL + TOOL_RESULT pair when the window start
   const dir = writeSession(home, sid);
   const lines = [
     ev("USER_INPUT", { text: "early" }),
-    ev("TOOL_CALL", { id: "tc1", name: "ouroboros:read", args: { path: "x" } }),
+    ev("TOOL_CALL", { id: "tc1", name: "orbloop:read", args: { path: "x" } }),
     ev("LLM_RESPONSE_COMPLETE", { fullText: "calling tool" }),
     ev("TOOL_RESULT", { toolCallId: "tc1", name: "read", success: true, output: "tool output" }),
     ev("LLM_RESPONSE_COMPLETE", { fullText: "final answer" }),
@@ -181,7 +181,7 @@ test("resume strips unresolved tool_calls from an interrupted turn even without 
   const dir = writeSession(home, sid);
   const lines = [
     ev("USER_INPUT", { text: "interrupted" }),
-    ev("TOOL_CALL", { id: "tc1", name: "ouroboros:read", args: { path: "x" } }),
+    ev("TOOL_CALL", { id: "tc1", name: "orbloop:read", args: { path: "x" } }),
     ev("LLM_RESPONSE_COMPLETE", { fullText: "about to call a tool" }),
     // intentionally no TOOL_RESULT
   ];

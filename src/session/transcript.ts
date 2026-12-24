@@ -1,14 +1,14 @@
 import { reportError } from "../util/error-report.js";
 
 // =============================================================================
-// Ouroboros Transcript Writer — Append-only JSONL with fsync guarantee
+// Orbloop Transcript Writer — Append-only JSONL with fsync guarantee
 // Physical foundation for resume, fork, and compaction.
 // =============================================================================
 
 import { appendFileSync, openSync, closeSync, fsyncSync, readFileSync, writeFileSync, renameSync, unlinkSync, readdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
-import type { OuroborosEvent } from "../types/events.js";
+import type { OrbloopEvent } from "../types/events.js";
 
 export class TranscriptWriter {
   private path: string;
@@ -26,14 +26,14 @@ export class TranscriptWriter {
    * Append a single event as a JSON line to the transcript.
    * Calls fsync to guarantee durability.
    */
-  append(event: OuroborosEvent): void {
+  append(event: OrbloopEvent): void {
     const line = JSON.stringify(event) + "\n";
     appendFileSync(this.path, line, "utf-8");
 
     // fsync the underlying fd for crash safety
     try {
       fsyncSync(this.fd);
-    } catch  (__ouroborosErr) { reportError("session.transcript", __ouroborosErr); 
+    } catch  (__orbloopErr) { reportError("session.transcript", __orbloopErr); 
       // fsync may fail on some filesystems (e.g., NFS); log and continue
     }
 
@@ -43,7 +43,7 @@ export class TranscriptWriter {
   /**
    * Append multiple events in batch (single fsync).
    */
-  appendBatch(events: OuroborosEvent[]): void {
+  appendBatch(events: OrbloopEvent[]): void {
     if (events.length === 0) return;
 
     const lines = events.map((e) => JSON.stringify(e)).join("\n") + "\n";
@@ -51,7 +51,7 @@ export class TranscriptWriter {
 
     try {
       fsyncSync(this.fd);
-    } catch  (__ouroborosErr) { reportError("session.transcript", __ouroborosErr); 
+    } catch  (__orbloopErr) { reportError("session.transcript", __orbloopErr); 
       // ignore fsync failures
     }
 
@@ -68,7 +68,7 @@ export class TranscriptWriter {
     try {
       // Final fsync
       fsyncSync(this.fd);
-    } catch  (__ouroborosErr) { reportError("session.transcript", __ouroborosErr); 
+    } catch  (__orbloopErr) { reportError("session.transcript", __orbloopErr); 
       // ignore
     }
   }
@@ -96,13 +96,13 @@ export class TranscriptWriter {
     const kept = content.split(/\r?\n/).filter((l) => l.length > 0).slice(0, Math.floor(lineCount));
     const tmp = `${this.path}.rewind.tmp`;
     writeFileSync(tmp, kept.length ? kept.join("\n") + "\n" : "", "utf-8");
-    try { closeSync(this.fd); } catch  (__ouroborosErr) { reportError("session.transcript", __ouroborosErr);  /* already closed */ }
+    try { closeSync(this.fd); } catch  (__orbloopErr) { reportError("session.transcript", __orbloopErr);  /* already closed */ }
     // rename is atomic on POSIX; on Windows replace existing via write fallback.
     try {
       renameSync(tmp, this.path);
     } catch {
       writeFileSync(this.path, kept.length ? kept.join("\n") + "\n" : "", "utf-8");
-      try { unlinkSync(tmp); } catch  (__ouroborosErr) { reportError("session.transcript", __ouroborosErr);  /* best effort */ }
+      try { unlinkSync(tmp); } catch  (__orbloopErr) { reportError("session.transcript", __orbloopErr);  /* best effort */ }
     }
     this.fd = openSync(this.path, "a");
     this.lineCount = kept.length;

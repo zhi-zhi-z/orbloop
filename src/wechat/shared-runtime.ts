@@ -42,9 +42,9 @@ export async function createWechatSharedRuntime(opts: WechatRuntimeOptions = {})
       // Must be set before repl.ts is evaluated: ENGINE_MODE routes all CLI
       // output to stderr, skips the banner/update check/autostart, and bootstrap
       // does not start autonomy unless the engine wires a runner.
-      if (process.env.OUROBOROS_ENGINE === undefined) process.env.OUROBOROS_ENGINE = "1";
+      if (process.env.ORBLOOP_ENGINE === undefined) process.env.ORBLOOP_ENGINE = "1";
       // Embedded (non-engine.ts) host: suppress repl's "use engine.ts" notice.
-      if (process.env.OUROBOROS_EMBEDDED === undefined) process.env.OUROBOROS_EMBEDDED = "1";
+      if (process.env.ORBLOOP_EMBEDDED === undefined) process.env.ORBLOOP_EMBEDDED = "1";
       const { bootstrap } = await import("../repl.js");
       handle = await bootstrap();
     }

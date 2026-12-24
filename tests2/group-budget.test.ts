@@ -12,7 +12,7 @@ import { groupsDir } from "../src/coordination/groups.js";
 
 test("groupSpendLastHour sums shared records and ignores stale/malformed lines", () => {
   const home = mkdtempSync(join(tmpdir(), "ouro-budget-"));
-  process.env.OUROBOROS_DATA_HOME = home;
+  process.env.ORBLOOP_DATA_HOME = home;
   const now = 10_000_000;
   recordGroupSpend("g-budget-1", "s1", 100, now);
   recordGroupSpend("g-budget-1", "s2", 250, now - 1000);
@@ -30,7 +30,7 @@ test("groupSpendLastHour: missing/invalid group is empty, never throws", () => {
 
 test("compactGroupLedger drops stale and malformed records, keeps the rolling hour", () => {
   const home = mkdtempSync(join(tmpdir(), "ouro-budget-compact-"));
-  process.env.OUROBOROS_DATA_HOME = home;
+  process.env.ORBLOOP_DATA_HOME = home;
   const now = 10_000_000;
   recordGroupSpend("g-compact-1", "s1", 100, now);
   recordGroupSpend("g-compact-1", "s2", 999, now - 2 * 60 * 60 * 1000);
@@ -45,7 +45,7 @@ test("compactGroupLedger drops stale and malformed records, keeps the rolling ho
 
 test("recordGroupSpend compacts once the ledger exceeds the size threshold", () => {
   const home = mkdtempSync(join(tmpdir(), "ouro-budget-threshold-"));
-  process.env.OUROBOROS_DATA_HOME = home;
+  process.env.ORBLOOP_DATA_HOME = home;
   const now = 10_000_000;
   const dir = join(groupsDir(), "g-big-1");
   mkdirSync(dir, { recursive: true });

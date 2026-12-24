@@ -15,7 +15,7 @@
 1. **能证明接线**：优先走真实 `queryLoop` / engine seam，而不是只测模块函数。
 2. **旧代码必须红**：每个修过的 bug 都要有一条在旧实现上失败的回归。
 3. **断言负空间**：不只断言“有”，还要断言“没有”——没有重复、没有串台、没有静默停止、没有假 stub。
-4. **确定性**：脚本化 provider、临时 `OUROBOROS_DATA_HOME`、不联网、不碰真实用户数据。
+4. **确定性**：脚本化 provider、临时 `ORBLOOP_DATA_HOME`、不联网、不碰真实用户数据。
 5. **分层诚实**：模块契约、运行时接缝、基准、真机冒烟分开标注，不把 spec 当成 live 覆盖。
 
 ## 四个测试层（T1–T4）
@@ -25,7 +25,7 @@
 | T1 模块契约 | 🔵 | 单个类/函数的输入输出，mock 外部依赖 | 是 |
 | T2 运行时接缝 | 🟢 | 真实 `queryLoop`、真实 tool executor、真 engine 子进程 | 是 |
 | T3 基准 | 🧪 | 固定语料/固定任务的框架级指标（脚本化 provider） | 是 |
-| T4 真机冒烟 | 🚨 | 真 CLI + 真模型 + 真 git/组 | 否，必须 `OUROBOROS_ALLOW_REAL=1` |
+| T4 真机冒烟 | 🚨 | 真 CLI + 真模型 + 真 git/组 | 否，必须 `ORBLOOP_ALLOW_REAL=1` |
 | N/A 规格 | ⏭ | 已清零：未实现特性的 `test.skip`（scout / tree / pitfalls）已删除 | 否 |
 
 > ⚪ 标记表示“模块有测试，但不在 live path 上”。这类测试保的是模块行为，
@@ -117,7 +117,7 @@
 | `run-state.test.ts` | 🔵 | 从 session-state 读取 goal/todos/tasks；坏 JSON 返回空；TaskRegistry.restore 重建父子索引 |
 | `run-state-write.test.ts` | 🟢 | `saveSessionState` 真的写入 goal + todos，供下一次 resume 恢复 |
 | `run-state-resume.test.ts` | 🟢 | `resume` 把旧历史加载进新 sessionId 后，goal 归属当前 session；首轮“继续”不替换恢复的 goal |
-| `session-continue.test.ts` | 🔵 | `ourob continue <id>` 目标解析：全 id/唯一前缀、歧义/缺失拒绝、live 实例占用拒绝、exited/stale 放行 |
+| `session-continue.test.ts` | 🔵 | `orbloop continue <id>` 目标解析：全 id/唯一前缀、歧义/缺失拒绝、live 实例占用拒绝、exited/stale 放行 |
 | `session-switch-disabled.test.ts` | 🟢 | `/session <id>` 拒绝切换，当前 history/goal 不被 target 覆盖 |
 | `transcript-bounded.test.ts` | 🟢 | 大 transcript 尾部窗口回放、行边界、resume 截断 warning+系统标记、task-tree 截断标记；summary 阈值常量对齐 |
 | `transcript-boundary-adversarial.test.ts` | 🟢 | P1 边界：窗口恰好落在行首保留首行、行中切+中文 UTF-8+CRLF、阈值相等/追加、resume 在 TOOL_RESULT/TOOL_CALL 边界无 orphan/未决 tool_calls、截断 marker |
@@ -143,8 +143,8 @@
 | `config-server-security.test.ts` | 🟢 | `/switch` 服务只绑 127.0.0.1；Bearer/cookie/query token；Host/Origin 防重绑定/CSRF；body 64KB 上限；`/api/env` 只返回 key 存在；POST 拒绝 envVars 写入（空对象兼容）；原子写；未知路由 404；空闲 TTL 自动关闭且活动会重置计时 |
 | `file-tool-limits.test.ts` | 🟢 | read/edit/write 8MB 上限（env 可调）、超限拒绝且不改文件、≤200 行长行输出仍截断、whole 不读旧文件可收缩大文件、redact 保留 key/覆盖 .env/sk-/ghp_/Bearer、write append 上限、结果大小上限 |
 | `permission-mode.test.ts` | 🟢 | `ask`/`accept-edits`/`bypass` 策略矩阵；queryLoop 下 accept-edits 只放行 edit 类、bypass 放行 bash/write、ask 非 TTY 拒绝；切换模式清缓存；bypass 不绕过硬门禁（系统路径写仍被拦、危险 bash 仍判 dangerous） |
-| `permission-mode-bootstrap.test.ts` | 🟢 | 子进程跑**真 `bootstrap()` + 真 ConfigLoader/env**：项目 YAML `defaultMode: bypass` 生效；`OUROBOROS_PERMISSION_MODE=accept-edits` 覆盖 YAML `ask`，放行 write、拒绝 bash；不调用 seam.setPermissionMode |
-| `tool-allowlist-consistency.test.ts` | 🟢 | Responder allowlist 与 README 工具表里的 `ouroboros:*` 必须真实注册（防 `ouroboros:cat` 类幽灵工具） |
+| `permission-mode-bootstrap.test.ts` | 🟢 | 子进程跑**真 `bootstrap()` + 真 ConfigLoader/env**：项目 YAML `defaultMode: bypass` 生效；`ORBLOOP_PERMISSION_MODE=accept-edits` 覆盖 YAML `ask`，放行 write、拒绝 bash；不调用 seam.setPermissionMode |
+| `tool-allowlist-consistency.test.ts` | 🟢 | Responder allowlist 与 README 工具表里的 `orbloop:*` 必须真实注册（防 `orbloop:cat` 类幽灵工具） |
 | `coverage-gates.test.ts` | 🟢 | per-module 覆盖率门槛：达标通过、行/分支回退失败、缺模块失败；`repl.ts` 已纳入 ratchet 硬门槛 |
 | `prompt-golden.test.ts` | 🟢 | Phase 2 特征测试：plain / second turn / autonomous 三种场景的 systemPrompt、规范化动态块与 messages 与重构前 fixture **逐字节一致** |
 | `prompt-module.test.ts` | 🟢 | 抽出的 `runtime/prompt.ts`：前缀/目标锚/角色/群组/记忆/失败/技能/子任务/inbox/预算截断/ask 指令/history 清洗 |
@@ -160,7 +160,7 @@
 | `file-lock.test.ts` | 🟢 | v1.10.0：strict lock 失败不执行 fn；活锁不被 TTL 抢；bestEffort 显式 opt-in；仅释放自己的 token；原有 stale/双进程串行测试 |
 | `rewind-durability.test.ts` | 🟢 | v1.11.0：checkpoint transcript boundary；rewind 截断 post-checkpoint 事件；resume 不复活旧轮次；legacy 仅内存+warn；文件不恢复明确警告 |
 | `memory-persistence-failure.test.ts` | 🟢 | v1.12.0：MemoryStorage 写失败（tier 不可写）必须向调用方抛错，不静默丢事实/墓碑 |
-| `bash-central-gate.test.ts` | 🟢 | v1.12.0：ToolExecutor 在 classifier 未接线时 fail-closed 拒绝 ouroboros:bash；接线后正常执行 |
+| `bash-central-gate.test.ts` | 🟢 | v1.12.0：ToolExecutor 在 classifier 未接线时 fail-closed 拒绝 orbloop:bash；接线后正常执行 |
 | `error-report.test.ts` | 🟢 | v1.13.0：reportError 记录非致命错误、忽略 ENOENT、quiet env 只静音 stderr、clear/recent 诊断；v1.24.3：相同错误合并计数/stderr 5min 去重、primitive/circular/坏 stderr、200 条淘汰、非 git resume 不误报 |
 | `secret-redaction-breadth.test.ts` | 🟢 | v1.16.0：PEM/AWS/GitHub/Slack/Google/Stripe/npm/JWT/Basic/URL creds/JSON 密钥键脱敏；正常配置不误伤；read 工具集成 |
 | `wechat-shared-e2e.test.ts` | 🟢 | v1.17.0：真实 bootstrap + 本地 SSE stub 的 WeChat E2E；schema 无 bash 且 marker 未写；allowed read 经 ToolBatch；真实 transcript |
@@ -178,14 +178,14 @@
 | `permission-summary.test.ts` | 🔵 | v1.25.0：桌面权限可读摘要——bash/write/edit/rm/mkdir/web/mcp/未知工具标题、目标、caution/explicitOnly、内容预览边界、密钥脱敏、循环/畸形 args 不抛错 |
 | `desktop-protocol.test.ts` | 🟢 | v1.25.0：真实 engine 子进程——`status` 快照、`permission_request.summary/caution/explicitOnly/expiresAt`、allow/deny + `permission_resolved`、未应答 `permission_timeout` 自动拒绝、`file_diff` 非 git 创建/修改/删除基线 |
 | `file-diff.test.ts` | 🔵 | v1.25.0：内存 pre-image + unified diff——新文件/修改/删除/未变/无基线/CRLF/二进制/超大/目录/预算淘汰/截断/会话隔离/clear；first capture wins；结果路径绝对、header 相对 |
-| `read-only-toolset.test.ts` | 🟢 | v1.24.0：`OUROBOROS_READ_ONLY=1` 只读 allowlist、ToolExecutor 中央拦截、README 安全边界/硬路径静态检查；v1.24.1：单向 latch、set/clear 不能放宽、WeChat bootstrap 失败不清锁、`.env` 晚加载子进程探针 |
+| `read-only-toolset.test.ts` | 🟢 | v1.24.0：`ORBLOOP_READ_ONLY=1` 只读 allowlist、ToolExecutor 中央拦截、README 安全边界/硬路径静态检查；v1.24.1：单向 latch、set/clear 不能放宽、WeChat bootstrap 失败不清锁、`.env` 晚加载子进程探针 |
 | `daily-cost.test.ts` | 🟢 | v1.23.0：全局日桶 rollover/损坏/4 子进程并发累加不丢更新；v1.24.1：坏文件隔离+bak/seed 自愈、cap fail-closed、旧日/坏 backup、IO error 不误隔离、pending seed 对账 |
 | `engine-protocol-e2e.test.ts` | 🟢 | v1.23.0：真实 engine.ts 子进程 JSONL 协议——config/session/workspace/preview/files/groups/kb/skills/workflows/query/checkpoint/fork/translate/git/config_set/clear/errors + 干净退出 |
 | `engine-api.test.ts` | 🟢 | v1.21.0：10 条真实集成测试——workspace set/get、checkpoint/rewind、clearHistory、fork、memory CRUD、workflow、preview、translate、JIT/instances/task tree |
 | `caution-policy.test.ts` | 🟢 | v1.6.0：caution 模式（普通重定向 safe；publish/docker rm/rm -rf/git clean/branch -D caution）；默认 confirm、env 覆盖；bypass 下 confirm 不自动放行、warn 兼容、block 硬拒 |
 | `model-recovery.test.ts` | 🟢 | v1.7.0 Phase 7：auth/balance 致命；transient 1s→2s→4s 退避 + 最多 3 次 + 失败记忆；context 回滚压缩；content 策略切换消息 |
 | `slash-commands.test.ts` | 🟢 | Phase 6 slash 域模块：help/memory/skills/sessions/tasks/history/instances/groups/send/sandbox/metrics/diff/debug/recipe/workflow fallback/unknown 建议 |
-| `security-seams.test.ts` | 🟢 | 安全缝：每轮仅 1 条 USER_INPUT；junction/symlink realpath 守卫；`.git/.ouroboros/.claude/.env` 保护与 rm 大小写；git/search/grep/find 无 shell 注入；密钥 env 剥离与输出脱敏；GBK TextDecoder |
+| `security-seams.test.ts` | 🟢 | 安全缝：每轮仅 1 条 USER_INPUT；junction/symlink realpath 守卫；`.git/.orbloop/.claude/.env` 保护与 rm 大小写；git/search/grep/find 无 shell 注入；密钥 env 剥离与输出脱敏；GBK TextDecoder |
 | `turn-limits.test.ts` | 🟢 | 硬步数/墙钟/token 上限；换工具循环也会停；runModelCall 显式 timeout 中止 provider signal |
 
 > 安全相关的跨文件断言还在：`subtasks-security.test.ts`（注入守卫、工作区写/读门禁）、
@@ -223,7 +223,7 @@
 | 显式 `thinking: auto/disabled/enabled` | `openai-provider.test.ts`、`prefix-stability.test.ts` |
 | 目标/计划在 resume 后恢复 | `run-state.test.ts`、`run-state-write.test.ts`、`run-state-resume.test.ts` |
 | `/session` 进程内切换禁用 | `session-switch-disabled.test.ts` |
-| `ourob continue` 同 session 续写 + live 占用保护 | `session-continue.test.ts` |
+| `orbloop continue` 同 session 续写 + live 占用保护 | `session-continue.test.ts` |
 | 大 transcript 尾部有界回放 + resume 截断提示 | `transcript-bounded.test.ts` |
 | 截断边界：行首/行中/UTF-8/CRLF/阈值；resume orphan/未决 tool_calls | `transcript-boundary-adversarial.test.ts` |
 | session GC / checkpoint 保留 / oversized 告警 | `session-gc.test.ts` |
@@ -261,12 +261,12 @@
 
 ## 测试设计约定
 
-1. **优先测接缝**：能用 `OUROBOROS_TEST=1` 的 seam 驱动真 `queryLoop`，就不要只测 helper。
+1. **优先测接缝**：能用 `ORBLOOP_TEST=1` 的 seam 驱动真 `queryLoop`，就不要只测 helper。
 2. **每个修复必须能指回旧 bug**：测试注释写清楚“旧代码为什么红”，否则删掉也不可惜。
 3. **一条不变量一个文件**：文件名用 `<area>-<invariant>.test.ts`；避免一个文件里混三个主题。
 4. **mock 边界，不 mock 被测对象**：provider 可以脚本化；`MemoryStorage`/`SkillRegistry` 本身不要 mock。
 5. **负空间断言**：`!includes`、`length === 0`、`notEqual` 与正向断言同样重要。
-6. **确定性**：临时 `OUROBOROS_DATA_HOME`、临时 cwd、脚本化 provider；默认不联网。
+6. **确定性**：临时 `ORBLOOP_DATA_HOME`、临时 cwd、脚本化 provider；默认不联网。
 7. **skip 只用于 N/A**：本仓库没实现的特性用 `test.skip` 并在 README 说明；不要用它掩盖失败。
 8. **bench 只测框架**：完成率/压缩比不解释为模型质量；模型质量用受控真机探针单独跑。
 
@@ -287,11 +287,11 @@ npx tsx --test tests2/bench-fixed-task-completion.test.ts
 
 # 长跑（确定性框架 soak，不联网）
 npm run test:soak
-OUROBOROS_SOAK_TURNS=500 npm run test:soak
-OUROBOROS_SOAK_GROUP_CYCLES=50 npm run test:soak:groups
+ORBLOOP_SOAK_TURNS=500 npm run test:soak
+ORBLOOP_SOAK_GROUP_CYCLES=50 npm run test:soak:groups
 
 # 真机（会启动真实 CLI/模型）
-$env:OUROBOROS_ALLOW_REAL=1
+$env:ORBLOOP_ALLOW_REAL=1
 npx tsx tests2/smoke-multi.ts
 ```
 
@@ -324,18 +324,18 @@ npx tsx tests2/smoke-multi.ts
 6. **真机缓存 A/B**：前缀缓存命中率是手工探针，不在 CI；用固定任务集 + 显式 `thinking` 单独跑。
 7. **死代码清理已完成**：`ContextAssembler` / `KeywordRetriever` 及其 spec 测试已删除（保留 `MemoryRetriever` 接口）；`prompt-budget` 已接入动态块。后续若做 embedding，应实现新的语义 retriever，而不是恢复旧的关键词二次排序。
 8. **P6 观测/CI**：telemetry 仍是进程内计数器 + 每实例 `metrics.json` 快照；`/api/metrics` 是本机 dataHome 的跨实例聚合，不是跨设备时序库/Prometheus。`/debug` 只有本地 Bearer API。CI 仍仅 Windows（产品 Windows 优先；`subtasks-security.test.ts` 依赖 Windows 路径断言）；真机长跑/真实缓存 A/B 不在 CI，soak 是脚本化 provider + 真实磁盘 transcript/inbox，不解释为模型质量。
-9. **continue 启动端到端**：目标解析/live 保护和 `applyRunState` 有单测，但 `ourob continue` 完整拉起 pinned session 的 CLI 端到端仍靠手工；需要 fake provider 的启动 smoke。
+9. **continue 启动端到端**：目标解析/live 保护和 `applyRunState` 有单测，但 `orbloop continue` 完整拉起 pinned session 的 CLI 端到端仍靠手工；需要 fake provider 的启动 smoke。
 10. **resume/continue 语义**：`resume` 是 fork 到新 session，`continue` 是复用旧 session；两者会长期并存，需在命令帮助里保持区分。
 11. **单 session 硬上限**：`maxSessionSizeBytes` 目前只触发 checkpoint 保留与 oversized 告警；**不截断活跃 transcript、不做 segment 轮转**（已评估：会牵动 file-index watermark / clear_history `.bak` / archive / fork / `continue` 语义，等真实长会话出现再做）。回放侧已由 4MB 尾部窗口兜底；P1 已补截断边界、行首保留、resume orphan 自清理与 task-tree 截断标记。
 12. **GC 并发/恢复边界**：P1 已覆盖坏心跳保守保护、foreign/链接目标不跟删、trash 冲突不覆盖、二次幂等、future mtime、run-state 非隐式 pin、trash TTL 从移入时间计算。仍保留：没有全局 GC 锁（并发靠原子 rename + warning）、没有 CLI restore（`.trash/<sid>-<ts>` 人工移回）、无 paused-workflow pin（paused 状态本就不持久化）；metrics `pruneStaleMetrics` 只删 `metrics.json`、不碰 inbox。
-13. **`repl` 单体/重构**：Phase 1–6 全部完成：`runtime/prompt.ts`（469 行）、`runtime/post-turn.ts`（118 行）、`runtime/model-call.ts`（197 行）、`runtime/tool-batch.ts`（~299 行）、`runtime/state.ts`（240 行）、`cli/slash/*`（547 行，7 个域/分发文件）已抽出；`repl.ts` **3814 → 2904 行**、`queryLoop` **982 → 398 行**；**全部 63 个顶层 `let` 行/50+ 变量 + 3 个可变 const 单例**迁入 `RuntimeState`（当前顶层 `let` **0** 行）；turn-local finish/verify 收进显式 `TurnState`；`slash()` 只保留 parse + dispatch。覆盖率 `repl.ts` 60.95% line / 69.42% branch / 62.4% funcs；全量 78.48% / 75.04% / 75.04%；`repl.ts` 仍只做趋势。**Phase 5c 已完成**：state 拆为 Conversation(8)/LoopControl(8)/Permission(3)/Accounting(14)/RuntimeIdentity(4) 域 + 46 字段 typed `services`；`any` 字段 36→1（`engineSink` 回调）、`undefined as any` 22→0；`ReadyRuntimeState` 契约 + 单点 boundary cast；334 repl/49 slash/13 test 引用改 `runtimeState.services.*`。v1.6.0 另完成 dead-code 清理（6 文件/701 行、45 value export、120 type export；`npm run dead:check` 0，现已改为 CI blocking）、caution 默认 confirm 策略与 pinned-DNS egress。**v1.7.0 Phase 7**：错误分类/恢复/退避抽到 `runtime/model-recovery.ts`（107 行，queryLoop 452→398），secret-file deny 策略（`.env`/key/credentials 默认拒绝，`allowSecretReads`/env opt-in，读仍脱敏）。v1.8.0：`runtime/state.ts` 改为纯 factory/types（移除 `runtimeState`/`resetRuntimeState` 导出，330 行）；live instance 由 `repl.ts` composition root 持有，seam 提供 `state()`/`resetRuntimeState()`；5 条 N/A skip 清零（0 skip）。v1.9.0 P0 hotfix：WeChat 改为只读 headless（allowlist + signal/timeout/budgets；bash/write/rm 等不注册且执行前复核）；`BashSandbox` 增补 Windows/PowerShell/cmd、凭据移动、base64/下载→shell、EncodedCommand 等危险模式；`abort-signal` 测试改 `requestSeen` 同步（5× abort + 2× 全量通过）；`groups.writeGroup` 改为 retry+throw（修复静默写失败导致的偶发组策略回退）。残余：WeChat 仍是独立只读循环（未共享完整 runtime；写能力需走 CLI/desktop）；分类器仍是 denylist（无全局 classifier=null fail-closed，OS 沙箱才是真正边界）；repl 仍持有一个进程级 live instance（完整 per-instance DI 未做）；seam reset helper 仍保留。v1.10.0 完成 `withFileLock` fail-closed/owner token、费用上限（pricing/fallback、turn/session/day、持久化）、`toolAliases`/`bash.enabled`+`timeoutMs`/workspace cwd、`contextMerge` 死配置删除；v1.11.0 完成 durable rewind（transcript boundary/truncate/resume + legacy 警告 + 文件不恢复警告）。v1.12.0 强化：MemoryStorage 写/墓碑失败改为抛错（不再静默）；indexer 移除 ESM 内 require；ToolExecutor 对 classifier=null 的 bash 集中 fail-closed；新增 empty-catch AST ratchet（`npm run audit:catches`，CI blocking）。v1.13.0：`util/error-report.ts`（reportError/recentErrorReports，ENOENT 忽略，quiet env）；archive 20、session-gc 6、project-indexer 7、memory/storage 8 共 41 个空 catch 改为上报；空 catch 数 238→198，ratchet 基线降为 198。v1.14.0：wave 3 再接入 138 个空 catch（全部非 repl 模块 + 11 个 repl 持久化相关 catch），保留 6 个明确 benign（shell-harness reg 探测、file-lock 清理/legacy 解析）；空 catch 数 198→66（repl 59、file-lock 5、shell-harness 1、error-report 自身 1），ratchet 基线降为 66。v1.15.0：WeChat 接入共享 runtime（bootstrap.handle.query；独立 headless-loop 删除）；只读 allowlist 由 `security/headless-policy.ts` 在 mkTools + ToolExecutor 双重强制，作为共享 runtime 内的 headless 策略。v1.16.0：共享 `security/redact.ts` 扩展 PEM/AWS/GitHub/Slack/Google/Stripe/npm/JWT/Basic/URL creds/JSON 密钥键脱敏，read/grep/bash 共用；filesystem 死重复块删除；mutation redaction 目标同步更新。v1.17.0：第一优先验证收口——真实 bootstrap+SSE stub WeChat E2E（发现并修 indexer ESM require / git stderr / embedded 提示）；权限组合审计修复 `allowAutonomousDangerous` 从未生效 + bypass 可自动放行自主危险工具，`allowAutonomousCreate` 标注 reserved/no-op，worker dangerous 工具排除测试；rewind 截断前保存全量 transcript 备份（保留最新 5 份，`/rewind`/engine 返回路径）。**稳定收口点**：未发现待处理 P0/P1。v1.18.0：快照路径守卫 hoist（本机 475 文件 216–235ms→16–22ms/次；symlink/junction 仍不跟随；修复 bashCwd=selected workspace 而非 process.cwd）；精确写意图 gate（npm test/tsc --noEmit/git status 等跳过；build/解释器/git checkout/重定向扫描）；`security/command-actions.ts` argv 动作表把递归删除按 paths.ts 分区：workspace/allowed=caution，home/outside/system/敏感/未解析=dangerous，支持 wrappers/cd/find/xargs，正则仅作兜底不降级。单次后置 mtime 扫描（C）暂缓：先复测 hoist 后耗时，避免 mtime-preserving 盲区。v1.19.0：快照剩余开销——`commandSnapshotMode` 已知输出命令 0 扫描、opaque 写命令单次异步 mtime 后置扫描、mtime-preserving/unparsed 异步前后 diff；`snapshotDirTreeAsync` 并行 lstat 本机 ~20–26ms 且不阻塞事件循环。JIT secret 落盘复用 + `permissions/jit-secret`/`tokens.jsonl`/engine `config.yaml`/`.env` 0o600（`writePrivateFile`）。CI：覆盖率门禁已移到 PR（Windows job 跑 `test:coverage`），新增 ubuntu-latest job 并修复 POSIX bash 进程组 kill / inbox 同毫秒排序 / Windows 路径分区。v1.20.0：结构重构（行为不变）——autonomy 提取 `runtime/autonomy.ts`（显式 deps、repl shim）；engine API + EngineHandle 纯移动到 `engine/api.ts`（api→repl 单向，repl 只 import type EngineHandle）；`session/persist.ts` 接管叶子/ meta/ usage/ saveSessionState/applyRunState（state 注入，repl 保留同签名 wrapper 与渲染）；repl 2931→2211 行。v1.20.1：清理 24 个文件共 58 处无用 import；移除由此暴露的 5 个死 export（`stopConfigWatching`、`sendMarkdown`、`LlmErrorKind`/`ProviderConfig` 去 export、`ToolOverride`）；新增 blocking `npm run audit:imports`（Windows+Linux CI）。v1.21.0：engine-api 10 条 + persist 6 条直接测试（覆盖率 engine/api 99.04%、persist 100%），修 `engineSetWorkspace('')` 误解析 cwd；JIT validate/list/revoke 刷新共享 token store，revoke 加 file-lock + 刷新 + fail-closed，one-shot 仍进程内；Windows private-files 用 icacls 去继承并仅授权当前用户+SYSTEM+Admins。v1.22.0：`engine/api.ts` 去掉对 repl 的运行时 import，改由 repl 调 `configureEngineApi` 注入 state + 保存/ctx/沙箱闭包；`effectiveCoordCtxWin`→`runtime/coord-window.ts`、`createBashSandboxFor`→`runtime/bash-sandbox-factory.ts`，repl 保留无参 wrapper；新增模块门禁（46 total）。v1.23.0：MCP 输出/描述净化 + peer inbox UNTRUSTED 边界；`repl.ts` 上 ratchet 门禁（lines 60/65/70，实际 66.30/74.32/86.23）；日桶移到全局 `cost/daily-usd.json` + 文件锁（并发 4 进程测试）；`engine.ts` 子进程覆盖率（NODE_V8_COVERAGE 绝对化 + 优雅退出，77.88/42.17/70.58）；`rm/chmod/mkdir` 写意图修正 + before/after 删除 diff（op=delete）；README/refactor-plan 数字与 CI 描述刷新；49 gates。v1.24.3：WeChat one-way latch + canonical 策略单一来源；reportError 去重 + 非 git resume 静默；`audit:any` AST 基线 464/61 文件 + CI；tests 546、覆盖 83.20/75.61/83.88。v1.24.2：MCP 分页按最终格式化输出（含 wrapper/告警/footer）做 8KB 预算，修复近上限 MCP 结果被工具层头尾截断的边界；539 tests、83.18/75.49/84.03。v1.24.1：review 四项不变量修复——只读 latch 不可逆；`sanitizeExternal` 拆分全量检测/显式预算，MCP 8KB + `ouroboros:mcp_read_result` 分页；mv/rename/git 可删除操作 before-after + delete 事件；daily-usd 隔离+bak/seed 自愈、cap fail-closed、seed 对账；tests 539、65 gates、覆盖 83.17/75.46/84.03、空 catch 1、`:any` 315。v1.24.0：打磨/停止新增周期——README 顶部安全边界 + 非生产实验清单 + `OUROBOROS_READ_ONLY=1` 硬只读工具集（schema+ToolExecutor 双门禁）；ACL whoami 绝对路径；README 默认步数/超时改为实际值；repo URL 对齐；mcp/wechat/skills/recipes 加低基线 gates（总 64）与 MCP stdio 接线测试；`repl.ts` 2217→1906（抽 `tui/render`、`tools/output`、`security/permission-ask`、`runtime/tool-handlers`、`session/control`）；空 catch 65→1；src `: any` 362→314（prompt 33→3、tool-batch 29→3、repl 73→68）；READM/CHANGELOG 用户化。剩余 `repl` 空 catch 为 0（仅 error-report 自保 1）、classifier 解析/OS 边界、RuntimeState DI、TLS pinning、WeChat 写能力为 deferred/按需再做。安全审计修复与未闭环项见 [docs/security-audit-2026-12-20.md](../docs/security-audit-2026-12-20.md)、[docs/dead-code-baseline-2026-12-20.md](../docs/dead-code-baseline-2026-12-20.md)。
-14. **配置/文件工具残余**：`/switch` 已加 30m 空闲 TTL（`OUROBOROS_SWITCH_TTL_MS`）并移除 env 写入 API；`read`/`edit`/`write`（含 append）已统一 8MB 上限；`read`/`edit`/`write` 对 >8MB 直接拒绝，未做流式 offset/大文件分块；`bypass` 仅跳过 permission prompt，硬门禁仍依赖原路径（已由 bootstrap E2E + 系统路径/危险 bash 测试钉住）；coverage 已有 per-module gates + nightly artifact，仍无 PR 全局阈值。
+13. **`repl` 单体/重构**：Phase 1–6 全部完成：`runtime/prompt.ts`（469 行）、`runtime/post-turn.ts`（118 行）、`runtime/model-call.ts`（197 行）、`runtime/tool-batch.ts`（~299 行）、`runtime/state.ts`（240 行）、`cli/slash/*`（547 行，7 个域/分发文件）已抽出；`repl.ts` **3814 → 2904 行**、`queryLoop` **982 → 398 行**；**全部 63 个顶层 `let` 行/50+ 变量 + 3 个可变 const 单例**迁入 `RuntimeState`（当前顶层 `let` **0** 行）；turn-local finish/verify 收进显式 `TurnState`；`slash()` 只保留 parse + dispatch。覆盖率 `repl.ts` 60.95% line / 69.42% branch / 62.4% funcs；全量 78.48% / 75.04% / 75.04%；`repl.ts` 仍只做趋势。**Phase 5c 已完成**：state 拆为 Conversation(8)/LoopControl(8)/Permission(3)/Accounting(14)/RuntimeIdentity(4) 域 + 46 字段 typed `services`；`any` 字段 36→1（`engineSink` 回调）、`undefined as any` 22→0；`ReadyRuntimeState` 契约 + 单点 boundary cast；334 repl/49 slash/13 test 引用改 `runtimeState.services.*`。v1.6.0 另完成 dead-code 清理（6 文件/701 行、45 value export、120 type export；`npm run dead:check` 0，现已改为 CI blocking）、caution 默认 confirm 策略与 pinned-DNS egress。**v1.7.0 Phase 7**：错误分类/恢复/退避抽到 `runtime/model-recovery.ts`（107 行，queryLoop 452→398），secret-file deny 策略（`.env`/key/credentials 默认拒绝，`allowSecretReads`/env opt-in，读仍脱敏）。v1.8.0：`runtime/state.ts` 改为纯 factory/types（移除 `runtimeState`/`resetRuntimeState` 导出，330 行）；live instance 由 `repl.ts` composition root 持有，seam 提供 `state()`/`resetRuntimeState()`；5 条 N/A skip 清零（0 skip）。v1.9.0 P0 hotfix：WeChat 改为只读 headless（allowlist + signal/timeout/budgets；bash/write/rm 等不注册且执行前复核）；`BashSandbox` 增补 Windows/PowerShell/cmd、凭据移动、base64/下载→shell、EncodedCommand 等危险模式；`abort-signal` 测试改 `requestSeen` 同步（5× abort + 2× 全量通过）；`groups.writeGroup` 改为 retry+throw（修复静默写失败导致的偶发组策略回退）。残余：WeChat 仍是独立只读循环（未共享完整 runtime；写能力需走 CLI/desktop）；分类器仍是 denylist（无全局 classifier=null fail-closed，OS 沙箱才是真正边界）；repl 仍持有一个进程级 live instance（完整 per-instance DI 未做）；seam reset helper 仍保留。v1.10.0 完成 `withFileLock` fail-closed/owner token、费用上限（pricing/fallback、turn/session/day、持久化）、`toolAliases`/`bash.enabled`+`timeoutMs`/workspace cwd、`contextMerge` 死配置删除；v1.11.0 完成 durable rewind（transcript boundary/truncate/resume + legacy 警告 + 文件不恢复警告）。v1.12.0 强化：MemoryStorage 写/墓碑失败改为抛错（不再静默）；indexer 移除 ESM 内 require；ToolExecutor 对 classifier=null 的 bash 集中 fail-closed；新增 empty-catch AST ratchet（`npm run audit:catches`，CI blocking）。v1.13.0：`util/error-report.ts`（reportError/recentErrorReports，ENOENT 忽略，quiet env）；archive 20、session-gc 6、project-indexer 7、memory/storage 8 共 41 个空 catch 改为上报；空 catch 数 238→198，ratchet 基线降为 198。v1.14.0：wave 3 再接入 138 个空 catch（全部非 repl 模块 + 11 个 repl 持久化相关 catch），保留 6 个明确 benign（shell-harness reg 探测、file-lock 清理/legacy 解析）；空 catch 数 198→66（repl 59、file-lock 5、shell-harness 1、error-report 自身 1），ratchet 基线降为 66。v1.15.0：WeChat 接入共享 runtime（bootstrap.handle.query；独立 headless-loop 删除）；只读 allowlist 由 `security/headless-policy.ts` 在 mkTools + ToolExecutor 双重强制，作为共享 runtime 内的 headless 策略。v1.16.0：共享 `security/redact.ts` 扩展 PEM/AWS/GitHub/Slack/Google/Stripe/npm/JWT/Basic/URL creds/JSON 密钥键脱敏，read/grep/bash 共用；filesystem 死重复块删除；mutation redaction 目标同步更新。v1.17.0：第一优先验证收口——真实 bootstrap+SSE stub WeChat E2E（发现并修 indexer ESM require / git stderr / embedded 提示）；权限组合审计修复 `allowAutonomousDangerous` 从未生效 + bypass 可自动放行自主危险工具，`allowAutonomousCreate` 标注 reserved/no-op，worker dangerous 工具排除测试；rewind 截断前保存全量 transcript 备份（保留最新 5 份，`/rewind`/engine 返回路径）。**稳定收口点**：未发现待处理 P0/P1。v1.18.0：快照路径守卫 hoist（本机 475 文件 216–235ms→16–22ms/次；symlink/junction 仍不跟随；修复 bashCwd=selected workspace 而非 process.cwd）；精确写意图 gate（npm test/tsc --noEmit/git status 等跳过；build/解释器/git checkout/重定向扫描）；`security/command-actions.ts` argv 动作表把递归删除按 paths.ts 分区：workspace/allowed=caution，home/outside/system/敏感/未解析=dangerous，支持 wrappers/cd/find/xargs，正则仅作兜底不降级。单次后置 mtime 扫描（C）暂缓：先复测 hoist 后耗时，避免 mtime-preserving 盲区。v1.19.0：快照剩余开销——`commandSnapshotMode` 已知输出命令 0 扫描、opaque 写命令单次异步 mtime 后置扫描、mtime-preserving/unparsed 异步前后 diff；`snapshotDirTreeAsync` 并行 lstat 本机 ~20–26ms 且不阻塞事件循环。JIT secret 落盘复用 + `permissions/jit-secret`/`tokens.jsonl`/engine `config.yaml`/`.env` 0o600（`writePrivateFile`）。CI：覆盖率门禁已移到 PR（Windows job 跑 `test:coverage`），新增 ubuntu-latest job 并修复 POSIX bash 进程组 kill / inbox 同毫秒排序 / Windows 路径分区。v1.20.0：结构重构（行为不变）——autonomy 提取 `runtime/autonomy.ts`（显式 deps、repl shim）；engine API + EngineHandle 纯移动到 `engine/api.ts`（api→repl 单向，repl 只 import type EngineHandle）；`session/persist.ts` 接管叶子/ meta/ usage/ saveSessionState/applyRunState（state 注入，repl 保留同签名 wrapper 与渲染）；repl 2931→2211 行。v1.20.1：清理 24 个文件共 58 处无用 import；移除由此暴露的 5 个死 export（`stopConfigWatching`、`sendMarkdown`、`LlmErrorKind`/`ProviderConfig` 去 export、`ToolOverride`）；新增 blocking `npm run audit:imports`（Windows+Linux CI）。v1.21.0：engine-api 10 条 + persist 6 条直接测试（覆盖率 engine/api 99.04%、persist 100%），修 `engineSetWorkspace('')` 误解析 cwd；JIT validate/list/revoke 刷新共享 token store，revoke 加 file-lock + 刷新 + fail-closed，one-shot 仍进程内；Windows private-files 用 icacls 去继承并仅授权当前用户+SYSTEM+Admins。v1.22.0：`engine/api.ts` 去掉对 repl 的运行时 import，改由 repl 调 `configureEngineApi` 注入 state + 保存/ctx/沙箱闭包；`effectiveCoordCtxWin`→`runtime/coord-window.ts`、`createBashSandboxFor`→`runtime/bash-sandbox-factory.ts`，repl 保留无参 wrapper；新增模块门禁（46 total）。v1.23.0：MCP 输出/描述净化 + peer inbox UNTRUSTED 边界；`repl.ts` 上 ratchet 门禁（lines 60/65/70，实际 66.30/74.32/86.23）；日桶移到全局 `cost/daily-usd.json` + 文件锁（并发 4 进程测试）；`engine.ts` 子进程覆盖率（NODE_V8_COVERAGE 绝对化 + 优雅退出，77.88/42.17/70.58）；`rm/chmod/mkdir` 写意图修正 + before/after 删除 diff（op=delete）；README/refactor-plan 数字与 CI 描述刷新；49 gates。v1.24.3：WeChat one-way latch + canonical 策略单一来源；reportError 去重 + 非 git resume 静默；`audit:any` AST 基线 464/61 文件 + CI；tests 546、覆盖 83.20/75.61/83.88。v1.24.2：MCP 分页按最终格式化输出（含 wrapper/告警/footer）做 8KB 预算，修复近上限 MCP 结果被工具层头尾截断的边界；539 tests、83.18/75.49/84.03。v1.24.1：review 四项不变量修复——只读 latch 不可逆；`sanitizeExternal` 拆分全量检测/显式预算，MCP 8KB + `orbloop:mcp_read_result` 分页；mv/rename/git 可删除操作 before-after + delete 事件；daily-usd 隔离+bak/seed 自愈、cap fail-closed、seed 对账；tests 539、65 gates、覆盖 83.17/75.46/84.03、空 catch 1、`:any` 315。v1.24.0：打磨/停止新增周期——README 顶部安全边界 + 非生产实验清单 + `ORBLOOP_READ_ONLY=1` 硬只读工具集（schema+ToolExecutor 双门禁）；ACL whoami 绝对路径；README 默认步数/超时改为实际值；repo URL 对齐；mcp/wechat/skills/recipes 加低基线 gates（总 64）与 MCP stdio 接线测试；`repl.ts` 2217→1906（抽 `tui/render`、`tools/output`、`security/permission-ask`、`runtime/tool-handlers`、`session/control`）；空 catch 65→1；src `: any` 362→314（prompt 33→3、tool-batch 29→3、repl 73→68）；READM/CHANGELOG 用户化。剩余 `repl` 空 catch 为 0（仅 error-report 自保 1）、classifier 解析/OS 边界、RuntimeState DI、TLS pinning、WeChat 写能力为 deferred/按需再做。安全审计修复与未闭环项见 [docs/security-audit-2026-12-20.md](../docs/security-audit-2026-12-20.md)、[docs/dead-code-baseline-2026-12-20.md](../docs/dead-code-baseline-2026-12-20.md)。
+14. **配置/文件工具残余**：`/switch` 已加 30m 空闲 TTL（`ORBLOOP_SWITCH_TTL_MS`）并移除 env 写入 API；`read`/`edit`/`write`（含 append）已统一 8MB 上限；`read`/`edit`/`write` 对 >8MB 直接拒绝，未做流式 offset/大文件分块；`bypass` 仅跳过 permission prompt，硬门禁仍依赖原路径（已由 bootstrap E2E + 系统路径/危险 bash 测试钉住）；coverage 已有 per-module gates + nightly artifact，仍无 PR 全局阈值。
 15. **P2 metrics 加固**：`/api/metrics` 对畸形 `updatedAt`/异常字段的健壮性、跨设备/时序存储仍未做；`pruneStaleMetrics` 与实例启动的竞态未测。
 16. **Desktop MVP 残余（v1.25.0 明确非目标/缺口）**：write/edit/rm 的 pre-image 基线只在内存、重启即丢，不支持 bash 的非 git 改动 diff，也不支持文件 restore/undo；一次只跑一个 engine 子进程/会话（切换会重启并重放 transcript，运行中禁止切换）；Electron GUI/托盘/系统通知只有手工 hidden-window smoke，不进 CI（CI 只跑 Node bridge/server）；无打包/签名/自动更新；不提供设置、KB/群组/工作流编辑器或云端/多用户。`continue` pinned-session 的桌面验证见 `desktop/tests/desktop.test.mjs`（resume 仍是 fork 到新 id）。
 
 ## 隔离与安全
 
-- 会 spawn 子进程的用例统一走 `helpers/isolated-env.ts`：剥掉宿主 `OUROBOROS_*`、`WECHAT_*` 和真实 API key，数据目录钉到临时目录。
+- 会 spawn 子进程的用例统一走 `helpers/isolated-env.ts`：剥掉宿主 `ORBLOOP_*`、`WECHAT_*` 和真实 API key，数据目录钉到临时目录。
 - 起 engine 时注入无效哨兵 `DEEPSEEK_API_KEY`：`bootstrap()` 能过，真实调用会失败，不消耗额度；需要真实模型的脚本必须显式把 key 传回去。
 - 子进程 cwd 必须是临时目录：`repl.ts` 会从 cwd 的 `.env` 补变量，cwd 在仓库根会把开发者本机配置（含真实 key）带进来。
 - 两个 `smoke-*` 默认拒绝运行；`smoke-multi` 还会操作真实仓库 git，非必要不要跑。

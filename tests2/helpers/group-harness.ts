@@ -2,7 +2,7 @@
 // Group-protocol P0 test harness.
 //
 // Real group/inbox fixtures for the adversarial matrix. Every fixture uses a
-// unique group + session ids inside the test file's temp OUROBOROS_DATA_HOME so
+// unique group + session ids inside the test file's temp ORBLOOP_DATA_HOME so
 // tests never touch real groups, inboxes, or another file's process state.
 // =============================================================================
 

@@ -26,10 +26,10 @@ function envInt(name: string, fallback: number, min = 0): number {
 
 export function getTurnLimits(): TurnLimits {
   return {
-    maxSteps: envInt("OUROBOROS_MAX_STEPS", 40, 0),
-    wallClockMs: envInt("OUROBOROS_TURN_TIMEOUT_MS", 15 * 60_000, 0),
-    maxTokens: envInt("OUROBOROS_TURN_MAX_TOKENS", 300_000, 0),
-    llmCallTimeoutMs: envInt("OUROBOROS_LLM_TIMEOUT_MS", 180_000, 0),
+    maxSteps: envInt("ORBLOOP_MAX_STEPS", 40, 0),
+    wallClockMs: envInt("ORBLOOP_TURN_TIMEOUT_MS", 15 * 60_000, 0),
+    maxTokens: envInt("ORBLOOP_TURN_MAX_TOKENS", 300_000, 0),
+    llmCallTimeoutMs: envInt("ORBLOOP_LLM_TIMEOUT_MS", 180_000, 0),
   };
 }
 

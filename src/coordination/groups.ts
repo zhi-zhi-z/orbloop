@@ -4,19 +4,19 @@ import { reportError } from "../util/error-report.js";
 // Groups — 代理组 registry + cross-group policy (the "组织架构图" + "门禁制度")
 //
 // A group is NOT a process and NOT an agent — it is a registry entry on disk:
-//   ~/.ouroboros/groups/<groupId>/group.yaml
+//   ~/.orbloop/groups/<groupId>/group.yaml
 // Its members are plain instances (identified by sessionId, the same key the
 // blackboard/inbox use). One member is the lead (主代理, orchestrator); the rest
 // are members (副代理). A lead is just an instance whose system prompt carries a
 // "## Group Context" section telling it who its members are and to delegate via
-// ouroboros:ask / ouroboros:send_message.
+// orbloop:ask / orbloop:send_message.
 //
 // Policy (the security boundary):
 //   - Intra-group ask/send_message: auto-allowed (no permission prompt).
 //   - Cross-group ask/send_message: must pass the existing permission prompt.
 //   - Ungrouped sender: NO gate (legacy multi-open CLI behaves byte-identically;
 //     isolation is the OPT-IN choice of groups, not imposed on the rest).
-//   - Cross-group READ access: the dangerous `ouroboros:group_inspect` tool, which
+//   - Cross-group READ access: the dangerous `orbloop:group_inspect` tool, which
 //     therefore always asks the user via the existing modal.
 //
 // Every read path is wrapped in try/catch and returns empty/null — a corrupt or
@@ -58,7 +58,7 @@ export interface AgentGroup {
   /**
    * Cross-group visibility policy (base-config toggles, default false = isolated).
    *  - allowViewOthers: may this group's agents see OTHER groups' / ungrouped
-   *    instances' running status? The ouroboros:instances tool filters the
+   *    instances' running status? The orbloop:instances tool filters the
    *    roster to same-group instances when false (the old per-turn "Active
    *    Instances" prompt section was removed — the roster is now on-demand).
    *  - allowMessageOthers: may this group's agents ask/send_message outside the
@@ -137,7 +137,7 @@ function writeGroup(g: AgentGroup): void {
     } catch (e) {
       lastErr = e;
       if (attempt < 5) {
-        try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1)); } catch  (__ouroborosErr) { reportError("coordination.groups", __ouroborosErr);  /* no sync sleep */ }
+        try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1)); } catch  (__orbloopErr) { reportError("coordination.groups", __orbloopErr);  /* no sync sleep */ }
       }
     }
   }
@@ -241,7 +241,7 @@ export function createGroup(input: {
       const tmp = `${descriptionPath}.tmp`;
       writeFileSync(tmp, input.descriptionFile.content, "utf-8");
       renameSync(tmp, descriptionPath);
-    } catch  (__ouroborosErr) { reportError("coordination.groups", __ouroborosErr);  /* best-effort file write */ }
+    } catch  (__orbloopErr) { reportError("coordination.groups", __orbloopErr);  /* best-effort file write */ }
   }
   return readGroup(id) ?? g;
 }
@@ -417,7 +417,7 @@ export function setGroupWorkspace(id: string, dir: string): AgentGroup | null {
       if (root) meta.workspaceRoot = root;
       else delete meta.workspaceRoot;
       writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf-8");
-    } catch  (__ouroborosErr) { reportError("coordination.groups", __ouroborosErr);  /* one unreadable meta must not block the rest */ }
+    } catch  (__orbloopErr) { reportError("coordination.groups", __orbloopErr);  /* one unreadable meta must not block the rest */ }
   }
   return updated;
 }
@@ -531,9 +531,9 @@ export function getMembershipBySessionId(sessionId: string): Membership | null {
 
 /** ask/send_message (both namespace aliases) whose execution is gated on the target's group. */
 const CROSS_GROUP_TOOLS: ReadonlySet<string> = new Set([
-  "ouroboros:ask",
+  "orbloop:ask",
   "claude-code:ask",
-  "ouroboros:send_message",
+  "orbloop:send_message",
   "claude-code:send_message",
 ]);
 

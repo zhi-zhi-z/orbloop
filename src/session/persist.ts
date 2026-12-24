@@ -67,7 +67,7 @@ export function archiveSessionData(sid: string): void {
 
 /** Persist the desktop-owner identity (agentId + CURRENT display name) into meta.json. */
 export function stampOwnerMeta(state: ReadyRuntimeState): void {
-  const agentId = process.env.OUROBOROS_AGENT_ID;
+  const agentId = process.env.ORBLOOP_AGENT_ID;
   if (!agentId) return;
   try {
     const mPath = dataPath("sessions", state.sessionId, "meta.json");
@@ -88,7 +88,7 @@ export function loadPersistentRole(state: ReadyRuntimeState): void {
 
 /** Stamp the desktop-passed role into meta.json (writes even ""). */
 export function stampRoleMeta(state: ReadyRuntimeState): void {
-  const role = process.env.OUROBOROS_ROLE;
+  const role = process.env.ORBLOOP_ROLE;
   if (role === undefined) return;
   try {
     const mPath = dataPath("sessions", state.sessionId, "meta.json");

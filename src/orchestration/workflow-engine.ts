@@ -162,7 +162,7 @@ export class WorkflowEngine {
     // A terminal run must never be overwritten (completed → failed was a real bug).
     if (state.status === "completed" || state.status === "failed") return;
     state.status = "failed";
-    try { this.aborters.get(instanceId)?.abort(); } catch  (__ouroborosErr) { reportError("orchestration.workflow-engine", __ouroborosErr);  /* already aborted */ }
+    try { this.aborters.get(instanceId)?.abort(); } catch  (__orbloopErr) { reportError("orchestration.workflow-engine", __orbloopErr);  /* already aborted */ }
     this.resumeResolver?.();
     this.resumeResolver = null;
   }
@@ -468,7 +468,7 @@ export class WorkflowEngine {
         total: workflow.steps.length,
         steps: workflow.steps,
       });
-    } catch  (__ouroborosErr) { reportError("orchestration.workflow-engine", __ouroborosErr);  /* notifications must never break a run */ }
+    } catch  (__orbloopErr) { reportError("orchestration.workflow-engine", __orbloopErr);  /* notifications must never break a run */ }
   }
 
   private emitStep(state: WorkflowInstanceState, step: WorkflowStepState, index: number): void {
@@ -482,7 +482,7 @@ export class WorkflowEngine {
         attempts: step.attempts,
         error: step.error,
       });
-    } catch  (__ouroborosErr) { reportError("orchestration.workflow-engine", __ouroborosErr);  /* notifications must never break a run */ }
+    } catch  (__orbloopErr) { reportError("orchestration.workflow-engine", __orbloopErr);  /* notifications must never break a run */ }
   }
 
   private emitState(state: WorkflowInstanceState, status: WorkflowInstanceState["status"], message?: string): void {
@@ -493,7 +493,7 @@ export class WorkflowEngine {
         currentStepIndex: state.currentStepIndex,
         message,
       });
-    } catch  (__ouroborosErr) { reportError("orchestration.workflow-engine", __ouroborosErr);  /* notifications must never break a run */ }
+    } catch  (__orbloopErr) { reportError("orchestration.workflow-engine", __orbloopErr);  /* notifications must never break a run */ }
   }
 
   private emitWorkflowEvent(event: string, instanceId: string, workflowId: string): void {

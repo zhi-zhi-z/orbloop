@@ -9,7 +9,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { dataPath } from "../data-home.js";
 import type { EventBus } from "../bus/event-bus.js";
-import type { OuroborosConfig } from "../types/config.js";
+import type { OrbloopConfig } from "../types/config.js";
 import type { AgentContract } from "../types/agents.js";
 import type { SkillManifest, SkillImport, SkillSource } from "../types/skills.js";
 import type { SkillAdapter } from "./adapter.js";
@@ -107,7 +107,7 @@ export class SkillRegistry {
    * Discover and load all skills from configured sources.
    * Order: builtin → user skills → project skills → skill_imports
    */
-  async discover(config: OuroborosConfig, projectDir: string): Promise<void> {
+  async discover(config: OrbloopConfig, projectDir: string): Promise<void> {
     // 0. Feed MCP server configs to the McpAdapter so it can produce contracts
     const mcpServers = (config as any).mcpServers || [];
     if (mcpServers.length > 0) this.mcpAdapter.setServerConfigs(mcpServers);
@@ -123,14 +123,14 @@ export class SkillRegistry {
       );
     }
 
-    // 2. User-level skills (~/.ouroboros/skills/)
+    // 2. User-level skills (~/.orbloop/skills/)
     const userSkillsDir = dataPath("skills");
     if (existsSync(userSkillsDir)) {
       await this.scanDirectory(userSkillsDir, "user");
     }
 
-    // 3. Project-level skills (./.ouroboros/skills/)
-    const projectSkillsDir = join(projectDir, ".ouroboros", "skills");
+    // 3. Project-level skills (./.orbloop/skills/)
+    const projectSkillsDir = join(projectDir, ".orbloop", "skills");
     if (existsSync(projectSkillsDir)) {
       await this.scanDirectory(projectSkillsDir, "project");
     }
@@ -340,7 +340,7 @@ export class SkillRegistry {
    */
   close(): void {
     for (const stop of this.watchClosers.splice(0)) {
-      try { stop(); } catch  (__ouroborosErr) { reportError("skills.registry", __ouroborosErr);  /* best-effort */ }
+      try { stop(); } catch  (__orbloopErr) { reportError("skills.registry", __orbloopErr);  /* best-effort */ }
     }
   }
 

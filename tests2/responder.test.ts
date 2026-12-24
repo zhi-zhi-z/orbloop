@@ -2,7 +2,7 @@
 // Responder unit tests — background auto-reply to cross-instance asks.
 // Run: npx tsx tests/responder.test.ts
 // Fully hermetic: a stub provider (fixed text/tool calls) and temp-dir inboxes;
-// never touches the real ~/.ouroboros or the real LLM.
+// never touches the real ~/.orbloop or the real LLM.
 // =============================================================================
 
 import { test } from "node:test";
@@ -49,7 +49,7 @@ function stubProvider(
   } as any;
 }
 
-const READ_DEF = { fqn: "ouroboros:read", description: "read a file", parameters: [], defaultVisibility: "all", dangerous: false, source: "builtin" };
+const READ_DEF = { fqn: "orbloop:read", description: "read a file", parameters: [], defaultVisibility: "all", dangerous: false, source: "builtin" };
 
 function makeResponder(inbox: Inbox, over: { isBusy?: () => boolean; provider?: any; executeTool?: (fqn: string, args: any) => any; toolDefs?: any[] }) {
   return new Responder({
@@ -123,7 +123,7 @@ test("responder can use a read-only tool before answering", async () => {
   const b = new Inbox({ sessionId: "bbbb2222bbbb", name: "bob", device: "test-dev" }, dir);
   let toolFqn = "";
   const provider = stubProvider({
-    toolCalls: [{ name: "ouroboros_read", args: { path: "x.txt" } }],
+    toolCalls: [{ name: "orbloop_read", args: { path: "x.txt" } }],
     text: "文件内容是 abc。",
   });
   const responder = makeResponder(b, {
@@ -136,7 +136,7 @@ test("responder can use a read-only tool before answering", async () => {
   assert.ok(ask.thread);
   await responder.tick();
 
-  assert.equal(toolFqn, "ouroboros:read", "desanitized read-only tool must be invoked");
+  assert.equal(toolFqn, "orbloop:read", "desanitized read-only tool must be invoked");
   const reply = await a.awaitReply(ask.thread, 2000, undefined, 20);
   assert.ok(reply, "asker must get a reply");
   assert.ok(reply!.text.includes("abc"), `reply should carry the tool-derived answer, got: ${reply!.text}`);

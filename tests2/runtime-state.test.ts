@@ -4,7 +4,7 @@
 // fresh isolated defaults.
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -16,11 +16,11 @@ import {
   type ReadyRuntimeState,
 } from "../src/runtime/state.js";
 
-process.env.OUROBOROS_DATA_HOME = mkdtempSync(join(tmpdir(), "ouro-state-"));
+process.env.ORBLOOP_DATA_HOME = mkdtempSync(join(tmpdir(), "ouro-state-"));
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
-assert.ok(seam, "test seam must be exposed when OUROBOROS_TEST=1");
+const seam = (globalThis as any).__orbloopTest;
+assert.ok(seam, "test seam must be exposed when ORBLOOP_TEST=1");
 const runtimeState = seam.state() as ReadyRuntimeState;
 
 test("createRuntimeState returns independent fresh defaults", () => {

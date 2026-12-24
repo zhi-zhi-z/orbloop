@@ -13,41 +13,41 @@ test("runtime narrowing works without a base and cannot be confused with unrestr
   clearHeadlessToolAllowlist();
   assert.equal(isReadOnlyToolsetLocked(), false);
   assert.equal(getHeadlessToolAllowlist(), null);
-  assert.equal(isHeadlessToolAllowed("ouroboros:bash"), true, "no base/no narrowing = normal runtime");
-  setHeadlessToolAllowlist(["ouroboros:read"]);
-  assert.deepEqual(getHeadlessToolAllowlist(), ["ouroboros:read"]);
-  assert.equal(isHeadlessToolAllowed("ouroboros:read"), true);
-  assert.equal(isHeadlessToolAllowed("ouroboros:bash"), false);
+  assert.equal(isHeadlessToolAllowed("orbloop:bash"), true, "no base/no narrowing = normal runtime");
+  setHeadlessToolAllowlist(["orbloop:read"]);
+  assert.deepEqual(getHeadlessToolAllowlist(), ["orbloop:read"]);
+  assert.equal(isHeadlessToolAllowed("orbloop:read"), true);
+  assert.equal(isHeadlessToolAllowed("orbloop:bash"), false);
   setHeadlessToolAllowlist(null);
   assert.equal(getHeadlessToolAllowlist(), null);
-  assert.equal(isHeadlessToolAllowed("ouroboros:bash"), true);
+  assert.equal(isHeadlessToolAllowed("orbloop:bash"), true);
 });
 
 test("late env intersects an existing custom base; set/clear/enable can never widen it", () => {
-  const oldEnv = process.env.OUROBOROS_READ_ONLY;
+  const oldEnv = process.env.ORBLOOP_READ_ONLY;
   try {
-    lockHeadlessToolset(["ouroboros:read", "ouroboros:bash"]);
-    assert.equal(isHeadlessToolAllowed("ouroboros:bash"), true, "explicit custom base before env");
-    process.env.OUROBOROS_READ_ONLY = "1";
+    lockHeadlessToolset(["orbloop:read", "orbloop:bash"]);
+    assert.equal(isHeadlessToolAllowed("orbloop:bash"), true, "explicit custom base before env");
+    process.env.ORBLOOP_READ_ONLY = "1";
     assert.equal(isReadOnlyToolsetLocked(), true, "late env must be observed");
-    assert.equal(isHeadlessToolAllowed("ouroboros:bash"), false, "env base intersects a wider custom base");
-    assert.equal(isHeadlessToolAllowed("ouroboros:read"), true);
-    assert.deepEqual(getHeadlessToolAllowlist(), ["ouroboros:read"]);
-    setHeadlessToolAllowlist(["ouroboros:read", "ouroboros:bash"]);
-    assert.equal(isHeadlessToolAllowed("ouroboros:bash"), false, "set narrows only");
+    assert.equal(isHeadlessToolAllowed("orbloop:bash"), false, "env base intersects a wider custom base");
+    assert.equal(isHeadlessToolAllowed("orbloop:read"), true);
+    assert.deepEqual(getHeadlessToolAllowlist(), ["orbloop:read"]);
+    setHeadlessToolAllowlist(["orbloop:read", "orbloop:bash"]);
+    assert.equal(isHeadlessToolAllowed("orbloop:bash"), false, "set narrows only");
     enableReadOnlyToolset(); // idempotent, one-way
     clearHeadlessToolAllowlist();
-    assert.equal(isHeadlessToolAllowed("ouroboros:read"), true, "clear only removes runtime narrowing");
-    assert.equal(isHeadlessToolAllowed("ouroboros:bash"), false, "base remains locked");
+    assert.equal(isHeadlessToolAllowed("orbloop:read"), true, "clear only removes runtime narrowing");
+    assert.equal(isHeadlessToolAllowed("orbloop:bash"), false, "base remains locked");
   } finally {
-    if (oldEnv === undefined) delete process.env.OUROBOROS_READ_ONLY; else process.env.OUROBOROS_READ_ONLY = oldEnv;
+    if (oldEnv === undefined) delete process.env.ORBLOOP_READ_ONLY; else process.env.ORBLOOP_READ_ONLY = oldEnv;
   }
 });
 
 test("env set before module import locks at initialization", async () => {
   const r = await runTsx(["tests2/helpers/read-only-env-preload-probe.ts"], {
     cwd: REPO_ROOT,
-    env: { ...process.env, OUROBOROS_READ_ONLY: "1" },
+    env: { ...process.env, ORBLOOP_READ_ONLY: "1" },
     timeoutMs: 60_000,
   });
   assert.equal(r.code, 0, `probe failed: ${r.stderr}`);

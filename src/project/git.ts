@@ -134,7 +134,7 @@ export class GitIntegration {
       if (!status) return false; // Nothing to commit
 
       gitRun("add -A", this.workDir);
-      gitRun(`commit -m "ouroboros checkpoint: ${checkpointId}"`, this.workDir);
+      gitRun(`commit -m "orbloop checkpoint: ${checkpointId}"`, this.workDir);
       return true;
     } catch {
       return false;
@@ -175,7 +175,7 @@ export class GitIntegration {
         const del = parts[1] === "-" ? 0 : Number(parts[1]);
         out.set(path, { additions: add || 0, deletions: del || 0 });
       }
-    } catch  (__ouroborosErr) { reportError("project.git", __ouroborosErr);  /* numstat unavailable (not a repo) — empty */ }
+    } catch  (__orbloopErr) { reportError("project.git", __orbloopErr);  /* numstat unavailable (not a repo) — empty */ }
     return out;
   }
 
@@ -195,7 +195,7 @@ export class GitIntegration {
     commits: Array<{ hash: string; subject: string; date: string }>;
   } {
     let usable = false;
-    try { gitRun("--version", this.workDir, 3000); usable = true; } catch  (__ouroborosErr) { reportError("project.git", __ouroborosErr);  /* git unavailable */ }
+    try { gitRun("--version", this.workDir, 3000); usable = true; } catch  (__orbloopErr) { reportError("project.git", __orbloopErr);  /* git unavailable */ }
     if (!usable) return { gitAvailable: false, repo: false, branch: "", files: [], commits: [] };
     if (!this.isRepo()) return { gitAvailable: true, repo: false, branch: "", files: [], commits: [] };
     const branch = this.getBranch();
@@ -227,7 +227,7 @@ export class GitIntegration {
           f.deletions += u.deletions;
         }
       }
-    } catch  (__ouroborosErr) { reportError("project.git", __ouroborosErr);  /* not a repo */ }
+    } catch  (__orbloopErr) { reportError("project.git", __orbloopErr);  /* not a repo */ }
     const commits: Array<{ hash: string; subject: string; date: string }> = [];
     try {
       const log = gitRun('log -8 --format=%H%x09%s%x09%aI', this.workDir).trim();
@@ -235,7 +235,7 @@ export class GitIntegration {
         const [hash, subject, date] = line.split("\t");
         if (hash) commits.push({ hash: hash.slice(0, 8), subject: subject ?? "", date: date ?? "" });
       }
-    } catch  (__ouroborosErr) { reportError("project.git", __ouroborosErr);  /* no commits yet */ }
+    } catch  (__orbloopErr) { reportError("project.git", __orbloopErr);  /* no commits yet */ }
     return { gitAvailable: true, repo: true, branch, files, commits };
   }
 

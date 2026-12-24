@@ -1,6 +1,6 @@
 @echo off
 echo ============================================
-echo   Ouroboros Agent — Installation
+echo   Orbloop Agent — Installation
 echo ============================================
 echo.
 
@@ -26,8 +26,8 @@ echo.
 echo ============================================
 echo   Installation complete!
 echo.
-echo   Start Ouroboros:  npx tsx src/repl.ts
+echo   Start Orbloop:  npx tsx src/repl.ts
 echo   Or link globally:  npm link
-echo                      ourob
+echo                      orbloop
 echo ============================================
 pause

@@ -2,11 +2,11 @@
 // Agent-group CLI smoke test — REAL run against the filesystem group registry.
 //
 //   Run manually from the repo root (needs the real API key in .env; ~1-2 min):
-//     OUROBOROS_ALLOW_REAL=1 npx tsx tests2/smoke-groups.ts
-//   PowerShell:  $env:OUROBOROS_ALLOW_REAL="1"; npx tsx tests2/smoke-groups.ts
+//     ORBLOOP_ALLOW_REAL=1 npx tsx tests2/smoke-groups.ts
+//   PowerShell:  $env:ORBLOOP_ALLOW_REAL="1"; npx tsx tests2/smoke-groups.ts
 //
 // Exercises the pieces the unit suite can't (they need a live CLI):
-//   ① boot the CLI in an isolated OUROBOROS_DATA_HOME → read its sessionId from
+//   ① boot the CLI in an isolated ORBLOOP_DATA_HOME → read its sessionId from
 //      the blackboard record (the CLI generates a fresh id every boot, so the
 //      group.yaml must be written with THAT id — the "手写 group.yaml 入组" flow)
 //   ② write <home>/groups/g-smoke-*/group.yaml with that sessionId as lead
@@ -15,7 +15,7 @@
 //      its injected ## Group Context (group name + members), not from thin air
 //   ④ /exit marks the instance exited
 //
-// NOTE: close other live Ouroboros instances first so the instance count is
+// NOTE: close other live Orbloop instances first so the instance count is
 // clean. Intentionally NOT part of the unit suite — it makes a real LLM call.
 // =============================================================================
 
@@ -27,10 +27,10 @@ import { fileURLToPath } from "node:url";
 import { spawnTsx } from "./helpers/tsx-spawn.js";
 import { isolatedProcessEnv } from "./helpers/isolated-env.js";
 
-if (process.env.OUROBOROS_ALLOW_REAL !== "1") {
+if (process.env.ORBLOOP_ALLOW_REAL !== "1") {
   console.error(
     "✕ 这是真机冒烟：会启动真实 CLI 并调用真实模型。" +
-      "确认后设置 OUROBOROS_ALLOW_REAL=1 再运行。",
+      "确认后设置 ORBLOOP_ALLOW_REAL=1 再运行。",
   );
   process.exit(2);
 }
@@ -53,10 +53,10 @@ function spawnInstance(home: string, name: string): { proc: ChildProcess; out: s
   const proc = spawnTsx(["src/repl.ts"], {
     cwd: repoRoot,
     env: isolatedProcessEnv({
-      OUROBOROS_DATA_HOME: home,
+      ORBLOOP_DATA_HOME: home,
       DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY, // 已过 opt-in 门槛
-      OUROBOROS_INSTANCE_NAME: name,
-      OUROBOROS_DEVICE: "smoke-groups",
+      ORBLOOP_INSTANCE_NAME: name,
+      ORBLOOP_DEVICE: "smoke-groups",
     }),
     stdio: ["pipe", "pipe", "pipe"],
   });

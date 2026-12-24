@@ -49,7 +49,7 @@ function text(value: unknown, max = 240): { text: string; redacted: boolean; tru
 }
 
 function toolBareName(toolName: string): string {
-  return String(toolName || "tool").replace(/^ouroboros[_:]/i, "").replace(/^mcp[_:]/i, "mcp:").trim();
+  return String(toolName || "tool").replace(/^orbloop[_:]/i, "").replace(/^mcp[_:]/i, "mcp:").trim();
 }
 
 function simpleArgsSummary(args: Record<string, unknown>, max = 400): { text: string; redacted: boolean; truncated: boolean } {

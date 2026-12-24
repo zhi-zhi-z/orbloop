@@ -7,7 +7,7 @@
 //   - a real local HTTP stream is actually cancelled by the SDK signal.
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -18,11 +18,11 @@ import { join } from "node:path";
 import { OpenAiProvider } from "../src/llm/openai-provider.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-abort-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
-assert.ok(seam, "test seam must be exposed when OUROBOROS_TEST=1");
+const seam = (globalThis as any).__orbloopTest;
+assert.ok(seam, "test seam must be exposed when ORBLOOP_TEST=1");
 
 function abortErr() {
   return Object.assign(new Error("Request was aborted."), { name: "APIUserAbortError" });

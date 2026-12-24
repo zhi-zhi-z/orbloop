@@ -2,11 +2,11 @@
 // queryLoop integration tests — drive the REAL ReAct loop via the test seam.
 // Run: npx tsx tests/loop.test.ts
 //
-// The seam is activated by OUROBOROS_TEST=1 (set below BEFORE the dynamic
+// The seam is activated by ORBLOOP_TEST=1 (set below BEFORE the dynamic
 // import of repl.ts). It skips boot and exposes queryLoop + dep injection.
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -15,11 +15,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // L5 archives originals under the data home — keep tests off the real profile.
-process.env.OUROBOROS_DATA_HOME = mkdtempSync(join(tmpdir(), "ouro-loop-"));
+process.env.ORBLOOP_DATA_HOME = mkdtempSync(join(tmpdir(), "ouro-loop-"));
 
 const repl = await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
-assert.ok(seam, "test seam must be exposed when OUROBOROS_TEST=1");
+const seam = (globalThis as any).__orbloopTest;
+assert.ok(seam, "test seam must be exposed when ORBLOOP_TEST=1");
 
 // ---- helpers ----------------------------------------------------------------
 
@@ -27,9 +27,9 @@ const fakeMem = { query: () => [], write: () => {}, flushToDisk: () => {} };
 
 const echoRegistry = {
   listAll: () => [
-    { fqn: "ouroboros:echo", source: "builtin", defaultVisibility: "Coordinator", parameters: [], description: "echo", dangerous: false },
+    { fqn: "orbloop:echo", source: "builtin", defaultVisibility: "Coordinator", parameters: [], description: "echo", dangerous: false },
   ],
-  resolve: (fqn: string) => (fqn === "ouroboros:echo" ? { fqn, dangerous: false } : undefined),
+  resolve: (fqn: string) => (fqn === "orbloop:echo" ? { fqn, dangerous: false } : undefined),
 };
 
 const emptyRegistry = {
@@ -83,8 +83,8 @@ test("queryLoop: hard-stops after 5 consecutive identical tool+args calls", asyn
         calls++;
         return (async function* () {
           yield { type: "text_delta", delta: "again " };
-          yield { type: "tool_use_start", name: "ouroboros_echo", id: "tc-same" };
-          yield { type: "tool_use_stop", id: "tc-same", name: "ouroboros_echo", parsedArgs: { same: true } };
+          yield { type: "tool_use_start", name: "orbloop_echo", id: "tc-same" };
+          yield { type: "tool_use_stop", id: "tc-same", name: "orbloop_echo", parsedArgs: { same: true } };
         })();
       },
     },
@@ -104,8 +104,8 @@ test("queryLoop: L1 fires on a real 6KB tool result at the pre-call gate", async
   seam.setDeps({
     provider: summaryAwareProvider([
       async function* () {
-        yield { type: "tool_use_start", name: "ouroboros_echo", id: "t1" };
-        yield { type: "tool_use_stop", id: "t1", name: "ouroboros_echo", parsedArgs: {} };
+        yield { type: "tool_use_start", name: "orbloop_echo", id: "t1" };
+        yield { type: "tool_use_stop", id: "t1", name: "orbloop_echo", parsedArgs: {} };
       },
       async function* () {
         yield { type: "text_delta", delta: "done" };
@@ -131,8 +131,8 @@ test("queryLoop: L3 and L5 fire online on low-relevance history", async () => {
   seam.setCtxWin(1000); // force the pre-call gate, all layers eligible
   seam.history().push(
     { role: "user", content: "q0" },
-    { role: "assistant", content: "a0", toolCalls: [{ id: "t0", type: "function", function: { name: "ouroboros_echo", arguments: "{}" } }] },
-    { role: "tool", content: "今天天气不错，出门记得带伞。" + "y".repeat(300), toolCallId: "t0", toolName: "ouroboros:echo" },
+    { role: "assistant", content: "a0", toolCalls: [{ id: "t0", type: "function", function: { name: "orbloop_echo", arguments: "{}" } }] },
+    { role: "tool", content: "今天天气不错，出门记得带伞。" + "y".repeat(300), toolCallId: "t0", toolName: "orbloop:echo" },
     { role: "user", content: "q1" },
     { role: "assistant", content: "a1" },
   );
@@ -181,8 +181,8 @@ test("queryLoop: executes tool calls and feeds results back", async () => {
     provider: scriptedProvider([
       async function* () {
         yield { type: "text_delta", delta: "running the tool" };
-        yield { type: "tool_use_start", name: "ouroboros_echo", id: "tc1" };
-        yield { type: "tool_use_stop", id: "tc1", name: "ouroboros_echo", parsedArgs: { x: 42 } };
+        yield { type: "tool_use_start", name: "orbloop_echo", id: "tc1" };
+        yield { type: "tool_use_stop", id: "tc1", name: "orbloop_echo", parsedArgs: { x: 42 } };
       },
       async function* () {
         yield { type: "text_delta", delta: "all done" };
@@ -200,7 +200,7 @@ test("queryLoop: executes tool calls and feeds results back", async () => {
 
   const out = await seam.queryLoop("run it");
   assert.strictEqual(executed.length, 1, "one tool executed");
-  assert.deepStrictEqual(executed[0], { fqn: "ouroboros:echo", args: { x: 42 } });
+  assert.deepStrictEqual(executed[0], { fqn: "orbloop:echo", args: { x: 42 } });
   assert.ok(out.includes("running the tool") && out.includes("all done"), `got: ${out}`);
 });
 
@@ -212,7 +212,7 @@ test("queryLoop: compacts old tool output when ctxUsage crosses 0.8", async () =
   // i in [1, length-4), and i=4 is "old" (i < length-8) → truncated to ~200 chars.
   for (let g = 0; g < 4; g++) {
     hist.push({ role: "user", content: `q${g}` });
-    hist.push({ role: "assistant", content: `a${g}`, toolCalls: [{ id: `t${g}`, type: "function", function: { name: "ouroboros_echo", arguments: "{}" } }] });
+    hist.push({ role: "assistant", content: `a${g}`, toolCalls: [{ id: `t${g}`, type: "function", function: { name: "orbloop_echo", arguments: "{}" } }] });
     hist.push({ role: "tool", content: g === 1 ? "x".repeat(2000) : `r${g}`, toolCallId: `t${g}` });
   }
 
@@ -221,8 +221,8 @@ test("queryLoop: compacts old tool output when ctxUsage crosses 0.8", async () =
       async function* () {
         // ctxWin = max(8192*2, 32000) = 32000 → 30000/32000 = 0.94 > 0.8
         yield { type: "usage", totalTokens: 30000 };
-        yield { type: "tool_use_start", name: "ouroboros_echo", id: "tc1" };
-        yield { type: "tool_use_stop", id: "tc1", name: "ouroboros_echo", parsedArgs: {} };
+        yield { type: "tool_use_start", name: "orbloop_echo", id: "tc1" };
+        yield { type: "tool_use_stop", id: "tc1", name: "orbloop_echo", parsedArgs: {} };
       },
       async function* () {
         yield { type: "text_delta", delta: "compacted and done" };

@@ -1,9 +1,9 @@
 import { reportError } from "../util/error-report.js";
 
 // =============================================================================
-// Continue-target resolution for `ourob continue <session-id>`.
+// Continue-target resolution for `orbloop continue <session-id>`.
 //
-// `continue` reuses the SAME session id (pinned via OUROBOROS_SESSION_ID) so
+// `continue` reuses the SAME session id (pinned via ORBLOOP_SESSION_ID) so
 // transcript, per-session memory, goal/plan, group roster and usage all keep
 // working across the restart. This module is the pre-bootstrap half:
 //   - resolve a full id or a unique prefix against existing session dirs;
@@ -38,12 +38,12 @@ export function resolveContinueTarget(
   liveWindowMs: number = LIVE_WINDOW_MS,
 ): ContinueResolution {
   const raw = String(input ?? "").trim();
-  if (!raw) return { ok: false, error: "Usage: ourob continue <session-id>" };
+  if (!raw) return { ok: false, error: "Usage: orbloop continue <session-id>" };
 
   let ids: string[] = [];
   try {
     ids = readdirSync(sessionsDir).filter((d) => existsSync(join(sessionsDir, d, "meta.json")));
-  } catch  (__ouroborosErr) { reportError("session.continue-target", __ouroborosErr);  /* no sessions dir */ }
+  } catch  (__orbloopErr) { reportError("session.continue-target", __orbloopErr);  /* no sessions dir */ }
 
   let id: string | undefined;
   if (ids.includes(raw)) {
@@ -73,7 +73,7 @@ export function resolveContinueTarget(
         };
       }
     }
-  } catch  (__ouroborosErr) { reportError("session.continue-target", __ouroborosErr);  /* unreadable/absent blackboard entry = no live owner */ }
+  } catch  (__orbloopErr) { reportError("session.continue-target", __orbloopErr);  /* unreadable/absent blackboard entry = no live owner */ }
 
   return { ok: true, id };
 }

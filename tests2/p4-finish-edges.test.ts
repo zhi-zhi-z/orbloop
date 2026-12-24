@@ -4,7 +4,7 @@
 // of letting the model loop on it forever.
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -13,11 +13,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-p4-edges-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
-assert.ok(seam, "test seam must be exposed when OUROBOROS_TEST=1");
+const seam = (globalThis as any).__orbloopTest;
+assert.ok(seam, "test seam must be exposed when ORBLOOP_TEST=1");
 
 const fakeMem = { query: () => [], write: () => {}, flushToDisk: () => {}, counts: () => ({ working: 0, longterm: 0 }) };
 
@@ -63,8 +63,8 @@ test("finish_task(status=blocked) ends the plan and records TASK_BLOCKED", async
   reset("finish-blocked");
   seam.setTodos([{ id: 1, content: "step one", status: "pending" }]);
   seam.setDeps({
-    provider: scripted([toolStep("f1", "ouroboros:finish_task", { summary: "blocked on missing key", status: "blocked" })]),
-    toolRegistry: registry(["ouroboros:finish_task"]),
+    provider: scripted([toolStep("f1", "orbloop:finish_task", { summary: "blocked on missing key", status: "blocked" })]),
+    toolRegistry: registry(["orbloop:finish_task"]),
     toolExecutor: { execute: async () => ({ success: true, output: "" }) },
     memoryStorage: fakeMem,
   });
@@ -87,11 +87,11 @@ test("two auto-verify failures on the same step cancel it and record AUTO_VERIFY
   try {
     seam.setDeps({
       provider: scripted([
-        toolStep("w1", "ouroboros:write", { path: "src/fake.ts", content: "x" }),
-        toolStep("w2", "ouroboros:write", { path: "src/fake.ts", content: "x" }),
+        toolStep("w1", "orbloop:write", { path: "src/fake.ts", content: "x" }),
+        toolStep("w2", "orbloop:write", { path: "src/fake.ts", content: "x" }),
         answer("handled"),
       ]),
-      toolRegistry: registry(["ouroboros:write"]),
+      toolRegistry: registry(["orbloop:write"]),
       toolExecutor: { execute: async () => ({ success: true, output: "ok", modifiedFiles: ["src/fake.ts"] }) },
       memoryStorage: fakeMem,
     });
@@ -108,7 +108,7 @@ test("two auto-verify failures on the same step cancel it and record AUTO_VERIFY
 test("autonomous turns hide finish_task/write; workers exclude coordination and finish_task", async () => {
   reset("visibility");
   const captured: any[] = [];
-  const fqns = ["ouroboros:read", "ouroboros:write", "ouroboros:finish_task", "ouroboros:send_message", "ouroboros:ask", "ouroboros:delegate"];
+  const fqns = ["orbloop:read", "orbloop:write", "orbloop:finish_task", "orbloop:send_message", "orbloop:ask", "orbloop:delegate"];
   seam.setDeps({
     provider: scripted([answer("ok")], captured),
     toolRegistry: registry(fqns),
@@ -118,14 +118,14 @@ test("autonomous turns hide finish_task/write; workers exclude coordination and 
 
   await seam.queryLoop("autonomous check", { source: "autonomous" });
   const autoTools = JSON.stringify(captured[0]?.tools ?? []);
-  assert.ok(autoTools.includes("ouroboros_read"), "restricted autonomous toolset still exposes read");
+  assert.ok(autoTools.includes("orbloop_read"), "restricted autonomous toolset still exposes read");
   assert.ok(!autoTools.includes("finish_task"), "autonomous turns must not see finish_task");
-  assert.ok(!autoTools.includes("ouroboros_write"), "autonomous turns must not see write");
+  assert.ok(!autoTools.includes("orbloop_write"), "autonomous turns must not see write");
 
   const worker = seam.workerToolNames();
-  assert.ok(worker.includes("ouroboros_read"));
-  assert.ok(worker.includes("ouroboros_write"));
-  for (const excluded of ["ouroboros_finish_task", "ouroboros_send_message", "ouroboros_ask", "ouroboros_delegate"]) {
+  assert.ok(worker.includes("orbloop_read"));
+  assert.ok(worker.includes("orbloop_write"));
+  for (const excluded of ["orbloop_finish_task", "orbloop_send_message", "orbloop_ask", "orbloop_delegate"]) {
     assert.ok(!worker.includes(excluded), `worker must exclude ${excluded}`);
   }
 });

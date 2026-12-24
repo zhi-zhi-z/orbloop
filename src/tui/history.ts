@@ -69,7 +69,7 @@ export class PromptHistory {
     // Append to file
     try {
       appendFileSync(this.path, JSON.stringify(entry) + "\n", "utf-8");
-    } catch  (__ouroborosErr) { reportError("tui.history", __ouroborosErr);  /* non-critical */ }
+    } catch  (__orbloopErr) { reportError("tui.history", __orbloopErr);  /* non-critical */ }
   }
 
   /** Search history by keyword */
@@ -141,7 +141,7 @@ export class PromptHistory {
         renameSync(tmp, this.path);
         this.entries = merged;
       });
-    } catch  (__ouroborosErr) { reportError("tui.history", __ouroborosErr);  /* */ }
+    } catch  (__orbloopErr) { reportError("tui.history", __orbloopErr);  /* */ }
   }
 
   private loadEntries(): HistoryEntry[] {

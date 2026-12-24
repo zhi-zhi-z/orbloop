@@ -52,12 +52,12 @@ test("SubtaskRegistry: worker completes with text result", async () => {
 test("SubtaskRegistry: executes tool calls, feeds results back, then completes", async () => {
   const reg = new SubtaskRegistry({
     provider: () => new StubProvider([
-      { toolCalls: [{ id: "c1", name: "ouroboros:read", args: { path: "a.ts" } }] },
+      { toolCalls: [{ id: "c1", name: "orbloop:read", args: { path: "a.ts" } }] },
       { text: "done reading" },
     ]),
-    buildWorkerTools: () => [{ name: "ouroboros_read", description: "read", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }],
+    buildWorkerTools: () => [{ name: "orbloop_read", description: "read", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }],
     executeTool: async (fqn, args) => {
-      assert.strictEqual(fqn, "ouroboros:read");
+      assert.strictEqual(fqn, "orbloop:read");
       assert.strictEqual(args.path, "a.ts");
       return { success: true, output: "file contents here" };
     },
@@ -198,7 +198,7 @@ test("paths: system paths are always blocked", () => {
 
 test("paths: allowedWritePaths permits a configured outside dir", () => {
   _resetSecurityPathsConfigForTest();
-  const outside = join(process.cwd(), "..", "..", "tmp-ouroboros-test");
+  const outside = join(process.cwd(), "..", "..", "tmp-orbloop-test");
   setSecurityPathsConfig({ workspaceRoot: process.cwd(), allowedWritePaths: [outside] });
   assert.strictEqual(isAllowedWrite(outside), true);
   assert.strictEqual(isAllowedWrite(join(outside, "f.txt")), true);
@@ -213,10 +213,10 @@ import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { builtinTools } from "../src/tools/builtin-tools.js";
 
-const writeTool = builtinTools.find((t) => t.fqn === "ouroboros:write")!;
-const editTool = builtinTools.find((t) => t.fqn === "ouroboros:edit")!;
-const mkdirTool = builtinTools.find((t) => t.fqn === "ouroboros:mkdir")!;
-const rmTool = builtinTools.find((t) => t.fqn === "ouroboros:rm")!;
+const writeTool = builtinTools.find((t) => t.fqn === "orbloop:write")!;
+const editTool = builtinTools.find((t) => t.fqn === "orbloop:edit")!;
+const mkdirTool = builtinTools.find((t) => t.fqn === "orbloop:mkdir")!;
+const rmTool = builtinTools.find((t) => t.fqn === "orbloop:rm")!;
 
 /**
  * 造一个**已选定**的工作区。
@@ -228,7 +228,7 @@ const rmTool = builtinTools.find((t) => t.fqn === "ouroboros:rm")!;
  */
 function freshWorkspace(): string {
   _resetSecurityPathsConfigForTest();
-  const ws = mkdtempSync(join(tmpdir(), "ouroboros-ws-"));
+  const ws = mkdtempSync(join(tmpdir(), "orbloop-ws-"));
   setSecurityPathsConfig({ workspaceRoot: ws });
   setSelectedWorkspace(ws);
   return ws;
@@ -237,7 +237,7 @@ function freshWorkspace(): string {
 test("write gate: 未选定工作区时，项目根**不再**默认可写（新默认）", async () => {
   // 只有项目根（= 老语义下的"工作区"），**没有**选定任何工作区。
   _resetSecurityPathsConfigForTest();
-  const root = mkdtempSync(join(tmpdir(), "ouroboros-root-"));
+  const root = mkdtempSync(join(tmpdir(), "orbloop-root-"));
   setSecurityPathsConfig({ workspaceRoot: root });
 
   // ① 没给 hook（子代理那种）→ 硬拒，且要说清是"外面"
@@ -252,8 +252,8 @@ test("write gate: 未选定工作区时，项目根**不再**默认可写（新�
   );
   assert.strictEqual(allowed.success, true, "用户点了同意就该放行");
 
-  // ③ `.ouroboros/workspace/` 永远可写，**不需要**任何 hook
-  const scratch = await writeTool.execute({ path: join(root, ".ouroboros", "workspace", "log.md"), content: "y" }, {});
+  // ③ `.orbloop/workspace/` 永远可写，**不需要**任何 hook
+  const scratch = await writeTool.execute({ path: join(root, ".orbloop", "workspace", "log.md"), content: "y" }, {});
   assert.strictEqual(scratch.success, true, "任务日志的落点不该弹提示");
 
   rmSync(root, { recursive: true, force: true });
@@ -328,7 +328,7 @@ import { generateDraftFromTrace, slugify } from "../src/recipes/recipe-save.js";
 test("recipe-save: builds a YAML draft from a session trace", () => {
   const hist = [
     { role: "user", content: "list the files in src" },
-    { role: "assistant", content: "ok", toolCalls: [{ id: "1", type: "function", function: { name: "ouroboros:ls", arguments: "{}" } }] },
+    { role: "assistant", content: "ok", toolCalls: [{ id: "1", type: "function", function: { name: "orbloop:ls", arguments: "{}" } }] },
     { role: "tool", content: "a.ts\nb.ts", toolCallId: "1" },
     { role: "assistant", content: "done" },
     { role: "user", content: "check for bugs" },
@@ -338,7 +338,7 @@ test("recipe-save: builds a YAML draft from a session trace", () => {
   assert.ok(yaml.includes('trigger: "/bug-finder"'));
   assert.ok(yaml.includes("steps:"));
   assert.ok(yaml.includes('agent: "builtin:coordinator:v1"'));
-  assert.ok(yaml.includes('"ouroboros:ls"'));
+  assert.ok(yaml.includes('"orbloop:ls"'));
   assert.strictEqual(slugify("My Recipe!"), "my-recipe");
 });
 
@@ -347,7 +347,7 @@ test("recipe-save: builds a YAML draft from a session trace", () => {
 //
 // 🐛 原来是**一句限制都没有**：`read` / `search` / `grep` / `find` / `ls` / `view`
 //    把调用方给的路径直接用，而 `read` 还标着 dangerous:false（不弹授权）——
-//    模型能把 `~/.ouroboros/config.yaml`、`.env`、`~/.ssh/id_rsa` 读进对话。
+//    模型能把 `~/.orbloop/config.yaml`、`.env`、`~/.ssh/id_rsa` 读进对话。
 //
 // 钉三件事（方向性都重要）：
 //   ① 工作区内 → **不弹**（否则日常读文件全是噪音）；
@@ -355,9 +355,9 @@ test("recipe-save: builds a YAML draft from a session trace", () => {
 //   ③ 工作区外 + 用户点了同意 → 放行；点拒绝 → 拒，且**不返回任何内容**。
 // 突变验证：把 `guardRead` 里的 `isInsideReadSet` 那句改成恒 `return null` → ②③ 必红。
 // -----------------------------------------------------------------------------
-const readTool = builtinTools.find((t) => t.fqn === "ouroboros:read")!;
-const grepTool = builtinTools.find((t) => t.fqn === "ouroboros:grep")!;
-const lsTool = builtinTools.find((t) => t.fqn === "ouroboros:ls")!;
+const readTool = builtinTools.find((t) => t.fqn === "orbloop:read")!;
+const grepTool = builtinTools.find((t) => t.fqn === "orbloop:grep")!;
+const lsTool = builtinTools.find((t) => t.fqn === "orbloop:ls")!;
 
 test("read gate: 工作区内的文件照读，**不弹任何授权**", async () => {
   const ws = freshWorkspace();

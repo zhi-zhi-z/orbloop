@@ -2,20 +2,20 @@
 // Multi-open smoke test — REAL 3-instance run against the filesystem blackboard.
 //
 //   Run manually from the repo root (needs the real API key in .env; ~2-3 min):
-//     OUROBOROS_ALLOW_REAL=1 npx tsx tests2/smoke-multi.ts
-//   PowerShell:  $env:OUROBOROS_ALLOW_REAL="1"; npx tsx tests2/smoke-multi.ts
+//     ORBLOOP_ALLOW_REAL=1 npx tsx tests2/smoke-multi.ts
+//   PowerShell:  $env:ORBLOOP_ALLOW_REAL="1"; npx tsx tests2/smoke-multi.ts
 //
 // Asserts the multi-open + coordination work end to end:
 //   ① 3 instances boot in the SAME cwd without EADDRINUSE (ports fall back)
-//   ② <临时 OUROBOROS_DATA_HOME>/instances/ gains 3 blackboard records
-//   ③ `ourob instances` and instance A's /instances see B and C
-//   ④ `ourob send <B-id> "..."` and A's /send both land in B's inbox
+//   ② <临时 ORBLOOP_DATA_HOME>/instances/ gains 3 blackboard records
+//   ③ `orbloop instances` and instance A's /instances see B and C
+//   ④ `orbloop send <B-id> "..."` and A's /send both land in B's inbox
 //   ⑤ concurrent long tasks auto-commit without leaving .git/index.lock
 //   ⑥ /exit on each marks its blackboard record exited
 //
-// NOTE: data goes to a temp OUROBOROS_DATA_HOME, but the auto-commit step still
+// NOTE: data goes to a temp ORBLOOP_DATA_HOME, but the auto-commit step still
 // touches the REAL repo git. This is intentionally NOT part of the unit suite —
-// it makes real LLM calls and requires OUROBOROS_ALLOW_REAL=1.
+// it makes real LLM calls and requires ORBLOOP_ALLOW_REAL=1.
 // =============================================================================
 
 import { test } from "node:test";
@@ -28,10 +28,10 @@ import { fileURLToPath } from "node:url";
 import { spawnTsx, resolveTsxInvocation } from "./helpers/tsx-spawn.js";
 import { isolatedProcessEnv } from "./helpers/isolated-env.js";
 
-if (process.env.OUROBOROS_ALLOW_REAL !== "1") {
+if (process.env.ORBLOOP_ALLOW_REAL !== "1") {
   console.error(
     "✕ 这是真机冒烟：会启动真实 CLI、调用真实模型，并可能修改仓库 git 状态。" +
-      "确认后设置 OUROBOROS_ALLOW_REAL=1 再运行。",
+      "确认后设置 ORBLOOP_ALLOW_REAL=1 再运行。",
   );
   process.exit(2);
 }
@@ -42,7 +42,7 @@ const instancesDir = join(smokeHome, "instances");
 
 /** 子进程环境：不继承宿主身份/密钥，数据目录钉到临时 home。 */
 function childEnv(extra: Record<string, string> = {}): Record<string, string> {
-  return isolatedProcessEnv({ OUROBOROS_DATA_HOME: smokeHome, ...extra });
+  return isolatedProcessEnv({ ORBLOOP_DATA_HOME: smokeHome, ...extra });
 }
 
 /** 用本机 tsx 直接跑 CLI（不经过 npx/shell，避免 Windows 下找不到命令或引号被改写）。 */
@@ -89,8 +89,8 @@ function spawnInstance(name: string): { name: string; proc: ChildProcess; out: s
   const proc = spawnTsx(["src/repl.ts"], {
     cwd: repoRoot,
     env: childEnv({
-      OUROBOROS_INSTANCE_NAME: name,
-      OUROBOROS_DEVICE: "smoke",
+      ORBLOOP_INSTANCE_NAME: name,
+      ORBLOOP_DEVICE: "smoke",
       WECHAT_CORP_ID: "smoke-corp", // makes each instance bind the shared 9878 → real EADDRINUSE exercise
       WECHAT_TOKEN: "smoke-token",
       WECHAT_PORT: "9878",
@@ -135,9 +135,9 @@ test("multi-open: 3 instances boot, share blackboard, exchange messages, exit cl
     // ---- ③ fast CLI `instances` + A's /instances see B and C ----
     const listOut = runCli(["instances"]);
     for (const n of ["A", "B", "C"]) {
-      assert.ok(listOut.includes(` ${n}  │  ${today}`), `ourob instances missing ${n}:\n${listOut}`);
+      assert.ok(listOut.includes(` ${n}  │  ${today}`), `orbloop instances missing ${n}:\n${listOut}`);
     }
-    console.log("  ✓ `ourob instances` lists A/B/C");
+    console.log("  ✓ `orbloop instances` lists A/B/C");
 
     const a = kids[0];
     const aLen = a.out.length;
@@ -161,7 +161,7 @@ test("multi-open: 3 instances boot, share blackboard, exchange messages, exit cl
     // ---- ④ inbox: fast CLI send + in-REPL /send ----
     const bId = meta["B"].sessionId;
     const sendOut = runCli(["send", bId, "hello from smoke cli"]);
-    assert.ok(sendOut.includes("Sent to"), `ourob send failed:\n${sendOut}`);
+    assert.ok(sendOut.includes("Sent to"), `orbloop send failed:\n${sendOut}`);
     const bInboxDir = join(instancesDir, bId, "inbox");
     assert.ok(existsSync(bInboxDir), "B's inbox dir must exist");
     const msgs1 = readdirSync(bInboxDir).filter((f) => f.endsWith(".json"));
@@ -174,7 +174,7 @@ test("multi-open: 3 instances boot, share blackboard, exchange messages, exit cl
     await waitFor("A /send ack", 15_000, () => a.out.length > aLen2 && a.out.slice(aLen2).includes("Sent to"));
     const msgs2 = readdirSync(bInboxDir).filter((f) => f.endsWith(".json"));
     assert.ok(msgs2.length >= 2, "B's inbox must now also have A's message");
-    console.log("  ✓ inbox: `ourob send` + A's /send both land in B's inbox");
+    console.log("  ✓ inbox: `orbloop send` + A's /send both land in B's inbox");
 
     // ---- ⑤ concurrent long tasks → auto-commit, no .git/index.lock left ----
     // Under piped stdin dangerous tools (write/edit/bash) are denied — they need
@@ -186,7 +186,7 @@ test("multi-open: 3 instances boot, share blackboard, exchange messages, exit cl
     // Unique content per run: if the file was already committed by an earlier run,
     // identical bytes produce no git delta and the auto-commit has nothing to do.
     const marker = Date.now();
-    for (const f of staged) writeFileSync(join(repoRoot, f), `ouroboros multi smoke ${f} ${marker}\n`, "utf-8");
+    for (const f of staged) writeFileSync(join(repoRoot, f), `orbloop multi smoke ${f} ${marker}\n`, "utf-8");
 
     const queries: Array<[ReturnType<typeof spawnInstance>, string]> = [
       [kids[0], "请用 6 句话解释 smoke 测试中多 agent 黑板协同是怎么工作的，不要调用任何工具"],
@@ -228,7 +228,7 @@ test("multi-open: 3 instances boot, share blackboard, exchange messages, exit cl
     const b = kids[1]; // A's handle is the outer `a` (kids[0])
     const aInboxDir = join(instancesDir, meta["A"].sessionId, "inbox");
     a.proc.stdin!.write(
-      `请使用工具 ouroboros:send_message 向实例 B（会话 ID：${bFullId}）发消息："你刚才在做什么？"，完成后把工具回执告诉我。\n`
+      `请使用工具 orbloop:send_message 向实例 B（会话 ID：${bFullId}）发消息："你刚才在做什么？"，完成后把工具回执告诉我。\n`
     );
 
     const hasMsgInB = (): boolean => {
@@ -288,7 +288,7 @@ test("multi-open: 3 instances boot, share blackboard, exchange messages, exit cl
       const st = execSync(`git status --porcelain -- ${smokeFiles.join(" ")}`, { cwd: repoRoot, encoding: "utf-8" }).trim();
       if (st) {
         execSync(`git rm -f --quiet ${smokeFiles.join(" ")}`, { cwd: repoRoot, encoding: "utf-8" });
-        execSync(`git commit -m "[ouroboros] smoke-multi: cleanup staged files" --quiet`, { cwd: repoRoot, encoding: "utf-8" });
+        execSync(`git commit -m "[orbloop] smoke-multi: cleanup staged files" --quiet`, { cwd: repoRoot, encoding: "utf-8" });
       }
     } catch { /* nothing to clean (files were never committed) */ }
   }

@@ -46,25 +46,25 @@ jobs:
       - name: Production dependency audit
         run: npm run audit:prod
       # Safety net: even if a case forgets its own isolation, never touch the
-      # runner's real %USERPROFILE%\.ouroboros. `runner` is only available in
+      # runner's real %USERPROFILE%\.orbloop. `runner` is only available in
       # step-level env, not job-level env.
       - run: npm run test:legacy
         env:
-          OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci
+          ORBLOOP_DATA_HOME: ${{ runner.temp }}/orbloop-ci
       - name: Tests + coverage gates (PR)
         run: npm run test:coverage
         env:
-          OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci
+          ORBLOOP_DATA_HOME: ${{ runner.temp }}/orbloop-ci
       - name: Desktop bridge/API tests
         run: npm run test:desktop
       # Short deterministic soak on every push: catches history/memory/telemetry
       # regressions without network or API keys. The nightly workflow runs 500.
       - run: npm run test:soak
         env:
-          OUROBOROS_SOAK_TURNS: "60"
-          OUROBOROS_SOAK_GROUP_CYCLES: "20"
-          OUROBOROS_SOAK_REPORT: soak-report.json
-          OUROBOROS_SOAK_GROUP_REPORT: soak-groups-report.json
+          ORBLOOP_SOAK_TURNS: "60"
+          ORBLOOP_SOAK_GROUP_CYCLES: "20"
+          ORBLOOP_SOAK_REPORT: soak-report.json
+          ORBLOOP_SOAK_GROUP_REPORT: soak-groups-report.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -104,15 +104,15 @@ jobs:
         run: npm run audit:prod
       - run: npm run test:legacy
         env:
-          OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci-linux
+          ORBLOOP_DATA_HOME: ${{ runner.temp }}/orbloop-ci-linux
       - run: npm run test:tests2
         env:
-          OUROBOROS_DATA_HOME: ${{ runner.temp }}/ouroboros-ci-linux
+          ORBLOOP_DATA_HOME: ${{ runner.temp }}/orbloop-ci-linux
       - name: Desktop bridge/API tests
         run: npm run test:desktop
       - run: npm run test:soak
         env:
-          OUROBOROS_SOAK_TURNS: "60"
-          OUROBOROS_SOAK_GROUP_CYCLES: "20"
-          OUROBOROS_SOAK_REPORT: soak-report-linux.json
-          OUROBOROS_SOAK_GROUP_REPORT: soak-groups-report-linux.json
+          ORBLOOP_SOAK_TURNS: "60"
+          ORBLOOP_SOAK_GROUP_CYCLES: "20"
+          ORBLOOP_SOAK_REPORT: soak-report-linux.json
+          ORBLOOP_SOAK_GROUP_REPORT: soak-groups-report-linux.json

@@ -3,7 +3,7 @@
 // =============================================================================
 
 import { existsSync } from "node:fs";
-import type { OuroborosEvent } from "../types/events.js";
+import type { OrbloopEvent } from "../types/events.js";
 import {
   countTranscriptLines,
   readTranscriptBounded,
@@ -22,11 +22,11 @@ export class TranscriptReader {
    * Read all events from the transcript.
    *
    * Kept as the convenient array API, but bounded: a transcript larger than the
-   * replay tail window (default 4MB, `OUROBOROS_TRANSCRIPT_TAIL_BYTES`) is read
+   * replay tail window (default 4MB, `ORBLOOP_TRANSCRIPT_TAIL_BYTES`) is read
    * from its tail only, line-aligned. Callers that need to warn the user must
    * use `readBounded()` (resume/task-tree do) instead of silently trusting this.
    */
-  readAll(maxBytes?: number): OuroborosEvent[] {
+  readAll(maxBytes?: number): OrbloopEvent[] {
     return this.readBounded(maxBytes === undefined ? undefined : { maxBytes }).events;
   }
 
@@ -43,7 +43,7 @@ export class TranscriptReader {
   }
 
   /** Replay events through a callback (for state rebuilding) */
-  replay(callback: (event: OuroborosEvent, lineNumber: number) => void, maxBytes?: number): number {
+  replay(callback: (event: OrbloopEvent, lineNumber: number) => void, maxBytes?: number): number {
     const events = this.readAll(maxBytes);
     for (let i = 0; i < events.length; i++) {
       callback(events[i], i + 1);

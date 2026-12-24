@@ -14,7 +14,7 @@
 //      看到"超时"会以为是自己录太久/网慢）。
 //
 // 为什么是单测而不是喂进真引擎：worker 用的是 **Worker 槽的 provider**，
-// `OUROBOROS_TEST_PROVIDER_MODULE` 只替换协调者那一个 —— 引擎级的委托用例会打到
+// `ORBLOOP_TEST_PROVIDER_MODULE` 只替换协调者那一个 —— 引擎级的委托用例会打到
 // 真实模型上去。这里直接把依赖注进来，确定、快、且钉的就是我改的那段代码。
 // =============================================================================
 
@@ -47,8 +47,8 @@ function fakeProvider(onCall: () => void) {
       const lastUserIdx = msgs.map((m: any) => m.role).lastIndexOf("user");
       const hasTool = msgs.some((m: any, i: number) => m.role === "tool" && i > lastUserIdx);
       if (!hasTool) {
-        yield { type: "tool_use_start", id: "wtc-0", name: "ouroboros_bash", index: 0 };
-        yield { type: "tool_use_stop", id: "wtc-0", name: "ouroboros_bash", parsedArgs: { command: "long" }, rawArgs: "{}" };
+        yield { type: "tool_use_start", id: "wtc-0", name: "orbloop_bash", index: 0 };
+        yield { type: "tool_use_stop", id: "wtc-0", name: "orbloop_bash", parsedArgs: { command: "long" }, rawArgs: "{}" };
         return;
       }
       yield { type: "text_delta", delta: "完成了", index: 0 };
@@ -63,9 +63,9 @@ function makeRegistry(opts: {
 }): InstanceType<typeof SubtaskRegistry> {
   return new SubtaskRegistry({
     provider: () => fakeProvider(opts.onCall) as any,
-    buildWorkerTools: () => [{ name: "ouroboros_bash", description: "bash", parameters: {} }],
+    buildWorkerTools: () => [{ name: "orbloop_bash", description: "bash", parameters: {} }],
     executeTool: opts.executeTool as any,
-    systemPromptFor: () => "You are an independent sub-agent of Ouroboros.",
+    systemPromptFor: () => "You are an independent sub-agent of Orbloop.",
     timeoutMs: opts.timeoutMs ?? 60_000,
     maxTurns: 3,
   });

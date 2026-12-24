@@ -1,5 +1,5 @@
 // Cost budgets: pricing/cache math, day rollover, env/config, queryLoop stop.
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,10 +10,10 @@ import { getCostLimits, estimateCostUsd, rollCostDay, costLimitReason, localDayK
 import { addDailyCost } from "../src/runtime/daily-cost.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-cost-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
+const seam = (globalThis as any).__orbloopTest;
 const runtimeState = seam.state();
 
 test("cost math: input/output, cache hit/miss, fallback and disabled limits", () => {
@@ -36,7 +36,7 @@ test("cost math: input/output, cache hit/miss, fallback and disabled limits", ()
 });
 
 test("cost limits from env override; day rollover preserves session spend", () => {
-  const limits = getCostLimits({ maxTurnUsd: 1 }, { OUROBOROS_MAX_TURN_COST_USD: "0.5", OUROBOROS_PRICING_JSON: JSON.stringify({ m: { inputPerMillion: 1, outputPerMillion: 2 } }) });
+  const limits = getCostLimits({ maxTurnUsd: 1 }, { ORBLOOP_MAX_TURN_COST_USD: "0.5", ORBLOOP_PRICING_JSON: JSON.stringify({ m: { inputPerMillion: 1, outputPerMillion: 2 } }) });
   assert.equal(limits.maxTurnUsd, 0.5);
   assert.equal(limits.pricing.m.outputPerMillion, 2);
   const state = { dayKey: "2000-01-01", dayUsd: 99, sessionUsd: 7 };
@@ -69,13 +69,13 @@ function setupLoop(provider: any, executed: { n: number }) {
 }
 
 test("hard per-turn cost cap stops before tool execution (fallback pricing)", async () => {
-  const old = { turn: process.env.OUROBOROS_MAX_TURN_COST_USD, price: process.env.OUROBOROS_FALLBACK_PRICING_JSON, steps: process.env.OUROBOROS_MAX_STEPS, tokens: process.env.OUROBOROS_TURN_MAX_TOKENS, wall: process.env.OUROBOROS_TURN_TIMEOUT_MS, llm: process.env.OUROBOROS_LLM_TIMEOUT_MS };
-  process.env.OUROBOROS_MAX_TURN_COST_USD = "0.00001";
-  process.env.OUROBOROS_FALLBACK_PRICING_JSON = JSON.stringify({ inputPerMillion: 1000, outputPerMillion: 0 });
-  process.env.OUROBOROS_MAX_STEPS = "50";
-  process.env.OUROBOROS_TURN_MAX_TOKENS = "0";
-  process.env.OUROBOROS_TURN_TIMEOUT_MS = "0";
-  process.env.OUROBOROS_LLM_TIMEOUT_MS = "0";
+  const old = { turn: process.env.ORBLOOP_MAX_TURN_COST_USD, price: process.env.ORBLOOP_FALLBACK_PRICING_JSON, steps: process.env.ORBLOOP_MAX_STEPS, tokens: process.env.ORBLOOP_TURN_MAX_TOKENS, wall: process.env.ORBLOOP_TURN_TIMEOUT_MS, llm: process.env.ORBLOOP_LLM_TIMEOUT_MS };
+  process.env.ORBLOOP_MAX_TURN_COST_USD = "0.00001";
+  process.env.ORBLOOP_FALLBACK_PRICING_JSON = JSON.stringify({ inputPerMillion: 1000, outputPerMillion: 0 });
+  process.env.ORBLOOP_MAX_STEPS = "50";
+  process.env.ORBLOOP_TURN_MAX_TOKENS = "0";
+  process.env.ORBLOOP_TURN_TIMEOUT_MS = "0";
+  process.env.ORBLOOP_LLM_TIMEOUT_MS = "0";
   const savedCost = { ...runtimeState.persistentUsage.cost };
   runtimeState.persistentUsage.cost = { dayKey: "", dayUsd: 0, sessionUsd: 0 };
   try {
@@ -85,7 +85,7 @@ test("hard per-turn cost cap stops before tool execution (fallback pricing)", as
         calls++;
         return (async function* () {
           if (calls === 1) {
-            yield { type: "tool_use_stop", id: "t1", name: "ouroboros:read", parsedArgs: { path: "x" } };
+            yield { type: "tool_use_stop", id: "t1", name: "orbloop:read", parsedArgs: { path: "x" } };
             yield { type: "usage", totalTokens: 100, promptTokens: 100, completionTokens: 0 };
           } else { yield { type: "text_delta", delta: "done" }; }
         })();
@@ -100,20 +100,20 @@ test("hard per-turn cost cap stops before tool execution (fallback pricing)", as
     assert.ok(runtimeState.persistentUsage.cost.dayUsd > 0);
   } finally {
     runtimeState.persistentUsage.cost = savedCost;
-    if (old.turn === undefined) delete process.env.OUROBOROS_MAX_TURN_COST_USD; else process.env.OUROBOROS_MAX_TURN_COST_USD = old.turn;
-    if (old.price === undefined) delete process.env.OUROBOROS_FALLBACK_PRICING_JSON; else process.env.OUROBOROS_FALLBACK_PRICING_JSON = old.price;
-    if (old.steps === undefined) delete process.env.OUROBOROS_MAX_STEPS; else process.env.OUROBOROS_MAX_STEPS = old.steps;
-    if (old.tokens === undefined) delete process.env.OUROBOROS_TURN_MAX_TOKENS; else process.env.OUROBOROS_TURN_MAX_TOKENS = old.tokens;
-    if (old.wall === undefined) delete process.env.OUROBOROS_TURN_TIMEOUT_MS; else process.env.OUROBOROS_TURN_TIMEOUT_MS = old.wall;
-    if (old.llm === undefined) delete process.env.OUROBOROS_LLM_TIMEOUT_MS; else process.env.OUROBOROS_LLM_TIMEOUT_MS = old.llm;
+    if (old.turn === undefined) delete process.env.ORBLOOP_MAX_TURN_COST_USD; else process.env.ORBLOOP_MAX_TURN_COST_USD = old.turn;
+    if (old.price === undefined) delete process.env.ORBLOOP_FALLBACK_PRICING_JSON; else process.env.ORBLOOP_FALLBACK_PRICING_JSON = old.price;
+    if (old.steps === undefined) delete process.env.ORBLOOP_MAX_STEPS; else process.env.ORBLOOP_MAX_STEPS = old.steps;
+    if (old.tokens === undefined) delete process.env.ORBLOOP_TURN_MAX_TOKENS; else process.env.ORBLOOP_TURN_MAX_TOKENS = old.tokens;
+    if (old.wall === undefined) delete process.env.ORBLOOP_TURN_TIMEOUT_MS; else process.env.ORBLOOP_TURN_TIMEOUT_MS = old.wall;
+    if (old.llm === undefined) delete process.env.ORBLOOP_LLM_TIMEOUT_MS; else process.env.ORBLOOP_LLM_TIMEOUT_MS = old.llm;
   }
 });
 
 test("daily cap is enforced from the shared global bucket across sessions", async () => {
-  const oldHome = process.env.OUROBOROS_DATA_HOME;
+  const oldHome = process.env.ORBLOOP_DATA_HOME;
   const oldCost = { ...runtimeState.persistentUsage.cost };
   const dayHome = mkdtempSync(join(tmpdir(), "ouro-cost-global-"));
-  process.env.OUROBOROS_DATA_HOME = dayHome;
+  process.env.ORBLOOP_DATA_HOME = dayHome;
   try {
     addDailyCost(25);
     // This session's own meta bucket is empty — only the shared store knows.
@@ -130,7 +130,7 @@ test("daily cap is enforced from the shared global bucket across sessions", asyn
     assert.ok(runtimeState.persistentUsage.cost.dayUsd >= 25, "dashboard mirror reflects the shared daily total");
   } finally {
     runtimeState.persistentUsage.cost = oldCost;
-    if (oldHome === undefined) delete process.env.OUROBOROS_DATA_HOME; else process.env.OUROBOROS_DATA_HOME = oldHome;
+    if (oldHome === undefined) delete process.env.ORBLOOP_DATA_HOME; else process.env.ORBLOOP_DATA_HOME = oldHome;
     rmSync(dayHome, { recursive: true, force: true });
   }
 });

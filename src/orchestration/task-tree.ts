@@ -4,8 +4,8 @@
 //
 // Two sources feed the desktop task-tree panel:
 //   1. rebuildTaskTreeFromTranscript() — replays a session's transcript.jsonl,
-//      reconstructing the plan (ouroboros:plan_tasks / ouroboros:update_todo)
-//      and delegated subtasks (ouroboros:delegate / ouroboros:poll) from their
+//      reconstructing the plan (orbloop:plan_tasks / orbloop:update_todo)
+//      and delegated subtasks (orbloop:delegate / orbloop:poll) from their
 //      TOOL_CALL+TOOL_RESULT pairs. Append-only, so it works for CLOSED sessions
 //      read by the hidden system engine — the tree survives an app restart.
 //   2. overlayLive() — a live owning engine merges its current in-memory todo
@@ -153,7 +153,7 @@ export function rebuildTaskTreeFromTranscript(
   let lastPlanAt = -1; // index in `order` of the last plan_tasks call
   for (const toolCallId of order) {
     const call = calls.get(toolCallId)!;
-    if (call.name !== "ouroboros:plan_tasks" && call.name !== "claude-code:plan_tasks") continue;
+    if (call.name !== "orbloop:plan_tasks" && call.name !== "claude-code:plan_tasks") continue;
     const items = decodePlanTaskItems(call.args?.tasks) ?? [];
     const parsed: Array<{ id: number; content: string }> = items.map((content, i) => ({ id: i + 1, content }));
     if (parsed.length > 0) {
@@ -164,7 +164,7 @@ export function rebuildTaskTreeFromTranscript(
   for (const it of lastPlan ?? []) plan.push({ id: it.id, content: it.content, status: "pending" });
   for (const toolCallId of order) {
     const call = calls.get(toolCallId)!;
-    if (call.name !== "ouroboros:update_todo" && call.name !== "claude-code:update_todo") continue;
+    if (call.name !== "orbloop:update_todo" && call.name !== "claude-code:update_todo") continue;
     // update_todo ids are positional within their OWN plan, so lines that ran
     // BEFORE the last plan_tasks belong to an earlier (already-superseded) task
     // and must not overwrite the last plan's steps.
@@ -180,7 +180,7 @@ export function rebuildTaskTreeFromTranscript(
   // Delegated subtasks: delegate TOOL_CALL creates a running subtask whose ticket
   // is named by its TOOL_RESULT; poll TOOL_RESULTs later flip it to done/failed.
   const delegatedToolIds = [...calls.entries()]
-    .filter(([, c]) => c.name === "ouroboros:delegate" || c.name === "claude-code:delegate")
+    .filter(([, c]) => c.name === "orbloop:delegate" || c.name === "claude-code:delegate")
     .map(([id]) => id);
 
   for (const toolCallId of delegatedToolIds) {
@@ -198,7 +198,7 @@ export function rebuildTaskTreeFromTranscript(
   }
 
   for (const [toolCallId, call] of calls) {
-    if (call.name !== "ouroboros:poll" && call.name !== "claude-code:poll") continue;
+    if (call.name !== "orbloop:poll" && call.name !== "claude-code:poll") continue;
     const res = results.get(toolCallId);
     if (!res) continue;
     const parsed = parsePollResult(res.output);

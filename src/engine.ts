@@ -14,7 +14,7 @@ import { writePrivateFile } from "./util/private-files.js";
 // one of these per agent panel; multiple children coordinate through the
 // existing blackboard/inbox file protocol, exactly like multi-open CLI.
 //
-// Run:   OUROBOROS_ENGINE=1 npx tsx src/engine.ts
+// Run:   ORBLOOP_ENGINE=1 npx tsx src/engine.ts
 // =============================================================================
 
 import { createInterface } from "node:readline";
@@ -169,7 +169,7 @@ function emitContextOccupancy(): void {
 const pendingPermissions = new Map<string, (d: PermissionDecision) => void>();
 /** 120s backstop so a desktop that never answers doesn't hang the agent forever. */
 const PERMISSION_TIMEOUT_MS = (() => {
-  const n = Number(process.env.OUROBOROS_PERMISSION_TIMEOUT_MS);
+  const n = Number(process.env.ORBLOOP_PERMISSION_TIMEOUT_MS);
   return Number.isFinite(n) && n >= 200 && n <= 600_000 ? n : 120_000;
 })();
 
@@ -281,7 +281,7 @@ async function pumpQuery(handle: EngineHandle): Promise<void> {
     await finalizeQuery(q.text, text);
     emit({ type: "done", id: q.id, text, cancelled, source: q.source });
   } catch (e: any) {
-    try { await finalizeQuery(q.text, ""); } catch  (__ouroborosErr) { reportError("engine", __ouroborosErr); }
+    try { await finalizeQuery(q.text, ""); } catch  (__orbloopErr) { reportError("engine", __orbloopErr); }
     emit({ type: "error", id: q.id, message: String(e?.message ?? e) });
   } finally {
     queryBusy = false;
@@ -292,7 +292,7 @@ async function pumpQuery(handle: EngineHandle): Promise<void> {
   }
 }
 
-// ---- session listing (mirrors `ourob sessions`) -----------------------------
+// ---- session listing (mirrors `orbloop sessions`) -----------------------------
 
 function listSessions(): Array<{ id: string; title: string; createdAt: string | null; updatedAt: string | null; preview: string; msgCount: number; resumable: boolean; owner: { agentId: string; name: string } | null }> {
   const dir = dataPath("sessions");
@@ -319,9 +319,9 @@ function listSessions(): Array<{ id: string; title: string; createdAt: string | 
       if (m.owner && typeof m.owner.agentId === "string" && typeof m.owner.name === "string") {
         owner = { agentId: m.owner.agentId, name: m.owner.name };
       }
-    } catch  (__ouroborosErr) { reportError("engine", __ouroborosErr);  /* keep defaults */ }
+    } catch  (__orbloopErr) { reportError("engine", __orbloopErr);  /* keep defaults */ }
     let updatedAt: string | null = null;
-    try { updatedAt = existsSync(tPath) ? new Date(statSync(tPath).mtimeMs).toISOString() : null; } catch  (__ouroborosErr) { reportError("engine", __ouroborosErr); }
+    try { updatedAt = existsSync(tPath) ? new Date(statSync(tPath).mtimeMs).toISOString() : null; } catch  (__orbloopErr) { reportError("engine", __orbloopErr); }
     // Skip sessions with no user content at all (every engine boot creates an empty
     // session dir; they have nothing to preview or resume and would clutter the list).
     if (sum.msgCount === 0 && !sum.title && !sum.preview) continue;
@@ -390,7 +390,7 @@ async function saveConfig(cmd: Extract<EngineCommand, { cmd: "config_set" }>): P
   }
   try {
     const yaml = await import("js-yaml");
-    const cfgPath = resolve(process.cwd(), ".ouroboros", "config.yaml");
+    const cfgPath = resolve(process.cwd(), ".orbloop", "config.yaml");
     // Merge over the *file's* current content so a partial settings patch never
     // wipes unrelated keys (defaults / user-level overrides stay in place).
     let base: unknown = {};
@@ -903,7 +903,7 @@ async function serve(handle: EngineHandle): Promise<void> {
         break;
       }
       case "exit":
-        try { await finalizeQuery("", ""); } catch  (__ouroborosErr) { reportError("engine", __ouroborosErr); }
+        try { await finalizeQuery("", ""); } catch  (__orbloopErr) { reportError("engine", __orbloopErr); }
         process.exit(0);
         break;
       default:
@@ -911,7 +911,7 @@ async function serve(handle: EngineHandle): Promise<void> {
     }
   }
   // stdin EOF → the desktop closed the pipe → exit gracefully.
-  try { await finalizeQuery("", ""); } catch  (__ouroborosErr) { reportError("engine", __ouroborosErr); }
+  try { await finalizeQuery("", ""); } catch  (__orbloopErr) { reportError("engine", __orbloopErr); }
   process.exit(0);
 }
 
@@ -930,14 +930,14 @@ async function main(): Promise<void> {
     emit({ type: "history", sessionId: handle.sessionId, messages: history, usageState: handle.persistentUsage() });
     emitContextOccupancy();
   }
-  // Under OUROBOROS_TEST=1 the repl.ts seam exposes setDeps; tests inject a fake
-  // provider via OUROBOROS_TEST_PROVIDER_MODULE so no real API call is made.
-  if (process.env.OUROBOROS_TEST === "1" && process.env.OUROBOROS_TEST_PROVIDER_MODULE) {
+  // Under ORBLOOP_TEST=1 the repl.ts seam exposes setDeps; tests inject a fake
+  // provider via ORBLOOP_TEST_PROVIDER_MODULE so no real API call is made.
+  if (process.env.ORBLOOP_TEST === "1" && process.env.ORBLOOP_TEST_PROVIDER_MODULE) {
     try {
-      const modUrl = pathToFileURL(resolve(process.cwd(), process.env.OUROBOROS_TEST_PROVIDER_MODULE)).href;
+      const modUrl = pathToFileURL(resolve(process.cwd(), process.env.ORBLOOP_TEST_PROVIDER_MODULE)).href;
       const mod = await import(modUrl);
       const deps = (mod as any).default ?? mod;
-      (globalThis as any).__ouroborosTest?.setDeps(deps);
+      (globalThis as any).__orbloopTest?.setDeps(deps);
     } catch (e: any) {
       process.stderr.write(`[engine] fake provider injection failed: ${e?.message ?? e}\n`);
     }
@@ -953,7 +953,7 @@ const isDirectRun = (() => {
   } catch { return false; }
 })();
 
-if (isDirectRun && (process.env.OUROBOROS_ENGINE === "1" || process.env.OUROBOROS_TEST === "1")) {
+if (isDirectRun && (process.env.ORBLOOP_ENGINE === "1" || process.env.ORBLOOP_TEST === "1")) {
   main().catch((e) => {
     process.stderr.write(`[engine] fatal: ${e?.message ?? e}\n`);
     process.exit(1);

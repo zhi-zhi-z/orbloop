@@ -74,7 +74,7 @@ test("bash sandbox: config dangerousCommands are merged with built-ins", () => {
 });
 
 test("bash tool: a dangerous verdict blocks before any child is spawned", async () => {
-  const bashTool = builtinTools.find((t) => t.fqn === "ouroboros:bash")!;
+  const bashTool = builtinTools.find((t) => t.fqn === "orbloop:bash")!;
   const dir = mkdtempSync(join(tmpdir(), "ouro-bash-gate-"));
   const marker = join(dir, "should-not-exist.txt");
   setBashClassifier(() => ({ class: "dangerous", reason: "unit-test verdict" }));

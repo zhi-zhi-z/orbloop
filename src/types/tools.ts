@@ -1,12 +1,12 @@
 // =============================================================================
-// Ouroboros Tool Registry Types — FQN, ToolDefinition, Visibility
+// Orbloop Tool Registry Types — FQN, ToolDefinition, Visibility
 // =============================================================================
 
 // ---- Tool FQN ---------------------------------------------------------------
 
 /**
  * Fully Qualified Name: {namespace}:{tool_name}
- * Examples: "ouroboros:read", "claude-code:review", "mcp:github:search"
+ * Examples: "orbloop:read", "claude-code:review", "mcp:github:search"
  */
 export type ToolFQN = string;
 

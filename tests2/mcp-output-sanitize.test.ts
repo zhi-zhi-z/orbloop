@@ -28,13 +28,13 @@ test("MCP long results: 8KB page budget, lossless continuation, full-content inj
   const out = formatMcpResultForTool("srv", "echo", { content: [{ type: "text", text: payload }] }, store);
   assert.ok(out.length <= MCP_RESULT_MAX_CHARS, `paged output must fit the tool cap (${out.length})`);
   assert.ok(out.startsWith("[UNTRUSTED (mcp:srv)]\n"));
-  assert.match(out, /Ouroboros MCP paging/);
+  assert.match(out, /Orbloop MCP paging/);
   assert.ok(out.includes(MCP_READ_RESULT_FQN));
   // A body just under 8KB plus wrapper/warning overhead must also page rather
   // than get head/tail-cut a second time by the tool-output cap.
   const near = formatMcpResultForTool("srv", "echo", { text: "R".repeat(7950) }, store);
   assert.ok(near.length <= MCP_RESULT_MAX_CHARS, `wrapper overhead must be budgeted too (${near.length})`);
-  assert.match(near, /Ouroboros MCP paging/);
+  assert.match(near, /Orbloop MCP paging/);
   const first = out.match(/result_id="([^"]+)" offset=(\d+)/);
   assert.ok(first, `paging footer must carry result_id + next offset: ${out.slice(-260)}`);
   const resultId = first![1];

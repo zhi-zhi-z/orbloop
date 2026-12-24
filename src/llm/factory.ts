@@ -2,7 +2,7 @@
 // LLM Provider Factory — Creates providers from config
 // =============================================================================
 
-import type { OuroborosConfig } from "../types/config.js";
+import type { OrbloopConfig } from "../types/config.js";
 import type { LlmProvider } from "./provider.js";
 import type { ThinkingMode } from "./types.js";
 import { OpenAiProvider } from "./openai-provider.js"; // We'll create this next
@@ -19,7 +19,7 @@ function resolveEnvVar(value: string): string {
 /**
  * Create all LLM providers from config.
  */
-export function createProviders(config: OuroborosConfig): Map<string, LlmProvider> {
+export function createProviders(config: OrbloopConfig): Map<string, LlmProvider> {
   const providers = new Map<string, LlmProvider>();
 
   for (const pc of config.providers) {
@@ -73,7 +73,7 @@ export function createProviders(config: OuroborosConfig): Map<string, LlmProvide
  * Checks modelOverrides first, falls back to defaults.
  */
 export function resolveModel(
-  config: OuroborosConfig,
+  config: OrbloopConfig,
   agentId: string,
   agentType: string,
 ): { provider: LlmProvider; model: string; temperature: number; maxTokens: number; contextWindow?: number; thinking: ThinkingMode } {

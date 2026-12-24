@@ -11,5 +11,5 @@ export function wechatToolAllowed(fqn: string): boolean {
 
 /** Read-only indicator exposed for docs/tests; bash and all write tools are excluded. */
 export function wechatWritesAllowed(): boolean {
-  return READ_ONLY_TOOL_FQNS.has("ouroboros:bash");
+  return READ_ONLY_TOOL_FQNS.has("orbloop:bash");
 }

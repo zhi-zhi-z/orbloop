@@ -34,10 +34,10 @@ test("desktop server: auth, snapshot, chat stream via bridge, status, preview, s
     desktop = await createDesktopServer({
       workspace: work, cwd: work, port: 0,
       env: {
-        OUROBOROS_DATA_HOME: home,
-        OUROBOROS_TEST: "1",
-        OUROBOROS_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
-        OUROBOROS_WORKSPACE_ROOT: work,
+        ORBLOOP_DATA_HOME: home,
+        ORBLOOP_TEST: "1",
+        ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
+        ORBLOOP_WORKSPACE_ROOT: work,
         DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
       },
     });
@@ -50,7 +50,7 @@ test("desktop server: auth, snapshot, chat stream via bridge, status, preview, s
     assert.equal((await fetch(`${base}/`)).status, 403);
     const page = await fetch(desktop.url);
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /Ouroboros/);
+    assert.match(await page.text(), /Orbloop/);
     assert.equal((await fetch(`${base}/app.js`)).status, 200, "static assets are public so the page can load before JS reads the token");
 
     const snap = await api(desktop, "/api/snapshot");
@@ -110,10 +110,10 @@ test("desktop server: readable permission over API, allow-once writes and file_d
     desktop = await createDesktopServer({
       workspace: work, cwd: work, port: 0,
       env: {
-        OUROBOROS_DATA_HOME: home,
-        OUROBOROS_TEST: "1",
-        OUROBOROS_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-permission-provider.ts"),
-        OUROBOROS_WORKSPACE_ROOT: work,
+        ORBLOOP_DATA_HOME: home,
+        ORBLOOP_TEST: "1",
+        ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-permission-provider.ts"),
+        ORBLOOP_WORKSPACE_ROOT: work,
         DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
       },
     });
@@ -121,7 +121,7 @@ test("desktop server: readable permission over API, allow-once writes and file_d
     const q = await api(desktop, "/api/query", { text: "write the probe" });
     assert.equal(q.status, 200);
     const req = await desktop.bridge.waitFor((e) => e.type === "permission_request" && e.id, { from, timeoutMs: 30_000, label: "permission request" });
-    assert.equal(req.tool, "ouroboros_write");
+    assert.equal(req.tool, "orbloop_write");
     assert.equal(req.summary.title, "Write file");
     assert.equal(req.summary.target, "probe-perm.txt");
     assert.ok(req.expiresAt > Date.now());
@@ -162,10 +162,10 @@ test("desktop server: fork current session and delete non-active sessions (activ
     desktop = await createDesktopServer({
       workspace: work, cwd: work, port: 0,
       env: {
-        OUROBOROS_DATA_HOME: home,
-        OUROBOROS_TEST: "1",
-        OUROBOROS_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
-        OUROBOROS_WORKSPACE_ROOT: work,
+        ORBLOOP_DATA_HOME: home,
+        ORBLOOP_TEST: "1",
+        ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
+        ORBLOOP_WORKSPACE_ROOT: work,
         DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
       },
     });

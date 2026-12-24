@@ -64,7 +64,7 @@ function buildCorpus(): FormattedMessage[] {
       role: "assistant",
       content: `I will read worker-${i} and summarize its retry policy. This is an intermediate note that also occupies context.`,
       toolCalls: [
-        { id: `t${i}`, type: "function", function: { name: "ouroboros_bash", arguments: "{}" } },
+        { id: `t${i}`, type: "function", function: { name: "orbloop_bash", arguments: "{}" } },
       ],
     });
     const body = Array.from({ length: TOOL_OUTPUT_CHARS / 60 }, (_, line) =>
@@ -74,7 +74,7 @@ function buildCorpus(): FormattedMessage[] {
       role: "tool",
       content: body,
       toolCallId: `t${i}`,
-      toolName: "ouroboros:bash",
+      toolName: "orbloop:bash",
     });
   }
 

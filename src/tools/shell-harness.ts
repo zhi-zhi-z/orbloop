@@ -238,7 +238,7 @@ export function gitBashPath(): string | null {
 }
 
 /**
- * A real git.exe (Git for Windows), resolved explicitly for the ouroboros:git
+ * A real git.exe (Git for Windows), resolved explicitly for the orbloop:git
  * tool — under a stripped PATH `git` won't resolve by name in cmd.exe, so we
  * hand over the absolute path (registry-backed when PATH lacks Git dirs).
  * Cached; null on non-win32 or when git isn't installed.

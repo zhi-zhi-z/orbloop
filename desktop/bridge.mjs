@@ -19,7 +19,7 @@ export class EngineBridge extends EventEmitter {
     super();
     this.repoRoot = opts.repoRoot ?? REPO_ROOT;
     this.cwd = opts.cwd ?? this.repoRoot;
-    this.workspace = resolve(opts.workspace ?? process.env.OUROBOROS_DESKTOP_WORKSPACE ?? opts.cwd ?? process.cwd());
+    this.workspace = resolve(opts.workspace ?? process.env.ORBLOOP_DESKTOP_WORKSPACE ?? opts.cwd ?? process.cwd());
     this.env = opts.env ?? {};
     this.child = null;
     this.events = [];
@@ -119,14 +119,14 @@ export class EngineBridge extends EventEmitter {
       const env = {
         ...process.env,
         ...this.env,
-        OUROBOROS_ENGINE: "1",
-        OUROBOROS_WORKSPACE_ROOT: this.workspace,
+        ORBLOOP_ENGINE: "1",
+        ORBLOOP_WORKSPACE_ROOT: this.workspace,
       };
       // Never inherit the host's pinned identity for a fresh/session-switched
       // engine. A switch pins the selected session explicitly below.
-      delete env.OUROBOROS_SESSION_ID;
-      delete env.OUROBOROS_AGENT_ID;
-      if (pinnedSessionId) env.OUROBOROS_SESSION_ID = String(pinnedSessionId);
+      delete env.ORBLOOP_SESSION_ID;
+      delete env.ORBLOOP_AGENT_ID;
+      if (pinnedSessionId) env.ORBLOOP_SESSION_ID = String(pinnedSessionId);
       // Electron can host Node children via its bundled Node runtime.
       if (process.versions && process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
       const child = spawn(process.execPath, [TSX_CLI, ENGINE_ENTRY, ...args], {
@@ -182,7 +182,7 @@ export class EngineBridge extends EventEmitter {
     this.pendingPermissions.clear();
     this.pendingAsks.clear();
     this._closing = false;
-    // `continue` + pinned OUROBOROS_SESSION_ID reuses the SAME session id and
+    // `continue` + pinned ORBLOOP_SESSION_ID reuses the SAME session id and
     // replays its transcript (bare `resume` intentionally loads history into a
     // fresh id; that would make a desktop "switch" silently fork the session).
     const args = sessionId ? ["continue", String(sessionId)] : [];

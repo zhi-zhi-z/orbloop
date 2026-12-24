@@ -13,10 +13,10 @@
 // read-message pruning keeps exactly the unread set.
 //
 // Run: npm run test:soak (loop + groups)
-//      OUROBOROS_SOAK_GROUP_CYCLES=50 npx tsx tests2/soak-groups.ts
+//      ORBLOOP_SOAK_GROUP_CYCLES=50 npx tsx tests2/soak-groups.ts
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,13 +25,13 @@ import { Inbox, noteKind, noteWakes, DEFAULT_READ_RETENTION_MS } from "../src/co
 import { createGroup, addMember, setGroupAutonomy } from "../src/coordination/groups.js";
 import { groupSpendLastHour } from "../src/coordination/group-budget.js";
 
-const CYCLES = Math.max(1, Math.min(500, parseInt(process.env.OUROBOROS_SOAK_GROUP_CYCLES ?? "20", 10) || 20));
+const CYCLES = Math.max(1, Math.min(500, parseInt(process.env.ORBLOOP_SOAK_GROUP_CYCLES ?? "20", 10) || 20));
 const HOME = mkdtempSync(join(tmpdir(), "ouro-soak-groups-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
-if (!seam) throw new Error("test seam missing (OUROBOROS_TEST=1 was not honored)");
+const seam = (globalThis as any).__orbloopTest;
+if (!seam) throw new Error("test seam missing (ORBLOOP_TEST=1 was not honored)");
 
 const LEAD = "lead-soak-session";
 const MEMBER_A = "member-a-soak-session";
@@ -168,7 +168,7 @@ const report = {
   checks,
   metrics,
 };
-const reportPath = process.env.OUROBOROS_SOAK_GROUP_REPORT ? resolve(process.env.OUROBOROS_SOAK_GROUP_REPORT) : join(HOME, "soak-groups-report.json");
+const reportPath = process.env.ORBLOOP_SOAK_GROUP_REPORT ? resolve(process.env.ORBLOOP_SOAK_GROUP_REPORT) : join(HOME, "soak-groups-report.json");
 try { writeFileSync(reportPath, JSON.stringify(report, null, 2), "utf-8"); } catch { /* best-effort */ }
 
 const failed = checks.filter((c) => !c.ok).length;

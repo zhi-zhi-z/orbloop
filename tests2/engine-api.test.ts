@@ -1,6 +1,6 @@
 // Engine API integration tests (moved engine* surface): real filesystem/service
 // implementations where possible, isolated data home + temp workspace.
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -15,7 +15,7 @@ import { WorkflowRegistry } from "../src/workflows/registry.js";
 import { JitPermissionManager } from "../src/security/jit-permissions.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-engine-api-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 const cwdBefore = process.cwd();
 const tempDirs: string[] = [HOME];
 function tmp(prefix: string): string {
@@ -25,7 +25,7 @@ function tmp(prefix: string): string {
 }
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
+const seam = (globalThis as any).__orbloopTest;
 assert.ok(seam, "test seam exposed");
 const api = await import("../src/engine/api.js");
 const state = (): any => seam.state();
@@ -372,7 +372,7 @@ test("instances/JIT: list + revoke; null services degrade safely", () => {
   assert.deepEqual(api.engineListInstances(), []);
 
   s.services.jitPermissions = new JitPermissionManager();
-  const tok = s.services.jitPermissions.request("a", "ouroboros:read", "test", "session");
+  const tok = s.services.jitPermissions.request("a", "orbloop:read", "test", "session");
   assert.equal(api.engineListJitTokens().length, 1);
   assert.equal(api.engineRevokeJitToken(tok.tokenId).ok, true);
   assert.equal(api.engineRevokeJitToken(tok.tokenId).ok, false);

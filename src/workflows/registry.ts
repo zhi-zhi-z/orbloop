@@ -32,7 +32,7 @@ export class WorkflowRegistry {
     if (existsSync(userDir)) this.scanDirectory(userDir, "user");
 
     // 3. Project-level
-    const projectDir2 = join(projectDir, ".ouroboros", "skills", "workflows");
+    const projectDir2 = join(projectDir, ".orbloop", "skills", "workflows");
     if (existsSync(projectDir2)) this.scanDirectory(projectDir2, "project");
   }
 
@@ -129,7 +129,7 @@ export class WorkflowRegistry {
           warnings,
         });
       }
-    } catch  (__ouroborosErr) { reportError("workflows.registry", __ouroborosErr);  /* directory read error */ }
+    } catch  (__orbloopErr) { reportError("workflows.registry", __orbloopErr);  /* directory read error */ }
   }
 
   private validate(def: WorkflowDefinition): string[] {

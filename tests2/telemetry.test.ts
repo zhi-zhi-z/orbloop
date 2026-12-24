@@ -71,7 +71,7 @@ test("telemetry: reset clears counters and audit", () => {
 
 test("debug server: root and APIs are authenticated, no wildcard CORS, dashboard HTML escapes data", async () => {
   const home = mkdtempSync(join(tmpdir(), "ouro-debug-"));
-  process.env.OUROBOROS_DATA_HOME = home;
+  process.env.ORBLOOP_DATA_HOME = home;
   const t = new TelemetryCollector();
   t.recordLlmCall({ promptTokens: 10, completionTokens: 5, totalTokens: 15, cacheHitTokens: 5, cacheMissTokens: 5, durationMs: 7 });
   t.recordEvent("TEST_EVENT", { ok: true });
@@ -99,14 +99,14 @@ test("debug server: root and APIs are authenticated, no wildcard CORS, dashboard
     assert.equal(rootUnauth.status, 401);
     assert.equal(rootUnauth.headers.get("access-control-allow-origin"), null, "no wildcard CORS");
     const rootUnauthBody = await rootUnauth.text();
-    assert.ok(!rootUnauthBody.includes("Ouroboros Debug Dashboard"), "unauthenticated root must not leak dashboard data");
+    assert.ok(!rootUnauthBody.includes("Orbloop Debug Dashboard"), "unauthenticated root must not leak dashboard data");
 
     const urlWithToken = `${base}/?token=${server.getAuthToken()}`;
     const root = await fetch(urlWithToken);
     assert.equal(root.status, 200);
     assert.equal(root.headers.get("access-control-allow-origin"), null);
     const html = await root.text();
-    assert.ok(html.includes("Ouroboros Debug Dashboard"));
+    assert.ok(html.includes("Orbloop Debug Dashboard"));
     assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), "task description must be HTML-escaped");
     assert.ok(!html.includes("<script>alert(1)</script>"), "raw script must not reach the dashboard");
 

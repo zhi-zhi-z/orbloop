@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        **安全漏洞请不要在这里提交**，请使用 [Security Advisories](https://github.com/zhi-zhi-z/ouroboros-agent/security/advisories/new)。
+        **安全漏洞请不要在这里提交**，请使用 [Security Advisories](https://github.com/zhi-zhi-z/orbloop/security/advisories/new)。
         提交前请移除 API key、token、真实会话内容和个人路径。
   - type: checkboxes
     id: preflight

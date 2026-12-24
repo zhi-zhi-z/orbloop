@@ -1,7 +1,7 @@
 import { reportError } from "./util/error-report.js";
 
 // =============================================================================
-// Ouroboros REPL — ReAct Engine (Reason → Act → Review)
+// Orbloop REPL — ReAct Engine (Reason → Act → Review)
 // Claude Code-style queryLoop with 5 gates + step tracing
 // =============================================================================
 
@@ -108,13 +108,13 @@ import {
 } from "./coordination/ask-dedupe.js";
 
 
-/** Engine mode (OUROBOROS_ENGINE=1): stdout is reserved for the JSONL engine
+/** Engine mode (ORBLOOP_ENGINE=1): stdout is reserved for the JSONL engine
  *  protocol (see src/engine.ts); all human/CLI rendering goes to stderr. */
-export const ENGINE_MODE = process.env.OUROBOROS_ENGINE === "1";
+export const ENGINE_MODE = process.env.ORBLOOP_ENGINE === "1";
 // Hard path for unattended / untrusted-input runs: schema + central executor
 // allowlist only (no bash/write/edit/rm/mkdir/docker/delegation). Even bypass
 // permission mode cannot execute a non-allowlisted tool.
-if (process.env.OUROBOROS_READ_ONLY === "1") enableReadOnlyToolset();
+if (process.env.ORBLOOP_READ_ONLY === "1") enableReadOnlyToolset();
 function p(s:string){(ENGINE_MODE?process.stderr:process.stdout).write(s)}
 function ln(s:string){(ENGINE_MODE?process.stderr:process.stdout).write(s+"\n")}
 
@@ -133,18 +133,18 @@ configureEngineApi({
 /** Auto-verify implementation; overridable from the test seam. */
 /** Hard cap for the dynamic context block (chars). Env override for tests/tuning. */
 const DYNAMIC_PROMPT_BUDGET_CHARS = (() => {
-  const n = parseInt(process.env["OUROBOROS_DYNAMIC_PROMPT_BUDGET"] ?? "6000", 10);
+  const n = parseInt(process.env["ORBLOOP_DYNAMIC_PROMPT_BUDGET"] ?? "6000", 10);
   return Number.isFinite(n) && n >= 500 ? n : 6000;
 })();
 /** Latest N unread inbox messages surfaced in one prompt; older ones are marked read and reported as omitted. */
 
 /** Append an event to the session transcript (no-op if not initialized). Never throws. */
 function logEvent(type: string, payload: any): void {
-  try { telemetry.recordEvent(type, payload); } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr);  /* telemetry must never break the loop */ }
+  try { telemetry.recordEvent(type, payload); } catch  (__orbloopErr) { reportError("repl", __orbloopErr);  /* telemetry must never break the loop */ }
   if (!runtimeState.services.transcript) return;
   try {
     runtimeState.services.transcript.append({ eventId: randomUUID(), type: type as any, timestamp: performance.now(), sessionId: runtimeState.sessionId, causalChainId: randomUUID(), payload } as any);
-  } catch  (__ouroborosErr) { reportError("repl", __ouroborosErr);  /* transcript must never break the loop */ }
+  } catch  (__orbloopErr) { reportError("repl", __orbloopErr);  /* transcript must never break the loop */ }
 }
 
 // ===========================================================================
@@ -200,7 +200,7 @@ const autonomy = createAutonomyController({ state: runtimeState, engineMode: ENG
 export function setAutonomyRunner(runner: AutonomyRunner | null): void { autonomy.setRunner(runner); }
 export function setBackgroundBusy(b: boolean): void { autonomy.setBackgroundBusy(b); }
 export function startAutonomyController(): void { autonomy.start(); }
-// `ouroboros:ask` loop-guard state (not autonomy) — stays in repl.
+// `orbloop:ask` loop-guard state (not autonomy) — stays in repl.
 const recentAsks = new Map<string, number>(); // target+question → last ask time (loop guard)
 const askBudget = createAskTurnBudget(); // per-turn ask count/target cap (reset at queryLoop start)
 
@@ -279,7 +279,7 @@ export function syncGroupContext(): groups.Membership | null {
   // Adopt the ROSTER name as this instance's blackboard identity — the roster is
   // the single source of truth for grouped agents. Without this, a member whose
   // launch-time instance name drifted from its roster entry would be listed under
-  // the wrong name in other agents' ouroboros:instances / /instances view while
+  // the wrong name in other agents' orbloop:instances / /instances view while
   // Group Context calls it by its roster name.
   const patch: Record<string, unknown> = { groupId: runtimeState.services.myGroupContext?.groupId, role: runtimeState.services.myGroupContext?.role };
   if (runtimeState.services.myGroupContext) patch.name = runtimeState.services.myGroupContext.name;
@@ -289,7 +289,7 @@ export function syncGroupContext(): groups.Membership | null {
 
 /** Current cross-group policy for THIS instance (base-config toggles, default
  *  open). Read defensively — a corrupt/missing group must not break callers.
- *  The ouroboros:instances tool uses this so the group-visibility gate that the
+ *  The orbloop:instances tool uses this so the group-visibility gate that the
  *  old injected "Active Instances" list enforced still holds now that the roster
  *  is fetched on demand. */
 function currentGroupPolicy(): { allowViewOthers: boolean; allowMessageOthers: boolean } {
@@ -322,7 +322,7 @@ function sessionGcTick(reason: string): void { sessionControl.sessionGcTick(reas
 export async function finalizeQuery(input: string, loopResult: string): Promise<void> { return sessionControl.finalizeQuery(input, loopResult); }
 
 // ---- State ----
- // this instance's display name (OUROBOROS_INSTANCE_NAME; runtime-renameable)
+ // this instance's display name (ORBLOOP_INSTANCE_NAME; runtime-renameable)
 /** The coordinator model's REAL context window (tokens) — resolved from config at
  *  boot (`modelOverrides[…].contextWindow` / `model.contextWindow`). The token
  *  ring and the pre-call auto-compaction gate divide by this, NOT by maxTokens×2.
@@ -383,7 +383,7 @@ function renderAgentPanel():string{ return renderAgentPanelFor(runtimeState.acti
 // See SAFE_GUARD in main() for the actual guard logic patched into write/mkdir tools.
 
 // ---- Permission System ----
-/** From config.permissions.defaultMode / OUROBOROS_PERMISSION_MODE. */
+/** From config.permissions.defaultMode / ORBLOOP_PERMISSION_MODE. */
 
 /** Issue a signed JIT token for a granted tool (mirrors the CLI prompt's grant). */
 // Permission prompt / delegate resolution lives in security/permission-ask.ts.
@@ -407,17 +407,17 @@ function resolveToolFqn(name: string): string {
 // ---- Background worker tool shapes (P1-B) ----
 // Workers get the read-only toolset by default; coordination/session tools are excluded.
 const WORKER_EXCLUDED_TOOLS = new Set([
-  "ouroboros:delegate", "ouroboros:subtasks", "ouroboros:poll", "ouroboros:run_recipe",
+  "orbloop:delegate", "orbloop:subtasks", "orbloop:poll", "orbloop:run_recipe",
   // Background delegated workers bypass the main-loop permission pre-pass, so they
   // must not be able to message other instances at all (cross-group or otherwise),
   // and must never block on a question aimed at the user.
-  "ouroboros:ask", "ouroboros:send_message", "ouroboros:ask_user",
+  "orbloop:ask", "orbloop:send_message", "orbloop:ask_user",
   // finish_task is a coordinator control tool, not a worker capability.
-  "ouroboros:finish_task",
+  "orbloop:finish_task",
 ]);
 function workerToolDefs(): any[] {
   return (runtimeState.services.toolRegistry?.listAll() ?? [])
-    .filter(t => t.fqn.startsWith("ouroboros:") && !t.dangerous && !WORKER_EXCLUDED_TOOLS.has(t.fqn))
+    .filter(t => t.fqn.startsWith("orbloop:") && !t.dangerous && !WORKER_EXCLUDED_TOOLS.has(t.fqn))
     .map(t => {
       const props: Record<string, any> = {};
       for (const pr of t.parameters) props[pr.name] = { type: pr.type === "number" ? "number" : pr.type === "boolean" ? "boolean" : "string", description: pr.description };
@@ -426,7 +426,7 @@ function workerToolDefs(): any[] {
 }
 
 function workerSystemPrompt(task: string): string {
-  return `You are an independent sub-agent of Ouroboros. Complete this task autonomously and return a concise summary.
+  return `You are an independent sub-agent of Orbloop. Complete this task autonomously and return a concise summary.
 TASK:
 ${task}
 
@@ -565,7 +565,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     isAutonomous,
     sessionId: runtimeState.sessionId,
     instanceName: runtimeState.instanceName,
-    envRole: process.env["OUROBOROS_ROLE"] || "",
+    envRole: process.env["ORBLOOP_ROLE"] || "",
     persistentRole: runtimeState.persistentRole ?? "",
     config: runtimeState.services.config,
     activeGoal: runtimeState.activeGoal,
@@ -628,7 +628,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     if (preLimit) {
       ln(`  ${A.r}⛔ Turn stopped: ${preLimit}${A.R}`);
       logEvent("TURN_LIMIT_EXCEEDED", { reason: preLimit, steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd });
-      errToChat(`本轮已停止：${preLimit}。可简化任务、拆分步骤，或调高 OUROBOROS_MAX_STEPS / OUROBOROS_TURN_TIMEOUT_MS / OUROBOROS_TURN_MAX_TOKENS / OUROBOROS_MAX_TURN_COST_USD。`);
+      errToChat(`本轮已停止：${preLimit}。可简化任务、拆分步骤，或调高 ORBLOOP_MAX_STEPS / ORBLOOP_TURN_TIMEOUT_MS / ORBLOOP_TURN_MAX_TOKENS / ORBLOOP_MAX_TURN_COST_USD。`);
       break;
     }
     stepNum++;
@@ -806,7 +806,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       if (postLimit) {
         ln(`  ${A.r}⛔ Turn stopped: ${postLimit}${A.R}`);
         logEvent("TURN_LIMIT_EXCEEDED", { reason: postLimit, steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd });
-        errToChat(`本轮已停止：${postLimit}。可简化任务、拆分步骤，或调高 OUROBOROS_MAX_STEPS / OUROBOROS_TURN_TIMEOUT_MS / OUROBOROS_TURN_MAX_TOKENS / OUROBOROS_MAX_TURN_COST_USD。`);
+        errToChat(`本轮已停止：${postLimit}。可简化任务、拆分步骤，或调高 ORBLOOP_MAX_STEPS / ORBLOOP_TURN_TIMEOUT_MS / ORBLOOP_TURN_MAX_TOKENS / ORBLOOP_MAX_TURN_COST_USD。`);
         break;
       }
 
@@ -889,7 +889,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         turn,
         saveSessionState,
       });
-      // Explicit completion: the model called ouroboros:finish_task. End the
+      // Explicit completion: the model called orbloop:finish_task. End the
       // turn now instead of spending another LLM call guessing from text.
       if (turn.finishRequested) {
         cleanExit = true;
@@ -970,7 +970,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 // ---- Session Save / run-state wrappers (implementation: session/persist.ts) ----
 export function saveSessionState(quiet = false){
   persistSessionState(runtimeState);
-  if (!quiet) ln(`${A.D}Saved · ourob continue ${runtimeState.sessionId}${A.R}\n`);
+  if (!quiet) ln(`${A.D}Saved · orbloop continue ${runtimeState.sessionId}${A.R}\n`);
 }
 
 function applyRunState(sid: string): void {
@@ -1052,8 +1052,8 @@ async function main():Promise<void>{
     if(fexists(dir)){const{readdirSync:ls}=await import("node:fs");const items=ls(dir).filter((d:any)=>fexists(join(dir,d,"meta.json"))).sort().reverse().slice(0,20);
       console.log(`\n  Recent sessions (${items.length}):\n`);
       for(const s of items){try{const m=JSON.parse(readFileSync(join(dir,s,"meta.json"),"utf-8"));const hasState=fexists(join(dir,s,"session-state.json"));console.log(`  ${s}  │  ${m.createdAt?.slice(0,19)||"?"}  │  ${hasState?"💾 resumable":"📄 transcript"}`);}catch{console.log(`  ${s}`);}}
-      console.log(`\n  Continue: ourob continue <session-id>   (same session: transcript + memory + goal)`);
-      console.log(`  Reopen:   ourob resume <session-id>     (history in a new session)\n`);
+      console.log(`\n  Continue: orbloop continue <session-id>   (same session: transcript + memory + goal)`);
+      console.log(`  Reopen:   orbloop resume <session-id>     (history in a new session)\n`);
     }else{console.log("  No sessions found.");}
     process.exit(0);
   }
@@ -1078,9 +1078,9 @@ async function main():Promise<void>{
   if(cliArg==="send"&&process.argv[3]&&process.argv[4]){
     const target=process.argv[3];
     const text=process.argv.slice(4).join(" ");
-    const name=process.env["OUROBOROS_INSTANCE_NAME"]||"cli";
-    const dev=process.env["OUROBOROS_DEVICE"]||hostname();
-    const ib=new Inbox({sessionId:"ourob-cli",name,device:dev});
+    const name=process.env["ORBLOOP_INSTANCE_NAME"]||"cli";
+    const dev=process.env["ORBLOOP_DEVICE"]||hostname();
+    const ib=new Inbox({sessionId:"orbloop-cli",name,device:dev});
     const r=ib.send(target,text);
     if(r.ok) console.log(`  ✓ Sent to ${target}`);
     else console.log(`  ✕ ${r.error}`);
@@ -1090,7 +1090,7 @@ async function main():Promise<void>{
   if(cliArg==="continue"){
     const r=resolveContinueTarget(process.argv[3]??"",dataPath("sessions"),dataPath("instances"));
     if(!r.ok||!r.id){console.error(`  ✕ ${r.error||"Cannot continue session"}`);process.exit(1);}
-    process.env.OUROBOROS_SESSION_ID=r.id;
+    process.env.ORBLOOP_SESSION_ID=r.id;
     console.log(`  Continuing session ${r.id} (same id/transcript/memory/plan)`);
   }
 
@@ -1107,13 +1107,13 @@ export function createBashSandbox(): BashSandbox {
 export async function bootstrap(): Promise<EngineHandle> {
   if (!ENGINE_MODE) {
     const figlet = await import("figlet");
-    let art = ""; try { art = figlet.default.textSync("OUROBOROS", { font: "Big" }); } catch { art = "OUROBOROS"; }
+    let art = ""; try { art = figlet.default.textSync("ORBLOOP", { font: "Big" }); } catch { art = "ORBLOOP"; }
     const lines = art.split("\n").filter((l: string) => l.trim());
     const colors = ["\x1b[35;1m", "\x1b[35;1m", "\x1b[36;1m", "\x1b[36;1m", "\x1b[34;1m", "\x1b[34;1m", "\x1b[35;1m", "\x1b[36;1m", "\x1b[34;1m"];
     const D = "\x1b[2m";
     for (let i = 0; i < lines.length; i++) ln(" " + colors[i % colors.length] + lines[i] + "\x1b[0m");
     ln(`${D}  ═══════════════════════════════════════════════════════════════  \x1b[0m`);
-    ln(`\x1b[35;1m  Ouroboros\x1b[0m ${D}v1.0 — The Agent OS\x1b[0m\n`);
+    ln(`\x1b[35;1m  Orbloop\x1b[0m ${D}v1.0 — The Agent OS\x1b[0m\n`);
   }
 
   runtimeState.services.config=loadConfig();
@@ -1153,19 +1153,19 @@ export async function bootstrap(): Promise<EngineHandle> {
   if(!runtimeState.services.provider){ln(`\x1b[31;1m  ✕ No LLM provider configured\x1b[0m\n`);process.exit(1);}
   const caps=detectCapabilities();const sess=initSession(runtimeState.services.config,caps,process.cwd());runtimeState.sessionId=sess.meta.sessionId;
   // ---- Multi-instance coordination (blackboard + inbox) ----
-  runtimeState.instanceName = process.env["OUROBOROS_INSTANCE_NAME"] || (runtimeState.services.config as any).coordination?.name || runtimeState.sessionId.slice(0, 8);
+  runtimeState.instanceName = process.env["ORBLOOP_INSTANCE_NAME"] || (runtimeState.services.config as any).coordination?.name || runtimeState.sessionId.slice(0, 8);
   // Owner identity: persist which desktop agent owns this session (agentId + its
   // display name) into meta.json — see stampOwnerMeta().
   stampOwnerMeta();
   // Durable role copy: stamp the desktop-passed role into meta.json, then load it
-  // back so persona falls back to it even when OUROBOROS_ROLE is absent (CLI /
+  // back so persona falls back to it even when ORBLOOP_ROLE is absent (CLI /
   // reopen-from-history) — see stampRoleMeta() / loadPersistentRole().
   stampRoleMeta();
   loadPersistentRole();
   // Restore this session's cumulative token spend so the budget dashboard's
   // cumulative column survives app restarts (see loadPersistentUsage).
   loadPersistentUsage();
-  const deviceName = process.env["OUROBOROS_DEVICE"] || hostname();
+  const deviceName = process.env["ORBLOOP_DEVICE"] || hostname();
   runtimeState.services.blackboard = new Blackboard(runtimeState.sessionId, { name: runtimeState.instanceName, device: deviceName });
   runtimeState.services.inbox = new Inbox({ sessionId: runtimeState.sessionId, name: runtimeState.instanceName, device: deviceName });
   try { runtimeState.services.inbox.pruneRead(); } catch  (e){ /* retention is best-effort */  reportError("repl", e); }
@@ -1204,16 +1204,16 @@ export async function bootstrap(): Promise<EngineHandle> {
   runtimeState.services.toolRegistry.registerAll(builtinTools);
   // Register claude-code namespace aliases for ecosystem compatibility
   for(const t of builtinTools){
-    if(t.fqn.startsWith("ouroboros:")) runtimeState.services.toolRegistry.register({...t,fqn:t.fqn.replace("ouroboros:","claude-code:"),source:"skill"as any});
+    if(t.fqn.startsWith("orbloop:")) runtimeState.services.toolRegistry.register({...t,fqn:t.fqn.replace("orbloop:","claude-code:"),source:"skill"as any});
   }
   // Patch placeholder tools (defined in builtin-tools.ts) with REPL state
   const patchT=(fqn:string,fn:any)=>{const t=runtimeState.services.toolRegistry.resolve(fqn);if(t)(t as any).execute=fn;};
-  patchT("ouroboros:load_skill",async(a:any)=>handleLoadSkill(a));
-  patchT("ouroboros:memory",async(a:any)=>{const op=a.operation as string||"search";const r:string[]=[];if(op==="search"||op==="recall"){const m=runtimeState.services.memoryStorage?.query((a.query as string)||"",(a.limit as number)||5)||[];r.push(...m.map((x:any)=>`[${x.confidence.replace(/_/g," ")}] ${x.fact}`));}if(op==="list"){const c=runtimeState.services.memoryStorage?.counts();r.push(`Working: ${c?.working||0}, Long-term: ${c?.longterm||0}`);}return{success:true,output:r.length>0?r.join("\n"):"No memories found."};});
-  patchT("ouroboros:plan_tasks",async(a:any)=>{const items=JSON.parse(a.tasks as string);runtimeState.todoList=items.map((t:any,i:number)=>({id:i+1,content:t.content||t,status:"pending"as const}));items.forEach((t:any,i:number)=>runtimeState.services.taskRegistry.createTask({taskId:String(i+1),description:t.content||t,expectedDeliverable:"summary" as any})); try{saveSessionState(true);}catch (e){ reportError("repl", e); }; try{emitEngine({type:"todo",todos:runtimeState.todoList.map(t=>({id:t.id,content:t.content,status:t.status}))});}catch (e){ reportError("repl", e); } return{success:true,output:`Plan: ${runtimeState.todoList.length} tasks.\n`+runtimeState.todoList.map(t=>`  ${t.id}. [ ] ${t.content}`).join("\n")};});
-  patchT("ouroboros:update_todo",async(a:any)=>{const id=a.id as number,st=a.status as string,t=runtimeState.todoList.find(x=>x.id===id);if(!t)return{success:false,output:"",error:`Task #${id} not found`};t.status=st as any;runtimeState.services.taskRegistry.updateStatus(String(id),st as any); try{saveSessionState(true);}catch (e){ reportError("repl", e); }; try{emitEngine({type:"todo",todos:runtimeState.todoList.map(tt=>({id:tt.id,content:tt.content,status:tt.status}))});}catch (e){ reportError("repl", e); } return{success:true,output:`${st==="completed"?"✓":"◉"} Task #${id}: ${t.content} → ${st}`};});
-  patchT("ouroboros:save_memory",async(a:any)=>{const s:any=(a.scope as string)||((a.category as string)==="user_preference"?"global":`project:${runtimeState.sessionId}`);const m=runtimeState.services.memoryStorage.write({fact:a.fact as string,category:(a.category as any)||"general",scope:s,source:{agentId:"coordinator",sessionId: runtimeState.sessionId},confidence:"auto_high"} as any);runtimeState.services.memoryStorage.flushToDisk();return{success:true,output:`Saved: [${m.category}] ${m.fact}`};});
-  patchT("ouroboros:correct_memory",async(a:any)=>{const n=runtimeState.services.memoryStorage.forget(a.old_pattern as string);runtimeState.services.memoryStorage.write({fact:a.corrected_fact as string,category:"correction",scope:`project:${runtimeState.sessionId}`,source:{agentId:"coordinator",sessionId: runtimeState.sessionId},confidence:"auto_high"} as any);runtimeState.services.memoryStorage.flushToDisk();return{success:true,output:`Corrected: removed ${n} old memories, saved new fact.`};});
+  patchT("orbloop:load_skill",async(a:any)=>handleLoadSkill(a));
+  patchT("orbloop:memory",async(a:any)=>{const op=a.operation as string||"search";const r:string[]=[];if(op==="search"||op==="recall"){const m=runtimeState.services.memoryStorage?.query((a.query as string)||"",(a.limit as number)||5)||[];r.push(...m.map((x:any)=>`[${x.confidence.replace(/_/g," ")}] ${x.fact}`));}if(op==="list"){const c=runtimeState.services.memoryStorage?.counts();r.push(`Working: ${c?.working||0}, Long-term: ${c?.longterm||0}`);}return{success:true,output:r.length>0?r.join("\n"):"No memories found."};});
+  patchT("orbloop:plan_tasks",async(a:any)=>{const items=JSON.parse(a.tasks as string);runtimeState.todoList=items.map((t:any,i:number)=>({id:i+1,content:t.content||t,status:"pending"as const}));items.forEach((t:any,i:number)=>runtimeState.services.taskRegistry.createTask({taskId:String(i+1),description:t.content||t,expectedDeliverable:"summary" as any})); try{saveSessionState(true);}catch (e){ reportError("repl", e); }; try{emitEngine({type:"todo",todos:runtimeState.todoList.map(t=>({id:t.id,content:t.content,status:t.status}))});}catch (e){ reportError("repl", e); } return{success:true,output:`Plan: ${runtimeState.todoList.length} tasks.\n`+runtimeState.todoList.map(t=>`  ${t.id}. [ ] ${t.content}`).join("\n")};});
+  patchT("orbloop:update_todo",async(a:any)=>{const id=a.id as number,st=a.status as string,t=runtimeState.todoList.find(x=>x.id===id);if(!t)return{success:false,output:"",error:`Task #${id} not found`};t.status=st as any;runtimeState.services.taskRegistry.updateStatus(String(id),st as any); try{saveSessionState(true);}catch (e){ reportError("repl", e); }; try{emitEngine({type:"todo",todos:runtimeState.todoList.map(tt=>({id:tt.id,content:tt.content,status:tt.status}))});}catch (e){ reportError("repl", e); } return{success:true,output:`${st==="completed"?"✓":"◉"} Task #${id}: ${t.content} → ${st}`};});
+  patchT("orbloop:save_memory",async(a:any)=>{const s:any=(a.scope as string)||((a.category as string)==="user_preference"?"global":`project:${runtimeState.sessionId}`);const m=runtimeState.services.memoryStorage.write({fact:a.fact as string,category:(a.category as any)||"general",scope:s,source:{agentId:"coordinator",sessionId: runtimeState.sessionId},confidence:"auto_high"} as any);runtimeState.services.memoryStorage.flushToDisk();return{success:true,output:`Saved: [${m.category}] ${m.fact}`};});
+  patchT("orbloop:correct_memory",async(a:any)=>{const n=runtimeState.services.memoryStorage.forget(a.old_pattern as string);runtimeState.services.memoryStorage.write({fact:a.corrected_fact as string,category:"correction",scope:`project:${runtimeState.sessionId}`,source:{agentId:"coordinator",sessionId: runtimeState.sessionId},confidence:"auto_high"} as any);runtimeState.services.memoryStorage.flushToDisk();return{success:true,output:`Corrected: removed ${n} old memories, saved new fact.`};});
   // Workspace write gate (P1-D): system paths hard-blocked; out-of-workspace → permission prompt.
   const writeGate = async (p: string): Promise<string | null> => {
     const sys = isSystemWriteBlocked(p);
@@ -1222,7 +1222,7 @@ export async function bootstrap(): Promise<EngineHandle> {
     const ok = runtimeState.services._mainRl ? await askPermissionLocked("write_outside_workspace", { path: p }, runtimeState.services._mainRl) : false;
     return ok ? null : `Denied: outside workspace — ${p}`;
   };
-  patchT("ouroboros:write", async (a: any) => {
+  patchT("orbloop:write", async (a: any) => {
     const block = await writeGate(a.path as string);
     if (block) return { success: false, output: "", error: block };
     try {
@@ -1234,7 +1234,7 @@ export async function bootstrap(): Promise<EngineHandle> {
       return { success: true, output: `Written ${size}B to ${a.path}\nPreview:\n${preview}`, modifiedFiles: [a.path as string] };
     } catch (e: any) { return { success: false, output: "", error: e.message }; }
   });
-  patchT("ouroboros:mkdir", async (a: any) => {
+  patchT("orbloop:mkdir", async (a: any) => {
     const block = await writeGate(a.path as string);
     if (block) return { success: false, output: "", error: block };
     try {
@@ -1280,16 +1280,16 @@ export async function bootstrap(): Promise<EngineHandle> {
     },
     systemPromptFor: workerSystemPrompt,
   });
-  patchT("ouroboros:delegate", async (a: any) => {
+  patchT("orbloop:delegate", async (a: any) => {
     const task = (a.task as string) || "";
     if (!task) return { success: false, output: "", error: "Provide a task." };
     const extra = ((a.tools as string) || "").split(",").map((s: string) => s.trim()).filter(Boolean);
     const ticketId = runtimeState.services.subtaskRegistry!.spawn(task, extra);
     syncSubtasks();
     try{emitEngine({type:"subtask",subtasks:runtimeState.services.subtaskRegistry!.listAll().map(subtaskToNode)});}catch (e){ reportError("repl", e); }
-    return { success: true, output: `Delegated → ticket ${ticketId}\nContinue your main work; check back with ouroboros_poll(ticketId="${ticketId}") or ouroboros_subtasks.` };
+    return { success: true, output: `Delegated → ticket ${ticketId}\nContinue your main work; check back with orbloop_poll(ticketId="${ticketId}") or orbloop_subtasks.` };
   });
-  patchT("ouroboros:poll", async (a: any) => {
+  patchT("orbloop:poll", async (a: any) => {
     const s = runtimeState.services.subtaskRegistry!.poll((a.ticketId as string) || "");
     if (!s) return { success: false, output: "", error: `Unknown ticket: ${a.ticketId}` };
     const secs = s.completedAt ? ((s.completedAt - s.startedAt) / 1000).toFixed(0) : Math.round((Date.now() - s.startedAt) / 1000);
@@ -1299,24 +1299,24 @@ export async function bootstrap(): Promise<EngineHandle> {
     try{emitEngine({type:"subtask",subtasks:runtimeState.services.subtaskRegistry!.listAll().map(subtaskToNode)});}catch (e){ reportError("repl", e); }
     return { success: true, output: out };
   });
-  patchT("ouroboros:subtasks", async () => {
+  patchT("orbloop:subtasks", async () => {
     const running = runtimeState.services.subtaskRegistry!.listRunning();
     if (running.length === 0) return { success: true, output: "No running subtasks." };
     return { success: true, output: running.map(s => `- ${s.ticketId}: ${s.task.slice(0, 60)} (${Math.round((Date.now() - s.startedAt) / 1000)}s)`).join("\n") };
   });
-  // Wrap ouroboros:notify so urgent/autonomous alerts ALSO surface as an engine
+  // Wrap orbloop:notify so urgent/autonomous alerts ALSO surface as an engine
   // event → the desktop shows a WeChat-style unread dot + chime. The original OS
   // toast (PowerShell/osascript/notify-send) is preserved untouched — this only
   // adds an event on top.
   {
-    const notifyOrig = runtimeState.services.toolRegistry.resolve("ouroboros:notify")?.execute as ((a: any) => Promise<any>) | undefined;
-    patchT("ouroboros:notify", async (a: any) => {
+    const notifyOrig = runtimeState.services.toolRegistry.resolve("orbloop:notify")?.execute as ((a: any) => Promise<any>) | undefined;
+    patchT("orbloop:notify", async (a: any) => {
       const r = notifyOrig ? await notifyOrig(a) : { success: false, output: "", error: "notify unavailable" };
       try { emitEngine({ type: "notify", message: String(a?.message ?? "") }); } catch  (e){ /* notify must never break */  reportError("repl", e); }
       return r;
     });
   }
-  patchT("ouroboros:send_message", async (a: any) => {
+  patchT("orbloop:send_message", async (a: any) => {
     if (!runtimeState.services.inbox) return { success: false, output: "", error: "Coordination not initialized." };
     const target = String(a.target || "").trim();
     const message = String(a.message || "").trim();
@@ -1329,7 +1329,7 @@ export async function bootstrap(): Promise<EngineHandle> {
     }
     return r.ok ? { success: true, output: `Message sent to ${target} (${kind}).` } : { success: false, output: "", error: r.error || "send failed" };
   });
-  patchT("ouroboros:ask", handleAskTool);
+  patchT("orbloop:ask", handleAskTool);
   // ask_user: block until the human answers a modal question (desktop engine child).
   // The delegate is wired by engine.ts; no delegate (plain CLI / test seam without
   // an engine) → graceful error so the model proceeds on its own instead of hanging.
@@ -1337,7 +1337,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   // builtin definitions and never share this execute reference.
   const askUserToolExec = async (a: any): Promise<any> => {
     if (!runtimeState.services.askUserDelegate) {
-      return { success: false, output: "", error: "当前环境无法向用户弹窗提问（ask_user 仅在桌面端可用）。请基于已有信息自行决策推进，必要时改用 ouroboros:notify 提醒用户。" };
+      return { success: false, output: "", error: "当前环境无法向用户弹窗提问（ask_user 仅在桌面端可用）。请基于已有信息自行决策推进，必要时改用 orbloop:notify 提醒用户。" };
     }
     let questions: AskUserQuestion[];
     try { questions = normalizeAskQuestions(a?.questions ?? a); }
@@ -1357,9 +1357,9 @@ export async function bootstrap(): Promise<EngineHandle> {
     const lines = outcome.answers.map((ans: AskUserAnswer) => `- ${ans.id}: ${ans.answer}`).join("\n");
     return { success: true, output: `用户对提问的回答：\n${lines}\n\n请据此继续。` };
   };
-  patchT("ouroboros:ask_user", askUserToolExec);
+  patchT("orbloop:ask_user", askUserToolExec);
   patchT("claude-code:ask_user", askUserToolExec);
-  patchT("ouroboros:instances", async () => {
+  patchT("orbloop:instances", async () => {
     if (!runtimeState.services.blackboard) return { success: false, output: "", error: "Coordination not initialized." };
     // Same group-visibility gate the old injected Active Instances list enforced:
     // a restricted group agent only sees its own group's instances; ungrouped
@@ -1376,8 +1376,8 @@ export async function bootstrap(): Promise<EngineHandle> {
     });
     return { success: true, output: lines.join("\n") };
   });
-  patchT("ouroboros:group_report", async (a: any) => handleGroupReport(a));
-  patchT("ouroboros:groups", async () => {
+  patchT("orbloop:group_report", async (a: any) => handleGroupReport(a));
+  patchT("orbloop:groups", async () => {
     const all = groups.listGroups();
     if (all.length === 0) return { success: true, output: "No agent groups exist yet." };
     const me = runtimeState.services.myGroupContext;
@@ -1387,7 +1387,7 @@ export async function bootstrap(): Promise<EngineHandle> {
     });
     return { success: true, output: lines.join("\n") };
   });
-  patchT("ouroboros:group_inspect", async (a: any) => {
+  patchT("orbloop:group_inspect", async (a: any) => {
     const gid = String(a.groupId || "").trim();
     if (!groups.GROUP_ID_RE.test(gid)) return { success: false, output: "", error: `Invalid group id: "${gid}"` };
     const g = groups.getGroup(gid);
@@ -1420,7 +1420,7 @@ export async function bootstrap(): Promise<EngineHandle> {
     onDelegate: realOnDelegate,
     onRender: (t) => { ln(`  ${A.D}${t}${A.R}`); },
   });
-  patchT("ouroboros:run_recipe", async (a: any) => {
+  patchT("orbloop:run_recipe", async (a: any) => {
     const trigger = (a.recipe as string) || "";
     // Reload so a workflow the user just built (desktop 自建) is runnable right away.
     try { runtimeState.services.workflowRegistry?.reload(process.cwd()); } catch  (e){ /* never break a run */  reportError("repl", e); }
@@ -1569,7 +1569,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   const cliArgs = process.argv.slice(2);
   const isContinue = cliArgs[0] === "continue";
   if ((cliArgs[0] === "resume" || isContinue) && cliArgs[1]) {
-    let rid = isContinue ? (process.env.OUROBOROS_SESSION_ID || cliArgs[1]) : cliArgs[1];
+    let rid = isContinue ? (process.env.ORBLOOP_SESSION_ID || cliArgs[1]) : cliArgs[1];
     const sessionsDir = dataPath("sessions");
     // If partial ID, find full match
     if (!fexists(join(sessionsDir, rid, "meta.json"))) {
@@ -1644,7 +1644,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   // mode (also avoids a network round-trip on every engine child boot).
   if (!ENGINE_MODE) {
     try {
-      const resp = await fetch("https://api.github.com/repos/zhi-zhi-z/ouroboros-agent/releases/latest", { signal: AbortSignal.timeout(5000) });
+      const resp = await fetch("https://api.github.com/repos/zhi-zhi-z/orbloop/releases/latest", { signal: AbortSignal.timeout(5000) });
       if (resp.ok) { const rj = await resp.json() as any; if (rj.tag_name && rj.tag_name !== `v${VERSION}`) ln(`${A.y}⚡ Update available: ${rj.tag_name}${A.R}`); }
     } catch  (e){ /* network unavailable */  reportError("repl", e); }
   }
@@ -1770,8 +1770,8 @@ function runRepl(): void {
             statText = execSync(`git diff --cached --stat ${nullDev}`, { encoding: "utf-8", timeout: 5000, shell: true as any }).trim();
             diffText = execSync(`git diff --cached ${nullDev}`, { encoding: "utf-8", timeout: 5000, shell: true as any }).trim();
           } catch  (e){ /* empty diff */  reportError("repl", e); }
-          gitExecRetry(`git commit -m "[ouroboros] ${summary}" ${nullDev}`);
-          ln(`  ${A.g}git: committed${A.R} ${A.D}[ouroboros] ${summary}${A.R}`);
+          gitExecRetry(`git commit -m "[orbloop] ${summary}" ${nullDev}`);
+          ln(`  ${A.g}git: committed${A.R} ${A.D}[orbloop] ${summary}${A.R}`);
           // Change report: file list + colored +/- sample lines
           const statLines = statText.split("\n").filter(l => /^\S.*\|\s+\d+/.test(l));
           for (const sl of statLines.slice(0, 6)) {
@@ -1827,24 +1827,24 @@ function runRepl(): void {
     saveSessionAndExit();
   });
 }
-// Boot only when run directly. OUROBOROS_TEST also skips boot so tests can
+// Boot only when run directly. ORBLOOP_TEST also skips boot so tests can
 // import this module and drive queryLoop through the seam below. Under
-// OUROBOROS_ENGINE the desktop child entry (src/engine.ts) drives bootstrap
+// ORBLOOP_ENGINE the desktop child entry (src/engine.ts) drives bootstrap
 // itself — running repl.ts under ENGINE=1 is a mistake, so say so instead of
 // silently hanging.
-if (process.env.OUROBOROS_ENGINE === "1") {
-  if (process.env.OUROBOROS_TEST !== "1" && process.env.OUROBOROS_EMBEDDED !== "1") {
-    process.stderr.write("OUROBOROS_ENGINE=1: use 'npx tsx src/engine.ts' as the engine entry point\n");
+if (process.env.ORBLOOP_ENGINE === "1") {
+  if (process.env.ORBLOOP_TEST !== "1" && process.env.ORBLOOP_EMBEDDED !== "1") {
+    process.stderr.write("ORBLOOP_ENGINE=1: use 'npx tsx src/engine.ts' as the engine entry point\n");
   }
-} else if (process.env.OUROBOROS_TEST !== "1" && process.env.OUROBOROS_NO_BOOT !== "1") {
+} else if (process.env.ORBLOOP_TEST !== "1" && process.env.ORBLOOP_NO_BOOT !== "1") {
   main().catch(e=>{console.error(A.r+"Fatal:"+A.R,e);process.exit(1);});
 }
 
-// ---- Test seam (OUROBOROS_TEST=1) ----
+// ---- Test seam (ORBLOOP_TEST=1) ----
 // Exposes the loop internals so tests/loop.test.ts can inject a fake provider
 // + tools and drive the REAL queryLoop. Production behavior is unchanged.
-if (process.env.OUROBOROS_TEST === "1") {
-  (globalThis as any).__ouroborosTest = {
+if (process.env.ORBLOOP_TEST === "1") {
+  (globalThis as any).__orbloopTest = {
     queryLoop,
     state() { return runtimeState; },
     resetRuntimeState() { Object.assign(runtimeState, createRuntimeState()); return runtimeState; },

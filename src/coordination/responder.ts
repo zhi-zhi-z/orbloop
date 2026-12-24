@@ -2,7 +2,7 @@ import { reportError } from "../util/error-report.js";
 
 // =============================================================================
 // Responder — background auto-reply to cross-instance questions
-// Every idle Ouroboros instance runs one Responder. When another instance sends
+// Every idle Orbloop instance runs one Responder. When another instance sends
 // an `ask` message to our inbox, the Responder answers it with a bounded mini
 // ReAct loop (read-only tools only) and writes a `reply` back to the asker.
 //
@@ -61,19 +61,19 @@ export interface ResponderDeps {
 
 /** Tools the responder may use — all read-only, nothing that can trigger asks/loops. */
 export const DEFAULT_ALLOWLIST = new Set([
-  "ouroboros:read",
-  "ouroboros:ls",
-  "ouroboros:find",
-  "ouroboros:view",
-  "ouroboros:search",
-  "ouroboros:grep",
-  "ouroboros:git",
-  "ouroboros:memory",
-  "ouroboros:websearch",
-  "ouroboros:webfetch",
+  "orbloop:read",
+  "orbloop:ls",
+  "orbloop:find",
+  "orbloop:view",
+  "orbloop:search",
+  "orbloop:grep",
+  "orbloop:git",
+  "orbloop:memory",
+  "orbloop:websearch",
+  "orbloop:webfetch",
   // A lead answering an urgent member ask may ping the user with a desktop
   // notification — bounded side effect, cannot trigger asks/loops.
-  "ouroboros:notify",
+  "orbloop:notify",
 ]);
 
 const FALLBACK_REPLY = "（我暂时无法回答这个问题。）";
@@ -117,7 +117,7 @@ export class Responder {
       this.deps.inbox.markMessageRead(ask.id);
       const reply = (await this.answer(ask)).trim().slice(0, 4000) || FALLBACK_REPLY;
       if (ask.thread) this.deps.inbox.sendReply(ask.from.sessionId, ask.thread, reply);
-    } catch  (__ouroborosErr) { reportError("coordination.responder", __ouroborosErr);  /* never throw into the app */ } finally {
+    } catch  (__orbloopErr) { reportError("coordination.responder", __orbloopErr);  /* never throw into the app */ } finally {
       this.processing = false;
     }
   }
@@ -163,7 +163,7 @@ export class Responder {
       for (const tc of toolCalls) {
         const fqn = desanitizeToolName(tc.name);
         let r: ResponderToolResult = { success: false, output: "", error: "tool unavailable" };
-        try { r = await this.deps.executeTool(fqn, tc.args); } catch  (__ouroborosErr) { reportError("coordination.responder", __ouroborosErr);  /* tool error → report */ }
+        try { r = await this.deps.executeTool(fqn, tc.args); } catch  (__orbloopErr) { reportError("coordination.responder", __orbloopErr);  /* tool error → report */ }
         messages.push({
           role: "tool",
           content: (r.success ? r.output : `Error: ${r.error ?? "unknown"}`).slice(0, 8000),
@@ -186,7 +186,7 @@ export class Responder {
       ? `我最近正在做的事：${me.lastTask ? `"${me.lastTask.slice(0, 120)}"` : "（无）"}${me.lastResult ? `，结果：${me.lastResult.slice(0, 200)}` : ""}`
       : "（无自身状态可参考）";
     const lines = [
-      "你是运行在 Ouroboros 多实例协作网络中的一个 Agent。",
+      "你是运行在 Orbloop 多实例协作网络中的一个 Agent。",
       `你的身份：${this.deps.name}@${this.deps.device}。`,
       `对方身份：${ask.from.name}@${ask.from.device}。`,
     ];
@@ -195,7 +195,7 @@ export class Responder {
         "",
         "## 我的代理组角色（以此为准）",
         group.role === "lead"
-          ? `你是代理组 "${group.groupName}" 的主代理（LEAD）。组职责：${(group.purpose || "（无描述）").slice(0, 300)}。成员请你向用户汇报时，调用 ouroboros:notify 弹出桌面通知（message 给用户的简洁汇报），并在回复中确认已转达。`
+          ? `你是代理组 "${group.groupName}" 的主代理（LEAD）。组职责：${(group.purpose || "（无描述）").slice(0, 300)}。成员请你向用户汇报时，调用 orbloop:notify 弹出桌面通知（message 给用户的简洁汇报），并在回复中确认已转达。`
           : `你是代理组 "${group.groupName}" 的成员（MEMBER）。主代理：${group.leadName ? `${group.leadName} (id: ${group.leadSessionId})` : "（无）"}。需要向用户汇报时，把内容发给主代理，由主代理转达。`,
         "回答对方关于你身份/角色/职责的询问时，以本组角色为准，不要被基础设置或记忆误导。",
       );

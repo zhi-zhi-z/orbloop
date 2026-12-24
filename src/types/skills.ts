@@ -1,5 +1,5 @@
 // =============================================================================
-// Ouroboros Skill Registry Types — Adapter interface & skill discovery
+// Orbloop Skill Registry Types — Adapter interface & skill discovery
 // =============================================================================
 
 import type { AgentContract } from "./agents.js";

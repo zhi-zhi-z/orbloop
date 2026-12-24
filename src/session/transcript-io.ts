@@ -12,7 +12,7 @@ import { reportError } from "../util/error-report.js";
 // =============================================================================
 
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
-import type { OuroborosEvent } from "../types/events.js";
+import type { OrbloopEvent } from "../types/events.js";
 
 /** Files larger than this use bounded head/tail (summary) or tail (replay) reads. */
 export const TRANSCRIPT_LARGE_BYTES = 2 * 1024 * 1024;
@@ -21,13 +21,13 @@ export const TRANSCRIPT_SUMMARY_EDGE_BYTES = 128 * 1024;
 /** Default tail window for replay when a transcript is huge. */
 export const TRANSCRIPT_REPLAY_TAIL_BYTES = 4 * 1024 * 1024;
 /** Test/tuning override for the replay tail window (bytes). */
-export const TRANSCRIPT_TAIL_ENV = "OUROBOROS_TRANSCRIPT_TAIL_BYTES";
+export const TRANSCRIPT_TAIL_ENV = "ORBLOOP_TRANSCRIPT_TAIL_BYTES";
 
 const MIN_TAIL_BYTES = 256;
 const COUNT_CHUNK_BYTES = 1024 * 1024;
 
 export interface TranscriptReadResult {
-  events: OuroborosEvent[];
+  events: OrbloopEvent[];
   truncated: boolean;
   totalBytes: number;
   readBytes: number;
@@ -42,11 +42,11 @@ function getReplayTailBytes(): number {
   return Number.isFinite(n) && n >= MIN_TAIL_BYTES ? n : TRANSCRIPT_REPLAY_TAIL_BYTES;
 }
 
-function parseJsonl(raw: string): OuroborosEvent[] {
-  const events: OuroborosEvent[] = [];
+function parseJsonl(raw: string): OrbloopEvent[] {
+  const events: OrbloopEvent[] = [];
   for (const line of raw.split("\n")) {
     if (!line.trim()) continue;
-    try { events.push(JSON.parse(line) as OuroborosEvent); } catch  (__ouroborosErr) { reportError("session.transcript-io", __ouroborosErr);  /* skip malformed line */ }
+    try { events.push(JSON.parse(line) as OrbloopEvent); } catch  (__orbloopErr) { reportError("session.transcript-io", __orbloopErr);  /* skip malformed line */ }
   }
   return events;
 }
@@ -98,7 +98,7 @@ export function readTranscriptBounded(
         const prev = Buffer.allocUnsafe(1);
         const pn = readSync(fd, prev, 0, 1, startOffset - 1);
         startsAtLineBoundary = pn === 1 && prev[0] === 0x0a;
-      } catch  (__ouroborosErr) { reportError("session.transcript-io", __ouroborosErr);  /* fall back to skipping the first newline */ }
+      } catch  (__orbloopErr) { reportError("session.transcript-io", __orbloopErr);  /* fall back to skipping the first newline */ }
     }
     const nl = chunk.indexOf(0x0a);
     const start = startsAtLineBoundary ? 0 : (nl >= 0 ? nl + 1 : chunk.length);
@@ -114,7 +114,7 @@ export function readTranscriptBounded(
   } catch {
     return { ...empty, totalBytes: total };
   } finally {
-    if (fd !== null) { try { closeSync(fd); } catch  (__ouroborosErr) { reportError("session.transcript-io", __ouroborosErr);  /* ignore */ } }
+    if (fd !== null) { try { closeSync(fd); } catch  (__orbloopErr) { reportError("session.transcript-io", __orbloopErr);  /* ignore */ } }
   }
 }
 
@@ -148,7 +148,7 @@ export function countTranscriptLines(path: string): number {
       if (lastByte !== -1 && lastByte !== 0x0a) count++;
       return count;
     } finally {
-      try { closeSync(fd); } catch  (__ouroborosErr) { reportError("session.transcript-io", __ouroborosErr);  /* ignore */ }
+      try { closeSync(fd); } catch  (__orbloopErr) { reportError("session.transcript-io", __orbloopErr);  /* ignore */ }
     }
   } catch {
     return 0;

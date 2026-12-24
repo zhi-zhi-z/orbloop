@@ -1,5 +1,5 @@
 // =============================================================================
-// Ouroboros Event System — The nervous system contract (Phase 2 extended)
+// Orbloop Event System — The nervous system contract (Phase 2 extended)
 // =============================================================================
 
 /** All event type literals used on the bus */
@@ -357,7 +357,7 @@ interface VirtualizationBlockedEvent extends BaseEvent {
 
 // ---- Discriminated union ----------------------------------------------------
 
-export type OuroborosEvent =
+export type OrbloopEvent =
   | UserInputEvent
   | LlmChunkEvent
   | LlmResponseCompleteEvent
@@ -393,4 +393,4 @@ export type OuroborosEvent =
   | McpServerDisconnectedEvent
   | VirtualizationBlockedEvent;
 
-type EventHandler<T extends OuroborosEvent = OuroborosEvent> = (event: T) => void | Promise<void>;
+type EventHandler<T extends OrbloopEvent = OrbloopEvent> = (event: T) => void | Promise<void>;

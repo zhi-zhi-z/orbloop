@@ -13,11 +13,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryStorage } from "../src/memory/storage.js";
 
-process.env.OUROBOROS_DATA_HOME = mkdtempSync(join(tmpdir(), "ouro-migrate-"));
+process.env.ORBLOOP_DATA_HOME = mkdtempSync(join(tmpdir(), "ouro-migrate-"));
 
 function projectMemDir(project: string): string {
   const hash = createHash("md5").update(project).digest("hex").slice(0, 16);
-  return join(process.env.OUROBOROS_DATA_HOME!, "memory", "projects", hash);
+  return join(process.env.ORBLOOP_DATA_HOME!, "memory", "projects", hash);
 }
 
 function entity(id: string, fact: string, scope: string, sessionId: string) {
@@ -48,7 +48,7 @@ function seedLegacy(project: string): string {
 }
 
 test("migrate: dry-run reports groups but writes nothing", () => {
-  const project = join(process.env.OUROBOROS_DATA_HOME!, "proj-dry");
+  const project = join(process.env.ORBLOOP_DATA_HOME!, "proj-dry");
   const dir = seedLegacy(project);
   const storage = new MemoryStorage(project, "s1");
 
@@ -63,7 +63,7 @@ test("migrate: dry-run reports groups but writes nothing", () => {
 });
 
 test("migrate: apply splits by session, tombstones ids, and is idempotent", () => {
-  const project = join(process.env.OUROBOROS_DATA_HOME!, "proj-apply");
+  const project = join(process.env.ORBLOOP_DATA_HOME!, "proj-apply");
   const dir = seedLegacy(project);
   const storage = new MemoryStorage(project, "s1");
 
@@ -91,7 +91,7 @@ test("migrate: apply splits by session, tombstones ids, and is idempotent", () =
 });
 
 test("migrate: two storages that loaded stale tombstones do not clobber each other", () => {
-  const project = join(process.env.OUROBOROS_DATA_HOME!, "proj-concurrent");
+  const project = join(process.env.ORBLOOP_DATA_HOME!, "proj-concurrent");
   const dir = seedLegacy(project);
   // Both instances are created BEFORE any migration (stale caches), like two
   // agents running --apply at nearly the same time.
@@ -109,7 +109,7 @@ test("migrate: two storages that loaded stale tombstones do not clobber each oth
 });
 
 test("migrate: a fact already present in the target is still tombstoned in legacy", () => {
-  const project = join(process.env.OUROBOROS_DATA_HOME!, "proj-preexisting");
+  const project = join(process.env.ORBLOOP_DATA_HOME!, "proj-preexisting");
   const dir = seedLegacy(project);
   const targetDir = join(dir, "sessions", "s1");
   mkdirSync(targetDir, { recursive: true });
@@ -131,7 +131,7 @@ test("migrate: a fact already present in the target is still tombstoned in legac
 });
 
 test("rollback: restores legacy, removes migrated session facts, clears tombstones", () => {
-  const project = join(process.env.OUROBOROS_DATA_HOME!, "proj-rollback");
+  const project = join(process.env.ORBLOOP_DATA_HOME!, "proj-rollback");
   const dir = seedLegacy(project);
   const storage = new MemoryStorage(project, "s1");
   const applied = storage.migrateLegacy(true);

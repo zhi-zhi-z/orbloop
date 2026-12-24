@@ -114,8 +114,8 @@ export function truncateToolResult(
  * Auto-detect the kind of tool output based on tool FQN.
  */
 export function detectResultKind(toolFqn: string): "file" | "command" | "list" | "generic" {
-  // Live tool messages carry the FQN ("ouroboros:read") while provider-facing
-  // names use underscores ("ouroboros_read"). Normalize both so kind detection
+  // Live tool messages carry the FQN ("orbloop:read") while provider-facing
+  // names use underscores ("orbloop_read"). Normalize both so kind detection
   // does not silently fall through to "generic" for every real tool call.
   const fqn = String(toolFqn ?? "").replace(/_/g, ":");
   if (fqn.includes(":read") || fqn.includes(":cat")) return "file";
@@ -379,7 +379,7 @@ function applyLayer1(messages: FormattedMessage[], offloadDir?: string): Layer1O
         mkdirSync(offloadDir, { recursive: true });
         writeFileSync(blobPath, msg.content, "utf-8");
         content += `\n\n[完整输出已保存至 ${blobPath}]`;
-      } catch  (__ouroborosErr) { reportError("context.compressor", __ouroborosErr);  /* offload is best-effort — never break compression */ }
+      } catch  (__orbloopErr) { reportError("context.compressor", __orbloopErr);  /* offload is best-effort — never break compression */ }
     }
     return { ...msg, content };
   });
@@ -793,7 +793,7 @@ function archiveOriginalMessages(messages: FormattedMessage[]): void {
       JSON.stringify({ archivedAt: Date.now(), messageCount: messages.length, messages }) + "\n",
       "utf-8",
     );
-  } catch  (__ouroborosErr) { reportError("context.compressor", __ouroborosErr); 
+  } catch  (__orbloopErr) { reportError("context.compressor", __orbloopErr); 
     /* archival is best-effort — compaction must still proceed */
   }
 }

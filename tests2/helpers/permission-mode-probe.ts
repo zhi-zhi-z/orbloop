@@ -4,7 +4,7 @@
 
 import { bootstrap } from "../../src/repl.js";
 
-const tools = (process.argv[2] || "ouroboros:write").split(",").filter(Boolean);
+const tools = (process.argv[2] || "orbloop:write").split(",").filter(Boolean);
 const results: string[] = [];
 
 function toolDef(fqn: string): any {
@@ -28,14 +28,14 @@ const fakeMemory = { query: () => [], write: () => {}, flushToDisk: () => {}, co
 
 try {
   await bootstrap();
-  const seam = (globalThis as any).__ouroborosTest;
+  const seam = (globalThis as any).__orbloopTest;
   if (!seam) throw new Error("test seam missing");
 
   for (const fqn of tools) {
     const executed: string[] = [];
     let i = 0;
     const steps = [
-      toolStep("probe-t1", fqn, fqn === "ouroboros:bash" ? { command: "echo hi" } : { path: "probe.txt", content: "probe" }),
+      toolStep("probe-t1", fqn, fqn === "orbloop:bash" ? { command: "echo hi" } : { path: "probe.txt", content: "probe" }),
       answer("done"),
     ];
     const provider = { call: () => steps[Math.min(i++, steps.length - 1)]() };

@@ -22,7 +22,7 @@ export function actualPort(server: Server, fallback: number): number {
 
 /**
  * Start `server` on `preferredPort`. If that port is taken (EADDRINUSE — e.g. a
- * second Ouroboros instance), bind to an OS-assigned free port instead.
+ * second Orbloop instance), bind to an OS-assigned free port instead.
  * `opts.onPort(actualPort)` is invoked once the server is listening with the
  * REAL port. The error handler is removed on success so later runtime errors
  * still surface.

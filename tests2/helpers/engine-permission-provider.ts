@@ -12,8 +12,8 @@ export default {
         yield { type: "usage", totalTokens: 8, promptTokens: 5, completionTokens: 3 };
         return;
       }
-      yield { type: "tool_use_start", id: "perm-call-1", name: "ouroboros:write", index: 0 };
-      yield { type: "tool_use_stop", id: "perm-call-1", name: "ouroboros:write", parsedArgs: { path: "probe-perm.txt", content: "approved-by-desktop\n" }, rawArgs: "{}" };
+      yield { type: "tool_use_start", id: "perm-call-1", name: "orbloop:write", index: 0 };
+      yield { type: "tool_use_stop", id: "perm-call-1", name: "orbloop:write", parsedArgs: { path: "probe-perm.txt", content: "approved-by-desktop\n" }, rawArgs: "{}" };
     },
   },
 };

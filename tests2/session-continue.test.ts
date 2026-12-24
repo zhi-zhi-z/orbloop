@@ -1,5 +1,5 @@
 // =============================================================================
-// `ourob continue <id>` target resolution: full/unique-prefix ids + live-writer
+// `orbloop continue <id>` target resolution: full/unique-prefix ids + live-writer
 // guard (never let two processes append to one transcript).
 // =============================================================================
 

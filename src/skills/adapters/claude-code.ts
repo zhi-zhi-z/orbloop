@@ -22,7 +22,7 @@ export class ClaudeCodeAdapter implements SkillAdapter {
     try {
       if (!statSync(path).isDirectory()) return false;
       if (existsSync(join(path, "SKILL.md")) || existsSync(join(path, "CLAUDE.md"))) return true;
-      // A skills root (e.g. ~/.ouroboros/skills) holds namespace dirs such as
+      // A skills root (e.g. ~/.orbloop/skills) holds namespace dirs such as
       // claude-code/<name>/SKILL.md — recognize both the flat and namespace
       // layouts so the registry scans it.
       return readdirSync(path, { withFileTypes: true }).some((e) => {
@@ -58,7 +58,7 @@ export class ClaudeCodeAdapter implements SkillAdapter {
           // Namespace layout (skills/claude-code/<name>/SKILL.md): scan one
           // level deeper so installed Claude Code skills are discovered.
           let subEntries: any[] = [];
-          try { subEntries = readdirSync(join(path, entry.name), { withFileTypes: true }); } catch  (__ouroborosErr) { reportError("skills.adapters.claude-code", __ouroborosErr);  /* */ }
+          try { subEntries = readdirSync(join(path, entry.name), { withFileTypes: true }); } catch  (__orbloopErr) { reportError("skills.adapters.claude-code", __orbloopErr);  /* */ }
           for (const sub of subEntries) {
             if (!sub.isDirectory()) continue;
             const nested = join(path, entry.name, sub.name, "SKILL.md");
@@ -74,22 +74,22 @@ export class ClaudeCodeAdapter implements SkillAdapter {
             if (contract) contracts.push(contract);
           }
         }
-      } catch  (__ouroborosErr) { reportError("skills.adapters.claude-code", __ouroborosErr);  /* */ }
+      } catch  (__orbloopErr) { reportError("skills.adapters.claude-code", __orbloopErr);  /* */ }
 
       // 2. Scan for .yaml/.yml in the directory itself
       try {
         const yamlFiles = readdirSync(path).filter(f => f.endsWith(".yaml") || f.endsWith(".yml"));
         for (const file of yamlFiles) {
-          try { const c = this.parseAgentFile(join(path, file)); if (c) contracts.push(c); } catch  (__ouroborosErr) { reportError("skills.adapters.claude-code", __ouroborosErr);  /* */ }
+          try { const c = this.parseAgentFile(join(path, file)); if (c) contracts.push(c); } catch  (__orbloopErr) { reportError("skills.adapters.claude-code", __orbloopErr);  /* */ }
         }
-      } catch  (__ouroborosErr) { reportError("skills.adapters.claude-code", __ouroborosErr);  /* directory may have been deleted */ }
+      } catch  (__orbloopErr) { reportError("skills.adapters.claude-code", __orbloopErr);  /* directory may have been deleted */ }
 
       // 3. Also check for a subdirectory "agents" (if path is a .claude parent dir)
       const agentsDir = join(path, "agents");
       if (existsSync(agentsDir) && statSync(agentsDir).isDirectory()) {
         const agentFiles = readdirSync(agentsDir).filter(f => f.endsWith(".yaml") || f.endsWith(".yml"));
         for (const file of agentFiles) {
-          try { const c = this.parseAgentFile(join(agentsDir, file)); if (c) contracts.push(c); } catch  (__ouroborosErr) { reportError("skills.adapters.claude-code", __ouroborosErr);  /* */ }
+          try { const c = this.parseAgentFile(join(agentsDir, file)); if (c) contracts.push(c); } catch  (__orbloopErr) { reportError("skills.adapters.claude-code", __orbloopErr);  /* */ }
         }
       }
 

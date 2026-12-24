@@ -1,5 +1,5 @@
 // Hard per-turn bounds (step/wall-clock/token) + explicit per-call LLM timeout.
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -8,10 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-turn-limits-"));
-process.env.OUROBOROS_DATA_HOME = HOME;
+process.env.ORBLOOP_DATA_HOME = HOME;
 
 await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
+const seam = (globalThis as any).__orbloopTest;
 const { runModelCall } = await import("../src/runtime/model-call.js");
 const { getTurnLimits, turnLimitReason } = await import("../src/runtime/turn-limits.js");
 
@@ -47,8 +47,8 @@ function varyingToolProvider(counter: { calls: number; tools: number }, delayMs 
       const n = counter.calls++;
       return (async function* () {
         if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
-        yield { type: "tool_use_start", id: `t${n}`, name: "ouroboros:read" };
-        yield { type: "tool_use_stop", id: `t${n}`, name: "ouroboros:read", parsedArgs: { path: `varying-${n}.txt` } };
+        yield { type: "tool_use_start", id: `t${n}`, name: "orbloop:read" };
+        yield { type: "tool_use_stop", id: `t${n}`, name: "orbloop:read", parsedArgs: { path: `varying-${n}.txt` } };
         yield { type: "usage", totalTokens: 10, promptTokens: 8, completionTokens: 2 };
       })();
     },
@@ -56,7 +56,7 @@ function varyingToolProvider(counter: { calls: number; tools: number }, delayMs 
 }
 
 test("turn-limits: defaults and hard-limit reasons", () => {
-  setEnv({ OUROBOROS_MAX_STEPS: undefined, OUROBOROS_TURN_TIMEOUT_MS: undefined, OUROBOROS_TURN_MAX_TOKENS: undefined, OUROBOROS_LLM_TIMEOUT_MS: undefined });
+  setEnv({ ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
   const d = getTurnLimits();
   assert.equal(d.maxSteps, 40);
   assert.equal(d.llmCallTimeoutMs, 180_000);
@@ -64,39 +64,39 @@ test("turn-limits: defaults and hard-limit reasons", () => {
   assert.match(turnLimitReason({ ...d, maxSteps: 3 }, { steps: 3, elapsedMs: 0, tokens: 0 }) || "", /max steps/);
   assert.match(turnLimitReason({ ...d, wallClockMs: 100 }, { steps: 0, elapsedMs: 100, tokens: 0 }) || "", /wall-clock/);
   assert.match(turnLimitReason({ ...d, maxTokens: 50 }, { steps: 0, elapsedMs: 0, tokens: 60 }) || "", /token budget/);
-  setEnv({ OUROBOROS_MAX_STEPS: "5", OUROBOROS_TURN_MAX_TOKENS: "0", OUROBOROS_TURN_TIMEOUT_MS: "0", OUROBOROS_LLM_TIMEOUT_MS: "0" });
+  setEnv({ ORBLOOP_MAX_STEPS: "5", ORBLOOP_TURN_MAX_TOKENS: "0", ORBLOOP_TURN_TIMEOUT_MS: "0", ORBLOOP_LLM_TIMEOUT_MS: "0" });
   const c = getTurnLimits();
   assert.equal(c.maxSteps, 5);
   assert.equal(c.maxTokens, 0);
-  setEnv({ OUROBOROS_MAX_STEPS: undefined, OUROBOROS_TURN_TIMEOUT_MS: undefined, OUROBOROS_TURN_MAX_TOKENS: undefined, OUROBOROS_LLM_TIMEOUT_MS: undefined });
+  setEnv({ ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
 });
 
 test("hard step cap stops a varying-tool loop (soft detectors never fire)", async () => {
-  setEnv({ OUROBOROS_MAX_STEPS: "3", OUROBOROS_TURN_MAX_TOKENS: "0", OUROBOROS_TURN_TIMEOUT_MS: "0", OUROBOROS_LLM_TIMEOUT_MS: "0" });
+  setEnv({ ORBLOOP_MAX_STEPS: "3", ORBLOOP_TURN_MAX_TOKENS: "0", ORBLOOP_TURN_TIMEOUT_MS: "0", ORBLOOP_LLM_TIMEOUT_MS: "0" });
   const counter = { calls: 0, tools: 0 };
   try {
     setupLoop(varyingToolProvider(counter));
     await seam.queryLoop("keep changing tools forever");
     assert.equal(counter.calls, 3, "must stop exactly at maxSteps");
   } finally {
-    setEnv({ OUROBOROS_MAX_STEPS: undefined, OUROBOROS_TURN_MAX_TOKENS: undefined, OUROBOROS_TURN_TIMEOUT_MS: undefined, OUROBOROS_LLM_TIMEOUT_MS: undefined });
+    setEnv({ ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
   }
 });
 
 test("hard token budget stops the turn even with changing tools", async () => {
-  setEnv({ OUROBOROS_MAX_STEPS: "50", OUROBOROS_TURN_MAX_TOKENS: "25", OUROBOROS_TURN_TIMEOUT_MS: "0", OUROBOROS_LLM_TIMEOUT_MS: "0" });
+  setEnv({ ORBLOOP_MAX_STEPS: "50", ORBLOOP_TURN_MAX_TOKENS: "25", ORBLOOP_TURN_TIMEOUT_MS: "0", ORBLOOP_LLM_TIMEOUT_MS: "0" });
   const counter = { calls: 0, tools: 0 };
   try {
     setupLoop(varyingToolProvider(counter));
     await seam.queryLoop("spend tokens forever");
     assert.equal(counter.calls, 3, "10 tokens/call: crosses 25 at call 3");
   } finally {
-    setEnv({ OUROBOROS_MAX_STEPS: undefined, OUROBOROS_TURN_MAX_TOKENS: undefined, OUROBOROS_TURN_TIMEOUT_MS: undefined, OUROBOROS_LLM_TIMEOUT_MS: undefined });
+    setEnv({ ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
   }
 });
 
 test("wall-clock budget stops a slow tool loop", async () => {
-  setEnv({ OUROBOROS_MAX_STEPS: "50", OUROBOROS_TURN_MAX_TOKENS: "0", OUROBOROS_TURN_TIMEOUT_MS: "40", OUROBOROS_LLM_TIMEOUT_MS: "0" });
+  setEnv({ ORBLOOP_MAX_STEPS: "50", ORBLOOP_TURN_MAX_TOKENS: "0", ORBLOOP_TURN_TIMEOUT_MS: "40", ORBLOOP_LLM_TIMEOUT_MS: "0" });
   const counter = { calls: 0, tools: 0 };
   try {
     setupLoop(varyingToolProvider(counter, 60));
@@ -105,7 +105,7 @@ test("wall-clock budget stops a slow tool loop", async () => {
     assert.equal(counter.calls, 1, "elapsed exceeds wall-clock after first model call");
     assert.ok(Date.now() - t0 < 3000);
   } finally {
-    setEnv({ OUROBOROS_MAX_STEPS: undefined, OUROBOROS_TURN_MAX_TOKENS: undefined, OUROBOROS_TURN_TIMEOUT_MS: undefined, OUROBOROS_LLM_TIMEOUT_MS: undefined });
+    setEnv({ ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
   }
 });
 

@@ -4,7 +4,7 @@
 // Run: npx tsx --test tests2/goal.test.ts
 // =============================================================================
 
-process.env.OUROBOROS_TEST = "1";
+process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -12,11 +12,11 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-process.env.OUROBOROS_DATA_HOME = mkdtempSync(join(tmpdir(), "ouro-goal-"));
+process.env.ORBLOOP_DATA_HOME = mkdtempSync(join(tmpdir(), "ouro-goal-"));
 
 const repl = await import("../src/repl.js");
-const seam = (globalThis as any).__ouroborosTest;
-assert.ok(seam, "test seam must be exposed when OUROBOROS_TEST=1");
+const seam = (globalThis as any).__orbloopTest;
+assert.ok(seam, "test seam must be exposed when ORBLOOP_TEST=1");
 
 const fakeMem = { query: () => [], write: () => {}, flushToDisk: () => {} };
 const emptyRegistry = { listAll: () => [], resolve: () => undefined };

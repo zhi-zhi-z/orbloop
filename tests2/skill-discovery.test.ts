@@ -2,7 +2,7 @@
 // Skill discovery regression: the installer writes
 // skills/claude-code/<name>/SKILL.md, so the registry must recognize that
 // two-level layout (the adapter used to look only one level down and never
-// scanned ~/.ouroboros/skills at all).
+// scanned ~/.orbloop/skills at all).
 // Run: npx tsx --test tests2/skill-discovery.test.ts
 // =============================================================================
 

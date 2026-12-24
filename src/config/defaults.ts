@@ -1,12 +1,12 @@
 // =============================================================================
-// Ouroboros Config Defaults — Hardcoded sensible baseline (Phase 3)
+// Orbloop Config Defaults — Hardcoded sensible baseline (Phase 3)
 // =============================================================================
 
-import type { OuroborosConfig } from "../types/config.js";
+import type { OrbloopConfig } from "../types/config.js";
 import { dataPath } from "../data-home.js";
 import { DEFAULT_WORKER_BUDGET, DEFAULT_COORDINATOR_BUDGET } from "../types/budget.js";
 
-export function getDefaults(): OuroborosConfig {
+export function getDefaults(): OrbloopConfig {
   return {
     version: 1,
     // Legacy model config (auto-converted to provider during loading)
@@ -74,7 +74,7 @@ export function getDefaults(): OuroborosConfig {
       ],
     },
     agents: {
-      dir: "./.ouroboros/agents/",
+      dir: "./.orbloop/agents/",
       defaultCoordinator: "coordinator",
       defaultWorkerBudget: DEFAULT_WORKER_BUDGET,
       defaultCoordinatorBudget: DEFAULT_COORDINATOR_BUDGET,

@@ -12,17 +12,17 @@ import {
 } from "../src/session/persist.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-persist-test-"));
-const oldHome = process.env.OUROBOROS_DATA_HOME;
-const oldAgent = process.env.OUROBOROS_AGENT_ID;
-const oldRole = process.env.OUROBOROS_ROLE;
-process.env.OUROBOROS_DATA_HOME = HOME;
-delete process.env.OUROBOROS_AGENT_ID;
-delete process.env.OUROBOROS_ROLE;
+const oldHome = process.env.ORBLOOP_DATA_HOME;
+const oldAgent = process.env.ORBLOOP_AGENT_ID;
+const oldRole = process.env.ORBLOOP_ROLE;
+process.env.ORBLOOP_DATA_HOME = HOME;
+delete process.env.ORBLOOP_AGENT_ID;
+delete process.env.ORBLOOP_ROLE;
 
 test.after(() => {
-  if (oldHome === undefined) delete process.env.OUROBOROS_DATA_HOME; else process.env.OUROBOROS_DATA_HOME = oldHome;
-  if (oldAgent === undefined) delete process.env.OUROBOROS_AGENT_ID; else process.env.OUROBOROS_AGENT_ID = oldAgent;
-  if (oldRole === undefined) delete process.env.OUROBOROS_ROLE; else process.env.OUROBOROS_ROLE = oldRole;
+  if (oldHome === undefined) delete process.env.ORBLOOP_DATA_HOME; else process.env.ORBLOOP_DATA_HOME = oldHome;
+  if (oldAgent === undefined) delete process.env.ORBLOOP_AGENT_ID; else process.env.ORBLOOP_AGENT_ID = oldAgent;
+  if (oldRole === undefined) delete process.env.ORBLOOP_ROLE; else process.env.ORBLOOP_ROLE = oldRole;
   try { rmSync(HOME, { recursive: true, force: true }); } catch {}
 });
 
@@ -59,11 +59,11 @@ test("meta: owner stamp preserves other fields; role load/stamp (including empty
   writeFileSync(mPath, JSON.stringify({ role: "old-role", createdAt: "keep-me" }));
 
   const s = fakeState(sid);
-  delete process.env.OUROBOROS_AGENT_ID;
+  delete process.env.ORBLOOP_AGENT_ID;
   stampOwnerMeta(s);
   assert.equal(JSON.parse(readFileSync(mPath, "utf-8")).owner, undefined, "no agent id → no owner stamp");
 
-  process.env.OUROBOROS_AGENT_ID = "agent-42";
+  process.env.ORBLOOP_AGENT_ID = "agent-42";
   stampOwnerMeta(s);
   let meta = JSON.parse(readFileSync(mPath, "utf-8"));
   assert.deepEqual(meta.owner, { agentId: "agent-42", name: "Tester" });
@@ -74,16 +74,16 @@ test("meta: owner stamp preserves other fields; role load/stamp (including empty
   loadPersistentRole(s2);
   assert.equal(s2.persistentRole, "old-role");
 
-  process.env.OUROBOROS_ROLE = "reviewer";
+  process.env.ORBLOOP_ROLE = "reviewer";
   stampRoleMeta(s);
   meta = JSON.parse(readFileSync(mPath, "utf-8"));
   assert.equal(meta.role, "reviewer");
   assert.deepEqual(meta.owner, { agentId: "agent-42", name: "Tester" }, "role stamp preserves owner");
 
-  process.env.OUROBOROS_ROLE = "";
+  process.env.ORBLOOP_ROLE = "";
   stampRoleMeta(s);
   assert.equal(JSON.parse(readFileSync(mPath, "utf-8")).role, "", "empty role clears the durable copy");
-  delete process.env.OUROBOROS_ROLE;
+  delete process.env.ORBLOOP_ROLE;
   writeFileSync(mPath, JSON.stringify({ role: "keep" }));
   stampRoleMeta(s);
   assert.equal(JSON.parse(readFileSync(mPath, "utf-8")).role, "keep", "no env role → no-op");
@@ -211,7 +211,7 @@ test("writeForkTranscript: emits resumable event sequence incl. tool calls/resul
   writeForkTranscript(sid, [
     null,
     { role: "user", content: "hi" },
-    { role: "assistant", content: "", toolCalls: [{ id: "call-1", function: { name: "ouroboros:read", arguments: '{"path":"a.txt"}' } }, { id: "call-2", function: { name: "ouroboros:ls", arguments: "{bad" } }] },
+    { role: "assistant", content: "", toolCalls: [{ id: "call-1", function: { name: "orbloop:read", arguments: '{"path":"a.txt"}' } }, { id: "call-2", function: { name: "orbloop:ls", arguments: "{bad" } }] },
     { role: "tool", toolCallId: "call-1", content: "file body", success: true },
     { role: "assistant", content: "done", usage: { promptTokens: 1, completionTokens: 2, totalTokens: 3 } },
   ]);
@@ -222,7 +222,7 @@ test("writeForkTranscript: emits resumable event sequence incl. tool calls/resul
     "USER_INPUT", "TOOL_CALL", "TOOL_CALL", "LLM_RESPONSE_COMPLETE", "TOOL_RESULT", "LLM_RESPONSE_COMPLETE",
   ]);
   assert.equal(events[0].payload.text, "hi");
-  assert.equal(events[1].payload.name, "ouroboros:read");
+  assert.equal(events[1].payload.name, "orbloop:read");
   assert.deepEqual(events[1].payload.args, { path: "a.txt" });
   assert.deepEqual(events[2].payload.args, {}, "malformed tool args fall back to {}");
   assert.equal(events[3].payload.finishReason, "tool_calls");
