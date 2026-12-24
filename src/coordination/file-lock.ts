@@ -22,10 +22,28 @@ export interface FileLockOptions {
   ttlMs?: number;
   /** Max acquisition attempts before failing (strict) or running unlocked (bestEffort). */
   retries?: number;
-  /** Delay between attempts (ms). */
+  /** Base delay between attempts (ms); grows exponentially with jitter, capped. */
   retryDelayMs?: number;
+  /** Wall-clock cap on total waiting (ms). Bounds the worst case regardless of retries. */
+  maxWaitMs?: number;
   /** Explicit opt-in to legacy fail-open behavior. Default false (throw). */
   bestEffort?: boolean;
+}
+
+/** Per-sleep ceiling: backoff never waits longer than this in one go. */
+const MAX_BACKOFF_MS = 500;
+
+/**
+ * Windows-only transient create/unlink failures. A lock file that another
+ * process is deleting (delete-pending) makes `open(..., "wx")` fail with EPERM/
+ * EACCES/EBUSY/ENOENT for a few ms — a retryable condition, not a broken path.
+ */
+const TRANSIENT_WIN_CREATE_ERRORS = new Set(["EPERM", "EACCES", "EBUSY", "ENOENT"]);
+
+/** Exponential backoff with 50–100% jitter, so N waiters do not poll in lockstep. */
+function backoffDelayMs(baseMs: number, attempt: number): number {
+  const grown = Math.min(baseMs * 2 ** Math.min(attempt, 8), MAX_BACKOFF_MS);
+  return Math.max(1, Math.round(grown * (0.5 + Math.random() * 0.5)));
 }
 
 class FileLockError extends Error {
@@ -72,56 +90,73 @@ export function withFileLock<T>(path: string, fn: () => T, opts: FileLockOptions
   const ttlMs = opts.ttlMs ?? 10_000;
   const retries = opts.retries ?? 20;
   const retryDelayMs = opts.retryDelayMs ?? 25;
+  const maxWaitMs = opts.maxWaitMs ?? 4_000;
   const lockPath = `${path}.lock`;
   const owner: LockOwner = { pid: process.pid, host: hostname(), token: randomUUID(), acquiredAt: Date.now() };
+  const startedAt = Date.now();
+  const deadline = startedAt + maxWaitMs;
   let acquired = false;
+  let attempts = 0;
+  let lastCode: string | undefined;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
+    attempts = attempt + 1;
     try {
       const fd = openSync(lockPath, "wx");
       try { writeSync(fd, JSON.stringify(owner)); } finally { try { closeSync(fd); } catch  (e){  /* closed */  reportError("coordination.file-lock", e); } }
       acquired = true;
       break;
     } catch (err: any) {
-      if (err?.code !== "EEXIST") {
-        // Permission/disk error — retrying usually doesn't help.
+      lastCode = err?.code || undefined;
+      const busy = lastCode === "EEXIST";
+      // Keep the historic fail-fast for real errors (permission/disk), but let a
+      // Windows delete-pending handle settle instead of aborting on the spot.
+      if (!busy && !(process.platform === "win32" && TRANSIENT_WIN_CREATE_ERRORS.has(lastCode ?? ""))) {
         if (opts.bestEffort) return fn();
         throw new FileLockError(path, `cannot create lock ${lockPath}: ${err?.code || err?.message || err}`);
       }
-      let stale = false;
-      try {
-        const st = statSync(lockPath);
-        const age = Date.now() - st.mtimeMs;
-        const existing = readOwner(lockPath);
-        if (existing) {
-          if (existing.host === owner.host) {
-            // Same host: trust pid liveness; a live owner is never stolen by TTL.
-            stale = !pidAlive(existing.pid);
+      if (busy) {
+        let stale = false;
+        try {
+          const st = statSync(lockPath);
+          const age = Date.now() - st.mtimeMs;
+          const existing = readOwner(lockPath);
+          if (existing) {
+            if (existing.host === owner.host) {
+              // Same host: trust pid liveness; a live owner is never stolen by TTL.
+              stale = !pidAlive(existing.pid);
+            } else {
+              stale = age > ttlMs; // remote owner: TTL heuristic only
+            }
           } else {
-            stale = age > ttlMs; // remote owner: TTL heuristic only
+            stale = age > ttlMs; // legacy/unknown owner: TTL heuristic
           }
-        } else {
-          stale = age > ttlMs; // legacy/unknown owner: TTL heuristic
-        }
-        if (stale) {
-          // Only remove if the owner token is still the one we judged stale
-          // (best-effort re-check to avoid deleting a freshly acquired lock).
-          const again = readOwner(lockPath);
-          const sameLock = existing ? (!again || again.token === existing.token) : !again;
-          if (sameLock) {
-            try { unlinkSync(lockPath); } catch  (e){  /* vanished */  reportError("coordination.file-lock", e); }
-            continue;
+          if (stale) {
+            // Only remove if the owner token is still the one we judged stale
+            // (best-effort re-check to avoid deleting a freshly acquired lock).
+            const again = readOwner(lockPath);
+            const sameLock = existing ? (!again || again.token === existing.token) : !again;
+            if (sameLock) {
+              try { unlinkSync(lockPath); } catch  (e){  /* vanished */  reportError("coordination.file-lock", e); }
+              continue;
+            }
           }
-        }
-      } catch { continue; /* vanished between attempts — retry immediately */ }
+        } catch { continue; /* vanished between attempts — retry immediately */ }
+      }
       if (attempt >= retries) break;
-      syncSleep(retryDelayMs);
+      // Wait with backoff, but never past the wall-clock budget: a held lock is
+      // retried until the budget runs out, then the caller still gets an error.
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      syncSleep(Math.min(backoffDelayMs(retryDelayMs, attempt), remaining));
     }
   }
 
   if (!acquired) {
     if (opts.bestEffort) return fn();
-    throw new FileLockError(path, `lock busy after ${retries + 1} attempts: ${lockPath}`);
+    const waited = Date.now() - startedAt;
+    const last = lastCode ? ` (last error: ${lastCode})` : "";
+    throw new FileLockError(path, `lock busy after ${attempts} attempts in ${waited}ms${last}: ${lockPath}`);
   }
   try {
     return fn();
