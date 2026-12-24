@@ -21,6 +21,10 @@ import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { reportError } from "../util/error-report.js";
+// Single source of truth for the Windows `Path`/`PATH` casing rule and the
+// case-insensitive dedup normaliser — shared with the `orbloop` bin shim so the
+// two PATH builders can never drift (see bin/path-env.js, path-env.d.ts).
+import { normDir, readAnyPath } from "../../bin/path-env.js";
 
 let _cached: {
   unixToolsPath: string | null | undefined;
@@ -43,11 +47,6 @@ function isWindows(): boolean {
 
 function existsFile(p: string): boolean {
   try { return existsSync(p); } catch { return false; }
-}
-
-/** Lowercase + strip quotes/trailing slashes — for case-insensitive PATH dedup. */
-function normDir(p: string): string {
-  return p.trim().replace(/^"|"$/g, "").replace(/[\\/]+$/, "").toLowerCase();
 }
 
 /**
@@ -295,14 +294,23 @@ function windowsSystemDirs(): string[] {
  * tools come first so `find`/`grep`/`sort` resolve to the MSYS versions the
  * agent's commands expect; System32/Windows follow so `cmd.exe`/`chcp`/
  * `taskkill`/`powershell` always resolve. Non-Windows: returned unchanged.
+ *
+ * The `Path` vs `PATH` rule is NOT re-implemented here — it comes from
+ * bin/path-env.js (`readAnyPath` + `normDir`), the same helpers the `orbloop`
+ * bin shim uses. Windows env blocks spell the key `Path`, so a spread env read
+ * through `env.PATH` alone loses every inherited entry. `opts.platform` exists
+ * only so that behaviour is unit-testable on a non-Windows runner.
  */
-export function buildShellEnv(base?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function buildShellEnv(
+  base?: NodeJS.ProcessEnv,
+  opts: { platform?: NodeJS.Platform } = {},
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...(base ?? process.env) };
-  if (!isWindows()) return env;
+  if ((opts.platform ?? process.platform) !== "win32") return env;
   // Keep existing entries in first-occurrence order, deduped case-insensitively.
   const existing: string[] = [];
   const have = new Set<string>();
-  for (const p of (env.PATH ?? "").split(";")) {
+  for (const p of readAnyPath(env).split(";")) {
     if (p.trim() === "") continue;
     const key = normDir(p);
     if (have.has(key)) continue;
@@ -325,6 +333,9 @@ export function buildShellEnv(base?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     if (existsFile(join(gd, "git.exe"))) maybeAdd(gd);
   }
   for (const d of windowsSystemDirs()) maybeAdd(d);
+  // Exactly one `PATH` key: drop the `Path` spelling first, otherwise Windows
+  // (case-insensitive env lookup) may still resolve the stale original value.
+  delete env.Path;
   env.PATH = [...toPrepend, ...existing].join(";");
   // cmd.exe resolves `*.cmd` shims (chcp/taskkill/npx/…) through PATHEXT; a
   // mangled user env whose PATHEXT dropped `.CMD` makes them invisible even
