@@ -294,4 +294,23 @@ export class EngineBridge extends EventEmitter {
     if (ev?.ok && ev.newSessionId) await this.refreshSessions().catch(() => {});
     return ev;
   }
+
+  async deleteSession(id) {
+    const sid = String(id ?? "").trim();
+    if (!sid) throw new Error("session id is required");
+    if (sid === this.sessionId) throw new Error("cannot delete the active session; switch or start a new session first");
+    if (this.busy) throw new Error("A query is running. Cancel it before deleting sessions.");
+    // Engine's own guard only protects the child that receives the command. A
+    // session may also be open in another CLI/desktop instance; never delete a
+    // session while a live heartbeat owns it.
+    const instances = await this.request({ cmd: "instances_list" }, (e) => e.type === "instances_list", { timeoutMs: 15_000 });
+    const live = (instances.instances || []).find((i) => i && i.sessionId === sid && i.state !== "exited");
+    if (live) {
+      throw new Error(`session ${sid} is still open in another instance${live.name ? ` (${live.name})` : ""}; close it before deleting`);
+    }
+    const ev = await this.request({ cmd: "session_delete", id: sid }, (e) => e.type === "session_deleted", { timeoutMs: 20_000 });
+    if (!ev.ok) throw new Error(ev.error || "session_delete failed");
+    await this.refreshSessions().catch(() => {});
+    return ev;
+  }
 }

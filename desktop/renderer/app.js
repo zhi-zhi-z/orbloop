@@ -25,6 +25,7 @@ const state = {
   context: null,
   pendingPermissions: [],
   pendingAsks: [],
+  pendingDelete: null,
   activeFile: null,
   activeView: "files",
   viewer: null,
@@ -236,9 +237,10 @@ function renderSidebar() {
   }
   for (const s of state.sessions) {
     const title = s.title || s.preview || s.id?.slice(0, 12) || "未命名会话";
+    const active = s.id === state.sessionId;
     const item = h("button", {
-      class: `session-item${s.id === state.sessionId ? " active" : ""}`,
-      disabled: state.busy && s.id !== state.sessionId,
+      class: `session-item${active ? " active" : ""}`,
+      disabled: state.busy && !active,
       title: title,
       onclick: () => switchSession(s.id),
     },
@@ -246,9 +248,18 @@ function renderSidebar() {
       h("div", { class: "s-sub", text: shorten(s.preview || "", 70) }),
       h("div", { class: "s-meta", text: `${s.msgCount ?? 0} 条 · ${fmtTime(s.updatedAt || s.createdAt)}${s.owner?.name ? " · " + s.owner.name : ""}` }),
     );
-    list.append(item);
+    const del = h("button", {
+      class: "icon-btn danger",
+      title: active ? "当前会话不可删除；请先切换或新建会话" : "永久删除此会话（需确认）",
+      "aria-label": `删除会话 ${title}`,
+      disabled: state.busy || active,
+      text: "删除",
+      onclick: () => askDeleteSession(s.id),
+    });
+    list.append(h("div", { class: "session-row" }, item, h("div", { class: "session-actions" }, del)));
   }
   $("new-session").disabled = !!state.busy;
+  $("fork-session").disabled = !!state.busy || !state.sessionId;
   $("refresh-sessions").disabled = !!state.busy;
   const active = state.sessions.find((s) => s.id === state.sessionId);
   const title = active?.title || active?.preview || (state.sessionId ? `会话 ${state.sessionId.slice(0, 12)}` : "新会话");
@@ -256,7 +267,6 @@ function renderSidebar() {
   $("session-title").title = title;
   $("session-sub").textContent = `${state.sessionId ? state.sessionId.slice(0, 22) : "尚未开始"} · ${relativePath(state.workspace)}`;
 }
-
 function statusChip(text, cls = "") { return h("span", { class: `chip ${cls}`, text }); }
 
 function renderStatus() {
@@ -467,6 +477,60 @@ async function newSession() {
   } catch (e) { showBanner(`新建会话失败：${e.message}`); setConn("已连接", "ok"); }
 }
 
+async function forkSession() {
+  if (state.busy) { toast("当前有任务在运行，先停止后再分叉"); return; }
+  if (!state.sessionId) { toast("当前没有可分叉的会话"); return; }
+  setConn("分叉中…");
+  try {
+    const r = await api("/api/session/fork", {});
+    if (!r.result || r.result.ok !== true || !r.result.newSessionId) throw new Error(r.result?.error || "fork failed");
+    const newId = r.result.newSessionId;
+    const w = await api("/api/session/switch", { id: newId });
+    state.activeFile = null; state.viewer = null; switchInspectorTab("files");
+    applySnapshot(w.snapshot, { replaceChat: true });
+    clearBanner(); setConn("已连接（本地）", "ok");
+    toast(`已分叉为 ${newId.slice(0, 18)} 并切换到新会话（原会话保留）`, 4200);
+  } catch (e) {
+    showBanner(`分叉失败：${e.message}`); setConn("已连接（本地）", "ok");
+    // The fork may exist even if switching to it failed; refresh so it is not hidden.
+    api("/api/sessions").then((r) => { if (Array.isArray(r.sessions)) { state.sessions = r.sessions; renderSidebar(); } }).catch(() => {});
+  }
+}
+
+function askDeleteSession(id) {
+  if (!id) return;
+  if (state.busy) { toast("当前有任务在运行，先停止后再删除会话"); return; }
+  if (id === state.sessionId) { toast("当前会话不可删除；请先切换或新建会话"); return; }
+  const sess = state.sessions.find((x) => x.id === id);
+  state.pendingDelete = { id, title: sess?.title || sess?.preview || id.slice(0, 16), msgCount: sess?.msgCount ?? 0 };
+  renderModal();
+}
+
+function renderDeleteModal(del) {
+  const root = $("modal-root");
+  const cancel = h("button", { class: "btn-deny", text: "取消（Esc）", onclick: () => { state.pendingDelete = null; renderModal(); } });
+  const confirm = h("button", { class: "btn-deny", text: "永久删除", onclick: async () => {
+    confirm.disabled = true; cancel.disabled = true;
+    try {
+      const r = await api("/api/session/delete", { id: del.id });
+      state.pendingDelete = null;
+      state.sessions = Array.isArray(r.sessions) ? r.sessions : state.sessions.filter((x) => x.id !== del.id);
+      renderSidebar(); renderModal();
+      toast(`已永久删除会话 ${del.id.slice(0, 16)}`);
+    } catch (e) { confirm.disabled = false; cancel.disabled = false; toast(`删除失败：${e.message}`); }
+  } });
+  const dialog = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": "删除会话" },
+    h("div", { class: "modal-head" }, h("div", {}, h("div", { class: "modal-title", text: "永久删除这个会话？" }), h("div", { class: "modal-sub", text: del.title || del.id }))),
+    h("div", { class: "modal-body" },
+      h("div", { class: "caution-box", text: "此操作不可恢复：将删除该会话目录里的 transcript、session-state、meta、checkpoints 与 sidechains。" }),
+      h("div", { class: "target-box", text: del.id }),
+      h("div", { class: "viewer-note", text: "不会删除工作区里的文件、Git 历史或全局记忆。当前活动会话、正在运行的任务、以及仍被其它实例持有的会话会被拒绝删除。" }),
+    ),
+    h("div", { class: "modal-foot" }, h("span", { class: "spacer" }), cancel, confirm),
+  );
+  root.append(h("div", { class: "modal-mask" }, dialog));
+}
+
 function applySnapshot(snap, { replaceChat = true } = {}) {
   if (!snap) return;
   if (snap.workspace) state.workspace = snap.workspace;
@@ -480,6 +544,7 @@ function applySnapshot(snap, { replaceChat = true } = {}) {
   state.queryId = snap.queryId || null;
   state.pendingPermissions = Array.isArray(snap.pendingPermissions) ? snap.pendingPermissions : [];
   state.pendingAsks = Array.isArray(snap.pendingAsks) ? snap.pendingAsks : [];
+  state.pendingDelete = null;
   if (replaceChat) {
     state.chat = chatFromHistory(snap.history || []);
     state.liveAssistant = null;
@@ -521,6 +586,7 @@ function renderModal() {
   if (req) return renderPermissionModal(req);
   const ask = activeAsk();
   if (ask) return renderAskModal(ask);
+  if (state.pendingDelete) return renderDeleteModal(state.pendingDelete);
   return undefined;
 }
 
@@ -690,7 +756,7 @@ function handleEngineEvent(ev) {
       renderStatus();
       break;
     case "state":
-      if (ev.state === "idle") { state.busy = false; state.queryId = null; updateComposer(); }
+      if (ev.state === "idle") { state.busy = false; state.queryId = null; updateComposer(); renderSidebar(); }
       renderStatus();
       break;
     case "text_delta":
@@ -772,7 +838,7 @@ function handleEngineEvent(ev) {
       state.chat.push({ kind: "note", key: nextKey(), text: `⚠ ${ev.message || "engine error"}` });
       renderChat();
       if (state.busy && (!ev.id || ev.id === state.queryId)) { state.busy = false; state.queryId = null; finishLiveAssistant(); }
-      updateComposer(); renderStatus();
+      updateComposer(); renderStatus(); renderSidebar();
       showBanner(ev.message || "engine error");
       break;
     }
@@ -821,7 +887,7 @@ async function sendMessage() {
   state.liveAssistant = null;
   input.value = "";
   clearBanner();
-  renderChat(); updateComposer(); renderStatus(); scrollChatIfNearBottom(true);
+  renderChat(); updateComposer(); renderStatus(); renderSidebar(); scrollChatIfNearBottom(true);
   try {
     const r = await api("/api/query", { text, id });
     if (r.id) state.queryId = r.id;
@@ -854,6 +920,7 @@ async function boot() {
   $("send-btn").onclick = sendMessage;
   $("cancel-btn").onclick = cancelRun;
   $("new-session").onclick = newSession;
+  $("fork-session").onclick = forkSession;
   $("refresh-sessions").onclick = refreshSessions;
   $("refresh-files").onclick = refreshFilesNow;
   document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => switchInspectorTab(b.dataset.view); });
@@ -875,6 +942,12 @@ async function boot() {
         state.pendingAsks = state.pendingAsks.filter((a) => a.id !== ask.id);
         renderModal();
       }).catch((err) => toast(err.message));
+      return;
+    }
+    if (state.pendingDelete) {
+      e.preventDefault();
+      state.pendingDelete = null;
+      renderModal();
     }
   });
   renderChat(); renderStatus(); renderFiles(); renderViewer(); updateComposer();

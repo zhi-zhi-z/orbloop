@@ -160,6 +160,10 @@ export async function createDesktopServer(opts = {}) {
           const result = await bridge.forkSession();
           return sendJson(res, 200, { ok: true, result, sessions: bridge.sessions });
         }
+        case "/api/session/delete": {
+          const deleted = await bridge.deleteSession(String(body.id ?? ""));
+          return sendJson(res, 200, { ok: true, deleted, sessions: bridge.sessions });
+        }
         case "/api/sessions": {
           const sessions = await bridge.refreshSessions();
           return sendJson(res, 200, { ok: true, sessions });
@@ -192,7 +196,7 @@ export async function createDesktopServer(opts = {}) {
       }
     } catch (err) {
       const msg = String(err?.message ?? err);
-      const status = /running|cancel it|already running|switching|starting/i.test(msg) ? 409 : /required|empty|invalid JSON|too large/i.test(msg) ? 400 : 500;
+      const status = /running|cancel it|already running|switching|starting|active session|cannot delete|open in another instance|still open|live owner/i.test(msg) ? 409 : /required|empty|invalid JSON|too large/i.test(msg) ? 400 : 500;
       return sendJson(res, status, { error: msg });
     }
   });

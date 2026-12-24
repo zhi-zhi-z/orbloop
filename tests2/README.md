@@ -1,7 +1,7 @@
 # tests2 — 运行时不变量的回归层
 
 > 2026-12-24 状态：`tests2` **574 条：574 通过 / 0 跳过 / 0 失败**；
-> `tests/` **15/15 通过**；`desktop/tests` **2/2 通过**（Node 侧 bridge/server，真实 engine 子进程）；`tsc --noEmit` 通过；`test:soak` 通过；`npm run test:coverage`（含 per-module gates）与 `npm run test:mutation` 通过。
+> `tests/` **15/15 通过**；`desktop/tests` **3/3 通过**（Node 侧 bridge/server，真实 engine 子进程；含 fork/delete 会话管理）；`tsc --noEmit` 通过；`test:soak` 通过；`npm run test:coverage`（含 per-module gates）与 `npm run test:mutation` 通过。
 
 ## 为什么这样组织
 
@@ -299,8 +299,8 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**574 / 574 pass / 0 skip / 0 fail**（2026-12-24；v1.25.1）。
-- `desktop/tests`：**2 / 2 pass**（v1.25.0；不进入 `tests2`/c8 计数；CI Windows+Linux 跑 `npm run test:desktop`，Electron GUI 不跑）。
+- `tests2`：**574 / 574 pass / 0 skip / 0 fail**（2026-12-24；v1.25.2）。
+- `desktop/tests`：**3 / 3 pass**（v1.25.2；v1.25.0 加 2 条、v1.25.2 加 fork/delete；不进入 `tests2`/c8 计数；CI Windows+Linux 跑 `npm run test:desktop`，Electron GUI 不跑）。
 - `tests`：**15 / 15 pass**（删除 `tests/assembler.test.ts` 后）。
 - `test:soak`：默认 120 轮 + 20 个 3 成员 group cycles（=60 turns）通过；实测 loop 20/60/120/500 轮、group 5/20 cycles（CI 60+20 cycles、nightly 500+50 cycles）；120 轮含 transcript 822 行/318KB 且 resume 480 msgs；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
 - **0 skip**：剩余 5 条 N/A 规格（`subtasks.test.ts` 3 条 scout、`task-tree.test.ts` 1 条 scout replay、`workflow-engine.test.ts` 1 条 `pitfalls`）已在 v1.8.0 删除；此前过时的 `subtask-notice.test.ts` 已于 v1.4.0 删除。没有用 skip 掩盖失败。
@@ -309,7 +309,7 @@ npx tsx tests2/smoke-multi.ts
 
 `npm run test:coverage`（c8，跑全部 `tests2`，输出 `coverage/` + text/json summary；nightly 上传 artifact）。**这是风险基线，不是全局门槛**：
 
-- 全量：**83.73% lines / 76.15% branches / 84.19% functions**（v1.25.1，0 skip；另 2 条 desktop bridge/server 测试）
+- 全量：**83.73% lines / 76.14% branches / 84.19% functions**（v1.25.2，0 skip；另 3 条 desktop bridge/server 测试）
 - 关键模块：`config-server.ts` 98.32% / 75.47% / 93.33%；`session-gc.ts` 96.32% / 77.67% / 100%；`message-sanitize.ts` 95.65% / 87.5% / 100%；`resume.ts` 97.31% / 77.5% / 100%；`auto-receipt.ts` 100% / 91.66% / 100%；`permission-mode.ts` 100% / 94.73% / 100%；`openai-provider.ts` 81.27% / 70.76% / 88.88%；`builtin-tools.ts` 68.93% / 70.58% / 90.9%；`runtime/prompt.ts` 99.14% / 82.72% / 100%；`runtime/post-turn.ts` 99.15% / 86.11% / 100%；`runtime/model-call.ts` 98.63% / 90.8% / 100%；`runtime/tool-batch.ts` 93.81% / 72.81% / 100%；`runtime/state.ts` 100% / 100% / 100%；`runtime/turn-limits.ts` 100% / 94.44% / 100%；`security/paths.ts` 94.44% / 83.78% / 100%；`security/egress.ts` 85.56% / 61.45% / 100%；`mcp/policy.ts` 100% / 100% / 100%；`cli/skill-installer.ts` 78.47% / 77.63% / 73.68%；`cli/slash/index.ts` 100% / 89.65% / 100%；`repl.ts` 60.9% / 68.04% / 62.12%。
 - **per-module gates**（`scripts/check-coverage.mjs`，`npm run test:coverage` 末尾执行；PR + nightly 都执行）共 **67** 个模块；低于门槛即失败。`repl.ts` 已纳入（lines 60 / branches 65 / functions 70 ratchet，实际 66.61/75.47/87.25）；`engine.ts` 70/35/60（实际 81.16/47.51/76.47）；v1.25.0 新增 `security/permission-summary.ts`（85/70/80；实际 93.04/80/87.5）与 `session/file-diff.ts`（90/80/90；实际 95.31/88.34/95.65）；另含 `mcp/output.ts`（85/70/85，MCP 8KB 分页/缓存）与 `tui/render.ts`、`tools/output.ts`、`security/permission-ask.ts`、`runtime/tool-handlers.ts`、`session/control.ts` 及实验模块低基线 gates。
 - 大型单体 `repl.ts` 只作为趋势跟踪，不设硬阈值；下一步按 `docs/repl-refactor-plan.md` 渐进抽模块后，再对抽出的模块设 per-module 门槛。
