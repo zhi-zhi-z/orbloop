@@ -17,7 +17,7 @@ npm run desktop:electron -- --workspace "D:/path/to/project"
 npm run test:desktop
 ```
 
-- `--workspace <dir>` (or `ORBLOOP_DESKTOP_WORKSPACE`) selects the project/workspace; it defaults to the current directory. Config/API keys come from the environment / `.env` as in the CLI (run from the repo root or set the usual env vars).
+- `--workspace <dir>` (or `ORBLOOP_DESKTOP_WORKSPACE`) selects the workspace and defaults to the current directory. It is not cosmetic: the engine child is spawned with **cwd = that directory**, which is the only workspace channel (`getWorkspaceRoot()` = `config.workspaceRoot` || `process.cwd()`), so `status.workspace.root`, relative paths and session `meta.json.workDir` all agree. A selection that is not an existing directory is refused at startup with a readable error — there is no silent fallback to the launcher's directory. Config/API keys come from the environment / `.env` as in the CLI (run from the repo root or set the usual env vars).
 - `--port 0` picks a random loopback port; the server binds `127.0.0.1` and prints a per-launch tokenized URL. The token is required for the page, SSE and all `/api/*` requests.
 - `desktop:web` / `npm run desktop` needs no Electron binary. `desktop:electron` uses the Electron devDependency; `desktop/launch-electron.mjs` removes a host `ELECTRON_RUN_AS_NODE` variable so the GUI actually opens. In CI, `ELECTRON_SKIP_BINARY_DOWNLOAD=1` is used because only the Node-side bridge tests run there.
 - Closing the Electron window hides it to the tray; the engine keeps running so a background query can finish and notify. Tray → **退出** or process exit actually stops the child. In browser mode, keep the browser page open (notifications also require the page to be open and notification permission).
@@ -41,8 +41,8 @@ npm run test:desktop
 
 ## Files
 
-- `bridge.mjs` — `EngineBridge`: spawn/resume/switch engine children, event ring, request helpers, session/files/status/file-op methods.
+- `bridge.mjs` — `EngineBridge`: spawn/resume/switch engine children (child cwd = selected workspace), event ring, request helpers, session/files/status/file-op methods.
 - `server.mjs` — tokenized local HTTP + SSE server and CLI entry.
 - `renderer/` — `index.html`, `styles.css`, `app.js` (plain DOM, no build).
 - `electron-main.cjs`, `preload.cjs`, `launch-electron.mjs`, `assets/icon.png` — native shell, tray and OS notifications.
-- `tests/desktop.test.mjs` — auth/snapshot/chat/status/preview/new-switch, permission/file_diff, and session fork/delete (including active + live-owner guards) API integration against the real engine child.
+- `tests/desktop.test.mjs` — auth/snapshot/chat/status/preview/new-switch, permission/file_diff, session fork/delete (including active + live-owner guards) and selected-workspace/denial checks, all against the real engine child.

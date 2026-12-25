@@ -1,4 +1,4 @@
-// Desktop MVP integration: local tokenized server + EngineBridge over the real
+﻿// Desktop MVP integration: local tokenized server + EngineBridge over the real
 // engine.ts JSONL child (deterministic providers, temp data home/workspace).
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -41,12 +41,11 @@ test("desktop server: auth, snapshot, chat stream via bridge, status, preview, s
   let desktop;
   try {
     desktop = await createDesktopServer({
-      workspace: work, cwd: work, port: 0,
+      workspace: work, port: 0,
       env: {
         ORBLOOP_DATA_HOME: home,
         ORBLOOP_TEST: "1",
         ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
-        ORBLOOP_WORKSPACE_ROOT: work,
         DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
       },
     });
@@ -117,12 +116,11 @@ test("desktop server: readable permission over API, allow-once writes and file_d
   let desktop;
   try {
     desktop = await createDesktopServer({
-      workspace: work, cwd: work, port: 0,
+      workspace: work, port: 0,
       env: {
         ORBLOOP_DATA_HOME: home,
         ORBLOOP_TEST: "1",
         ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-permission-provider.ts"),
-        ORBLOOP_WORKSPACE_ROOT: work,
         DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
       },
     });
@@ -169,12 +167,11 @@ test("desktop server: fork current session and delete non-active sessions (activ
   let desktop;
   try {
     desktop = await createDesktopServer({
-      workspace: work, cwd: work, port: 0,
+      workspace: work, port: 0,
       env: {
         ORBLOOP_DATA_HOME: home,
         ORBLOOP_TEST: "1",
         ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
-        ORBLOOP_WORKSPACE_ROOT: work,
         DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
       },
     });
@@ -235,27 +232,49 @@ test("desktop server: fork current session and delete non-active sessions (activ
   }
 });
 
-test("engine bridge spawn spec: cwd is the launcher's dir, entry + tsx are absolute", () => {
-  // Same invariant as the `orbloop` bin shim: a package-root cwd makes the
-  // engine's workspace (process.cwd()) point inside node_modules/orbloop.
-  const spec = buildEngineSpawn({ args: ["continue", "s1"], sessionId: "s1" });
-  assert.equal(spec.options.cwd, process.cwd(), "engine child cwd must be the launcher's directory");
-  assert.equal(spec.command, process.execPath);
-  assert.equal(isAbsolute(spec.args[0]), true, `tsx path must be absolute: ${spec.args[0]}`);
-  assert.equal(isAbsolute(spec.args[1]), true, `engine path must be absolute: ${spec.args[1]}`);
-  assert.equal(spec.args[0], tsxCliPath(REPO_ROOT));
-  assert.equal(spec.args[1], engineEntryPath(REPO_ROOT));
-  assert.equal(spec.args[1], join(REPO_ROOT, "src", "engine.ts"));
-  assert.deepEqual(spec.args.slice(2), ["continue", "s1"], "engine args pass through verbatim");
-  assert.deepEqual(spec.options.stdio, ["pipe", "pipe", "pipe"]);
-  assert.equal(spec.options.shell, false, "no shell:true argument rewriting");
-  assert.equal(spec.options.env.ORBLOOP_ENGINE, "1");
-  assert.equal(spec.options.env.ORBLOOP_SESSION_ID, "s1");
+test("engine bridge spawn spec: cwd is the selected workspace, entry + tsx are absolute", () => {
+  // The selected workspace IS the child cwd (the engine derives its workspace
+  // from process.cwd()), while the scripts stay absolute so a foreign cwd is
+  // safe. No second channel: ORBLOOP_WORKSPACE_ROOT is gone.
+  const launch = mkdtempSync(join(tmpdir(), "ouro-desktop-spec-"));
+  try {
+    const spec = buildEngineSpawn({ workspace: launch, args: ["continue", "s1"], sessionId: "s1" });
+    assert.equal(spec.cwd, launch, "engine child cwd must be the selected workspace");
+    assert.equal(spec.options.cwd, launch, "spawn options carry the same cwd");
+    assert.equal(spec.command, process.execPath);
+    assert.equal(isAbsolute(spec.args[0]), true, `tsx path must be absolute: ${spec.args[0]}`);
+    assert.equal(isAbsolute(spec.args[1]), true, `engine path must be absolute: ${spec.args[1]}`);
+    assert.equal(spec.args[0], tsxCliPath(REPO_ROOT));
+    assert.equal(spec.args[1], engineEntryPath(REPO_ROOT));
+    assert.equal(spec.args[1], join(REPO_ROOT, "src", "engine.ts"));
+    assert.deepEqual(spec.args.slice(2), ["continue", "s1"], "engine args pass through verbatim");
+    assert.deepEqual(spec.options.stdio, ["pipe", "pipe", "pipe"]);
+    assert.equal(spec.options.shell, false, "no shell:true argument rewriting");
+    assert.equal(spec.options.env.ORBLOOP_ENGINE, "1");
+    assert.equal(spec.options.env.ORBLOOP_SESSION_ID, "s1");
+    assert.equal("ORBLOOP_WORKSPACE_ROOT" in spec.options.env, false, "no write-only workspace env channel");
 
-  // A bridge built without cwd/workspace defaults to the launcher's directory.
-  const bridge = new EngineBridge({});
-  assert.equal(bridge.cwd, process.cwd());
-  assert.equal(bridge.workspace, resolve(process.cwd()));
+    // No selection -> the launcher's own directory.
+    const fallback = buildEngineSpawn({});
+    assert.equal(fallback.cwd, resolve(process.cwd()));
+
+    // A selection that is not a usable directory is REJECTED, never silently
+    // replaced by the launcher's cwd.
+    const missing = join(launch, "no-such-dir");
+    assert.throws(() => buildEngineSpawn({ workspace: missing }), /workspace does not exist: .*no-such-dir/);
+    const file = join(launch, "a-file.txt");
+    writeFileSync(file, "x", "utf-8");
+    assert.throws(() => buildEngineSpawn({ workspace: file }), /workspace is not a directory: .*a-file\.txt/);
+    // ...and a bridge built with a bad selection refuses to construct/boot.
+    assert.throws(() => new EngineBridge({ workspace: missing }), /workspace does not exist/);
+    assert.throws(() => new EngineBridge({ workspace: file }), /workspace is not a directory/);
+
+    // A bridge built without a selection defaults to the launcher's directory.
+    const bridge = new EngineBridge({});
+    assert.equal(bridge.workspace, resolve(process.cwd()));
+  } finally {
+    rmSync(launch, { recursive: true, force: true });
+  }
 });
 
 test("engine bridge: a desktop launched in a foreign directory works THERE, not in the package", { timeout: 180_000 }, async () => {
@@ -285,6 +304,75 @@ test("engine bridge: a desktop launched in a foreign directory works THERE, not 
     assert.doesNotMatch(bridge.stderrLog, /DECOY_ENGINE_RAN/, "the package entry point must be used, not the caller's relative path");
   } finally {
     try { await bridge?.stop(); } catch { /* cleanup */ }
+    process.chdir(previousCwd);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("desktop workspace: launched in X, the selected workspace W IS the engine workspace", { timeout: 240_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "ouro-desktop-ws-"));
+  const home = join(root, "data");
+  const launch = join(root, "launch"); // X: where the desktop process starts
+  const work = join(root, "work");     // W: the workspace the user selected
+  mkdirSync(launch, { recursive: true });
+  mkdirSync(work, { recursive: true });
+  const outside = join(launch, "b.txt");
+  const previousCwd = process.cwd();
+  let desktop;
+  try {
+    process.chdir(launch);
+    desktop = await createDesktopServer({
+      workspace: work, port: 0,
+      env: {
+        ORBLOOP_DATA_HOME: home,
+        ORBLOOP_TEST: "1",
+        ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-workspace-provider.ts"),
+        ORBLOOP_TEST_OUTSIDE_WRITE: outside,
+        DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
+      },
+    });
+    assert.equal(samePath(desktop.bridge.workspace, work), true, "bridge.workspace is the selection");
+
+    // The engine's own truth already agrees before any query runs.
+    const st = await api(desktop, "/api/status");
+    assert.equal(st.status, 200);
+    assert.equal(samePath(st.data.status.workspace.root, work), true, `status.workspace.root must be W, got ${st.data.status.workspace.root}`);
+
+    // Approve the per-tool prompts so the writes actually reach the workspace
+    // gate; the gate itself must still refuse the out-of-workspace path.
+    const asked = [];
+    const answered = new Set();
+    const onEvent = (ev) => {
+      if (!ev || ev.type !== "permission_request" || !ev.id || answered.has(ev.id)) return;
+      answered.add(ev.id);
+      asked.push(String(ev.tool));
+      api(desktop, "/api/permission", { id: ev.id, allow: true, scope: "one-shot" }).catch(() => {});
+    };
+    desktop.bridge.on("event", onEvent);
+
+    const from = desktop.bridge.events.length;
+    const q = await api(desktop, "/api/query", { text: "write inside, then outside" });
+    assert.equal(q.status, 200);
+    const done = await desktop.bridge.waitFor((e) => e.type === "done" && e.id === q.data.id, { from, timeoutMs: 120_000, label: "workspace query done" });
+    desktop.bridge.off("event", onEvent);
+
+    // Relative write: lands in W (the child cwd), not in the launcher's dir.
+    assert.equal(existsSync(join(work, "a.txt")), true, "relative write must land in the selected workspace");
+    assert.equal(readFileSync(join(work, "a.txt"), "utf-8"), "written-in-workspace\n");
+    // Absolute write outside W: refused by the workspace gate, nothing written.
+    assert.ok(asked.length >= 2, `both writes must reach a permission decision, saw ${JSON.stringify(asked)}`);
+    assert.equal(existsSync(outside), false, "outside write must not land");
+    const denial = desktop.bridge.events.slice(from).reverse().find((e) => e.type === "tool_result" && e.success === false);
+    assert.ok(denial, "the outside write must fail");
+    assert.match(String(denial.error ?? denial.output ?? ""), /outside workspace/i);
+    assert.match(String(done.text ?? ""), /outside workspace/i);
+
+    // Session metadata pins W, not the launcher's cwd.
+    const meta = JSON.parse(readFileSync(join(home, "sessions", desktop.bridge.sessionId, "meta.json"), "utf-8"));
+    assert.equal(samePath(meta.workDir, work), true, `meta.workDir must be the workspace, got ${meta.workDir}`);
+    assert.equal(existsSync(join(launch, "a.txt")), false, "nothing may be written into the launcher's dir");
+  } finally {
+    try { await desktop?.close(); } catch { /* cleanup */ }
     process.chdir(previousCwd);
     rmSync(root, { recursive: true, force: true });
   }
