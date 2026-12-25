@@ -19,6 +19,11 @@ export function replEntryPath(projectRoot) {
   return join(projectRoot, "src", "repl.ts");
 }
 
+/** Desktop engine entry point inside the package (absolute, same rule as above). */
+export function engineEntryPath(projectRoot) {
+  return join(projectRoot, "src", "engine.ts");
+}
+
 export function buildTsxLaunch(input) {
   return {
     command: input.execPath ?? process.execPath,
@@ -27,7 +32,9 @@ export function buildTsxLaunch(input) {
 }
 
 /**
- * Spawn options for the agent child.
+ * Spawn options for the agent child — shared by the bin shim and the desktop
+ * EngineBridge (desktop/bridge.mjs), which only overrides `stdio` and adds
+ * windowsHide because it speaks JSONL over pipes.
  *
  * `cwd` is deliberately the CALLER's directory and must never be the package
  * root: the agent derives its workspace from process.cwd()
@@ -43,7 +50,7 @@ export function buildTsxLaunch(input) {
 export function buildSpawnOptions(input) {
   return {
     cwd: process.cwd(),
-    stdio: "inherit",
+    stdio: input.stdio ?? "inherit",
     env: buildChildEnv(input.baseEnv, { cwd: input.projectRoot }),
     shell: false,
   };

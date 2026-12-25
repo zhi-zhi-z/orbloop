@@ -4,22 +4,54 @@ import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildSpawnOptions, engineEntryPath, tsxCliPath } from "../bin/launch.js";
 
 export const DESKTOP_DIR = resolve(fileURLToPath(new URL(".", import.meta.url)));
 export const REPO_ROOT = resolve(DESKTOP_DIR, "..");
-const TSX_CLI = join(REPO_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
-const ENGINE_ENTRY = join(REPO_ROOT, "src", "engine.ts");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Spawn spec for one engine child.
+ *
+ * Same rule as the `orbloop` bin shim (see bin/launch.js): the scripts are
+ * ABSOLUTE (package root) while `cwd` is the directory the DESKTOP was launched
+ * from. The engine derives its workspace from process.cwd()
+ * (getWorkspaceRoot() in src/security/paths.ts), so defaulting cwd to the
+ * package root made a globally installed desktop session read and write inside
+ * node_modules/orbloop. Exported so tests can assert the spec without spawning.
+ */
+export function buildEngineSpawn(input = {}) {
+  const repoRoot = input.repoRoot ?? REPO_ROOT;
+  const env = {
+    ...process.env,
+    ...(input.env ?? {}),
+    ORBLOOP_ENGINE: "1",
+    ORBLOOP_WORKSPACE_ROOT: input.workspace ?? process.cwd(),
+  };
+  // Never inherit the host's pinned identity for a fresh/session-switched
+  // engine. A switch pins the selected session explicitly.
+  delete env.ORBLOOP_SESSION_ID;
+  delete env.ORBLOOP_AGENT_ID;
+  if (input.sessionId) env.ORBLOOP_SESSION_ID = String(input.sessionId);
+  // Electron can host Node children via its bundled Node runtime.
+  if (process.versions && process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
+  const base = buildSpawnOptions({ projectRoot: repoRoot, baseEnv: env, stdio: ["pipe", "pipe", "pipe"] });
+  return {
+    command: process.execPath,
+    args: [tsxCliPath(repoRoot), engineEntryPath(repoRoot), ...(input.args ?? [])],
+    options: { ...base, cwd: input.cwd ?? base.cwd, windowsHide: true },
+  };
+}
 
 export class EngineBridge extends EventEmitter {
   constructor(opts = {}) {
     super();
     this.repoRoot = opts.repoRoot ?? REPO_ROOT;
-    this.cwd = opts.cwd ?? this.repoRoot;
-    this.workspace = resolve(opts.workspace ?? process.env.ORBLOOP_DESKTOP_WORKSPACE ?? opts.cwd ?? process.cwd());
+    this.cwd = opts.cwd ?? process.cwd();
+    this.workspace = resolve(opts.workspace ?? process.env.ORBLOOP_DESKTOP_WORKSPACE ?? this.cwd);
     this.env = opts.env ?? {};
     this.child = null;
     this.events = [];
@@ -116,25 +148,15 @@ export class EngineBridge extends EventEmitter {
 
   _spawn(args, pinnedSessionId = null) {
     if (!this.child) {
-      const env = {
-        ...process.env,
-        ...this.env,
-        ORBLOOP_ENGINE: "1",
-        ORBLOOP_WORKSPACE_ROOT: this.workspace,
-      };
-      // Never inherit the host's pinned identity for a fresh/session-switched
-      // engine. A switch pins the selected session explicitly below.
-      delete env.ORBLOOP_SESSION_ID;
-      delete env.ORBLOOP_AGENT_ID;
-      if (pinnedSessionId) env.ORBLOOP_SESSION_ID = String(pinnedSessionId);
-      // Electron can host Node children via its bundled Node runtime.
-      if (process.versions && process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
-      const child = spawn(process.execPath, [TSX_CLI, ENGINE_ENTRY, ...args], {
+      const spec = buildEngineSpawn({
+        repoRoot: this.repoRoot,
         cwd: this.cwd,
-        env,
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
+        workspace: this.workspace,
+        env: this.env,
+        args,
+        sessionId: pinnedSessionId,
       });
+      const child = spawn(spec.command, spec.args, spec.options);
       this.child = child;
       this._closing = false;
       this.stderrLog = "";
