@@ -12,7 +12,6 @@
 // =============================================================================
 
 import { spawn } from "node:child_process";
-import { createWechatServer } from "./wechat/server.js";
 import { createWechatSharedRuntime } from "./wechat/shared-runtime.js";
 import { reportError } from "./util/error-report.js";
 
@@ -22,6 +21,11 @@ const runtime = await createWechatSharedRuntime();
 const PORT = parseInt(process.env["WECHAT_PORT"] || "9878");
 console.log(`🤖 Orbloop WeChat Bot (shared runtime, read-only) :${PORT} session=${runtime.sessionId}`);
 console.log("   Write/bash tools are disabled by a one-way read-only latch.");
+
+// Load the HTTP server only AFTER bootstrap: it reads WECHAT_TOKEN /
+// WECHAT_ENCODING_AES_KEY / WECHAT_CORP_ID at module import, and bootstrap is
+// what loads .env. createWechatServer fails closed if any of them is missing.
+const { createWechatServer } = await import("./wechat/server.js");
 
 const server = createWechatServer({
   enqueueQuery: async (input: string, _msgType: string) => {
@@ -37,7 +41,7 @@ const server = createWechatServer({
     return;
   }
   try {
-    const cf = spawn("cloudflared", ["tunnel", "--url", `http://localhost:${p}`, "--no-autoupdate"], {
+    const cf = spawn("cloudflared", ["tunnel", "--url", `http://127.0.0.1:${p}`, "--no-autoupdate"], {
       stdio: ["ignore", "pipe", "pipe"], detached: false,
     });
     const onData = (d: Buffer) => {

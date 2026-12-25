@@ -46,6 +46,8 @@ function signature(timestamp: string, nonce: string, encrypted: string): string 
   return createHash("sha1").update([TOKEN, timestamp, nonce, encrypted].sort().join("")).digest("hex");
 }
 
+const nowSec = (): string => String(Math.floor(Date.now() / 1000));
+
 async function withServer<T>(
   deps: { enqueueQuery: (input: string, msgType: string) => Promise<{ text: string; files: string[] }> },
   fn: (port: number, server: Server) => Promise<T>,
@@ -63,10 +65,12 @@ async function withServer<T>(
 }
 
 test("WeChat server: health, unknown route and bad signature", async () => {
-  await withServer({ enqueueQuery: async () => ({ text: "unused", files: [] }) }, async (port) => {
+  await withServer({ enqueueQuery: async () => ({ text: "unused", files: [] }) }, async (port, server) => {
     const health = await fetch(`http://127.0.0.1:${port}/health`);
     assert.equal(health.status, 200);
     assert.equal(await health.text(), "OK");
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object" && addr.address === "127.0.0.1", "WeChat must bind loopback by default");
     const missing = await fetch(`http://127.0.0.1:${port}/nope`);
     assert.equal(missing.status, 404);
     const bad = await fetch(`http://127.0.0.1:${port}/wechat?msg_signature=bad&timestamp=1&nonce=2&echostr=abc`);
@@ -79,7 +83,7 @@ test("WeChat server: valid URL verification decrypts and returns echostr", async
   await withServer({ enqueueQuery: async () => ({ text: "unused", files: [] }) }, async (port) => {
     const echostr = "echo-verify-123";
     const encrypted = encryptWechat(echostr);
-    const timestamp = "1700000000";
+    const timestamp = nowSec();
     const nonce = "nonce-1";
     const sig = signature(timestamp, nonce, encrypted);
     const res = await fetch(`http://127.0.0.1:${port}/wechat?msg_signature=${sig}&timestamp=${timestamp}&nonce=${nonce}&echostr=${encodeURIComponent(encrypted)}`);
@@ -93,7 +97,7 @@ test("WeChat server: encrypted text callback reaches the injected query and retu
   await withServer({
     enqueueQuery: async (input, msgType) => { seen.push({ input, msgType }); return { text: "pong from shared runtime", files: [] }; },
   }, async (port) => {
-    const timestamp = "1700000001";
+    const timestamp = nowSec();
     const nonce = "nonce-2";
     const plain = `<xml><ToUserName><![CDATA[corp-test]]></ToUserName><FromUserName><![CDATA[user-1]]></FromUserName><CreateTime>${timestamp}</CreateTime><MsgType><![CDATA[text]]></MsgType><Content><![CDATA[hello wechat]]></Content><MsgId>123456</MsgId><AgentID>1000002</AgentID></xml>`;
     const encrypted = encryptWechat(plain);
@@ -116,10 +120,55 @@ test("WeChat server: encrypted text callback reaches the injected query and retu
   });
 });
 
+test("WeChat server: POST rejects bad/missing signatures and stale timestamps without querying", async () => {
+  let calls = 0;
+  await withServer({ enqueueQuery: async () => { calls++; return { text: "should not run", files: [] }; } }, async (port) => {
+    const timestamp = nowSec();
+    const nonce = "nonce-bad";
+    const plain = `<xml><ToUserName><![CDATA[corp-test]]></ToUserName><FromUserName><![CDATA[user-1]]></FromUserName><CreateTime>${timestamp}</CreateTime><MsgType><![CDATA[text]]></MsgType><Content><![CDATA[attack]]></Content><MsgId>987</MsgId><AgentID>1000002</AgentID></xml>`;
+    const encrypted = encryptWechat(plain);
+    const body = `<xml><Encrypt><![CDATA[${encrypted}]]></Encrypt></xml>`;
+    const post = (query: string) => fetch(`http://127.0.0.1:${port}/wechat?${query}`, {
+      method: "POST", headers: { "content-type": "application/xml" }, body,
+    });
+    const bad = await post(`msg_signature=deadbeef&timestamp=${timestamp}&nonce=${nonce}`);
+    assert.equal(bad.status, 403);
+    const missing = await post(`timestamp=${timestamp}&nonce=${nonce}`);
+    assert.equal(missing.status, 403);
+    const oldTs = String(Number(timestamp) - 3600);
+    const oldSig = signature(oldTs, nonce, encrypted);
+    const stale = await post(`msg_signature=${oldSig}&timestamp=${oldTs}&nonce=${nonce}`);
+    assert.equal(stale.status, 403);
+    assert.equal(calls, 0, "unauthenticated/stale callbacks must not reach the query");
+  });
+});
+
+test("WeChat server: replayed signed callback is ignored after the first processing", async () => {
+  const seen: string[] = [];
+  await withServer({
+    enqueueQuery: async (input) => { seen.push(input); return { text: "pong", files: [] }; },
+  }, async (port) => {
+    const timestamp = nowSec();
+    const nonce = "nonce-replay";
+    const plain = `<xml><ToUserName><![CDATA[corp-test]]></ToUserName><FromUserName><![CDATA[user-1]]></FromUserName><CreateTime>${timestamp}</CreateTime><MsgType><![CDATA[text]]></MsgType><Content><![CDATA[only once]]></Content><MsgId>555</MsgId><AgentID>1000002</AgentID></xml>`;
+    const encrypted = encryptWechat(plain);
+    const sig = signature(timestamp, nonce, encrypted);
+    const url = `http://127.0.0.1:${port}/wechat?msg_signature=${sig}&timestamp=${timestamp}&nonce=${nonce}`;
+    const body = `<xml><Encrypt><![CDATA[${encrypted}]]></Encrypt></xml>`;
+    const first = await fetch(url, { method: "POST", headers: { "content-type": "application/xml" }, body });
+    assert.equal(first.status, 200);
+    assert.match(await first.text(), /<Encrypt>/);
+    const second = await fetch(url, { method: "POST", headers: { "content-type": "application/xml" }, body });
+    assert.equal(second.status, 200);
+    assert.equal(await second.text(), "success");
+    assert.equal(seen.length, 1, "replayed ciphertext must not enqueue a second query");
+  });
+});
+
 test("WeChat server: enter_agent event replies without invoking the query dependency", async () => {
   let calls = 0;
   await withServer({ enqueueQuery: async () => { calls++; return { text: "should not run", files: [] }; } }, async (port) => {
-    const timestamp = "1700000002";
+    const timestamp = nowSec();
     const nonce = "nonce-3";
     const plain = `<xml><ToUserName><![CDATA[corp-test]]></ToUserName><FromUserName><![CDATA[user-1]]></FromUserName><CreateTime>${timestamp}</CreateTime><MsgType><![CDATA[event]]></MsgType><Event><![CDATA[enter_agent]]></Event><AgentID>1000002</AgentID></xml>`;
     const encrypted = encryptWechat(plain);
