@@ -20,6 +20,34 @@ All notable changes to Orbloop Agent. Dates are local (Asia/Shanghai).
 
 > **v1.25.3 — WeChat read-only boundary security fix**: removes the CLI’s inline WeChat server that reused the writable `queryLoop` without `lockHeadlessToolset`; WeChat now runs **only** through `npm run wechat` (`src/wechat-bot.ts` → `createWechatSharedRuntime`), which installs the one-way read-only latch before bootstrap. The dedicated bot is documented, gets an npm script and optional tunnel handling; the CLI only prints a notice when WeChat credentials are configured.
 
+> **v1.25.4 — WeChat callback hardening + bin launcher fix**: GET/POST callbacks now both verify `msg_signature` + timestamp skew and dedupe replayed signed callbacks; WeChat config is fail-closed (no hardcoded AES key; required env must be present), loopback binding by default, and `.env` is actually honored via delayed server import. Also rolls in #15 (bin spawns node + local tsx directly; no npx/cmd/shell:true/DEP0190) and #17 (error-report c8 worker-loss gate), with docs/metrics corrected.
+
+## [1.25.4] — 2026-12-25
+
+### Security / WeChat callback hardening
+
+- **All callbacks authenticated**: GET URL verification and POST messages both validate `msg_signature` (constant-time compare) and a timestamp within ±5 minutes (`CALLBACK_MAX_SKEW_SEC=300`). Missing/bad signatures and stale requests return **403** before decryption/query; prior POST handling decrypted and enqueued without any signature check. Replayed signed callbacks (same signature within 5 minutes) are ignored after the first processing instead of enqueueing duplicate queries.
+- **Fail-closed config, no default key**: removed the hardcoded fallback AES key (`Hpdz...`). `WECHAT_TOKEN`, `WECHAT_CORP_ID`, and a valid 43-character base64 `WECHAT_ENCODING_AES_KEY` are now required; missing/invalid config fails at `createWechatServer` startup with a clear error, before listening. `wechat-bot.ts` dynamically imports the HTTP server only after bootstrap (which loads `.env`), so `.env` credentials and `WECHAT_PORT` are honored.
+- **Loopback by default**: WeChat HTTP server now binds `127.0.0.1` (cloudflared connects to `127.0.0.1`); set `WECHAT_BIND_HOST=0.0.0.0` only for deliberate direct LAN callbacks. Tunnel opt-out remains `ORBLOOP_WECHAT_TUNNEL=0`.
+
+### Bin launcher / CI / docs (rolls in #15, #17)
+
+- **`bin/orbloop.js` spawns node + local `tsx/dist/cli.mjs` directly** (with `shell:false`, no `npx`, no `cmd.exe` quoting). This preserves the DEP0190 fix from #15 and passes all arguments verbatim (incl. spaces, quotes, `&|<>`, `%VAR%`); missing `tsx` prints a clear `npm install` error. New `bin/launch.js` + `tests2/bin-launch.test.ts` (verbatim arg spec + real `sessions` smoke, no DEP0190).
+- **CI**: error-report coverage floor is now 40/70/45 (observed c8/tsx worker loss 42.1/92.72/50 on v1.25.3 tag/nightly, reruns green; standalone 100/95/100); `file-lock.ts` floor already 50/55/70. `README` audit/gate text corrected: full `npm audit` is **0** (Dependabot overrides), error-report gate is 40/70/45.
+- **Docs**: README security boundary, Multi-Channel and WeChat Work Integration describe required env/fail-closed, callback signature/timestamp/replay, loopback binding, `.env` timing, tunnel opt-out and container/VM caveat. `tests2/README` test inventory/metrics updated.
+
+### 升级 / 行为注意
+
+- **Breaking for existing WeChat setups**: `WECHAT_ENCODING_AES_KEY` is now mandatory (previously missing key silently used a hardcoded key); set it in `.env`/environment, and `WECHAT_TOKEN` + `WECHAT_CORP_ID` too. `npm run wechat` exits if any is missing/invalid.
+- **Loopback by default**: direct LAN WeChat callbacks stop working unless `WECHAT_BIND_HOST=0.0.0.0` or a local tunnel/reverse proxy is used (Cloudflare Tunnel path uses 127.0.0.1 automatically). Callbacks must now carry a fresh valid signature; old URLs/clients without `msg_signature` will get 403.
+- `orbloop` bin no longer uses `npx`; run `npm install` first (local `tsx` is required). No new dependencies; no protocol/tool changes.
+
+### 内部实现 / Verification
+
+- `src/wechat/server.ts`: removed default AES key; `assertWechatConfig()`; `verifyWechatCallback()` (signature, timestamp skew, timing-safe compare), per-server replay cache (`CALLBACK_REPLAY_TTL_MS`, bounded 1024), POST 403/replay handling, `WECHAT_BIND_HOST`/loopback host passed to `listenFallback`. `src/wechat-bot.ts`: dynamic server import after bootstrap, 127.0.0.1 tunnel URL. `bin/orbloop.js` + `bin/launch.js`: node+local tsx direct spawn; removed cmd/npx/quoteArg path. `tests2/wechat-server.test.ts` (6: + bad/missing/stale POST + replay), `tests2/wechat-entrypoint.test.ts` (5: + `.env` boot + fail-closed missing creds), `tests2/bin-launch.test.ts` (2). `README.md`, `tests2/README.md`, `docs/security-audit-2026-12-20.md`, `CONTRIBUTING.md` docs.
+- **指标**：`tests2` **596 / 596 pass / 0 skip / 0 fail**；desktop **3 / 3**；覆盖 **84.52% lines / 75.9% branches / 85% functions**；67 gates 不变；`repl.ts` 68.13/75.47/88.23；`wechat/server.ts` 86.6/62.13/92.85；`wechat/api-client.ts` 37.3/100/5.88；`audit:any` 464/61 不变；空 catch 1；`audit:prod` / full `npm audit` **0**；legacy 15/15；mutation 11/11；soak 120+20；typecheck/imports/dead 绿。
+- CI：见本次发布 PR / main / tag / nightly 运行。
+
 ## [1.25.3] — 2026-12-25
 
 ### Security fix / 安全修复

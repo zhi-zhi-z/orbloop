@@ -6,17 +6,35 @@ import { reportError } from "../util/error-report.js";
 
 import { createServer } from "node:http";
 import type { Server } from "node:http";
-import { createHash, createDecipheriv, createCipheriv, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createDecipheriv, createCipheriv, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync as fexists, statSync, readdirSync } from "node:fs";
 import { uploadMedia, sendText, sendImage, sendFile } from "./api-client.js";
 import { sanitizeExternal } from "../security/injection-guard.js";
 import { listenFallback } from "../coordination/listen-fallback.js";
 
-// ---- Config (from env) ----
-const TOKEN = process.env["WECHAT_TOKEN"] || "";
-const ENCODING_AES_KEY = process.env["WECHAT_ENCODING_AES_KEY"] || "HpdzIGY5hbA1rxiPDmdUEQw1JsAdgUrMcA2vsSfjsJs";
-const CORP_ID = process.env["WECHAT_CORP_ID"] || "";
-const AES_KEY = Buffer.from(ENCODING_AES_KEY + "=", "base64");
+// ---- Config (from env; wechat-bot dynamically imports this module AFTER
+// bootstrap has loaded .env, so `npm run wechat` honors .env too) ----
+const TOKEN = (process.env["WECHAT_TOKEN"] || "").trim();
+const ENCODING_AES_KEY = (process.env["WECHAT_ENCODING_AES_KEY"] || "").trim();
+const CORP_ID = (process.env["WECHAT_CORP_ID"] || "").trim();
+const AES_KEY = ENCODING_AES_KEY ? Buffer.from(ENCODING_AES_KEY + "=", "base64") : Buffer.alloc(0);
+const CALLBACK_MAX_SKEW_SEC = 300;
+const CALLBACK_REPLAY_TTL_MS = 300_000;
+
+/** Fail closed: WeChat needs all three values; a missing AES key must never fall
+ * back to a hardcoded key. Called by createWechatServer before it can listen. */
+function assertWechatConfig(): void {
+  const missing: string[] = [];
+  if (!TOKEN) missing.push("WECHAT_TOKEN");
+  if (!CORP_ID) missing.push("WECHAT_CORP_ID");
+  if (!ENCODING_AES_KEY) missing.push("WECHAT_ENCODING_AES_KEY");
+  if (missing.length > 0) {
+    throw new Error(`WeChat config missing: ${missing.join(", ")}. Set them in the environment or .env, then run \`npm run wechat\`.`);
+  }
+  if (!/^[A-Za-z0-9+/]{43}$/.test(ENCODING_AES_KEY) || AES_KEY.length !== 32) {
+    throw new Error("WeChat config invalid: WECHAT_ENCODING_AES_KEY must be a 43-character base64 key (32 bytes decoded).");
+  }
+}
 
 // ---- Crypto ----
 function wechatDecrypt(encrypted: string): string {
@@ -43,6 +61,26 @@ function wechatEncrypt(text: string): string {
 
 function wechatSignature(timestamp: string, nonce: string, encrypt: string): string {
   return createHash("sha1").update([TOKEN, timestamp, nonce, encrypt].sort().join("")).digest("hex");
+}
+
+function safeEqualHex(a: string, b: string): boolean {
+  const x = Buffer.from(a, "utf8");
+  const y = Buffer.from(b, "utf8");
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+/** Both GET URL verification and POST callbacks must carry a valid signature
+ * and a fresh timestamp. Returns an error label for logs; never includes secrets. */
+function verifyWechatCallback(url: URL, encrypted: string): { ok: boolean; error?: string } {
+  const sig = url.searchParams.get("msg_signature") || "";
+  const timestamp = url.searchParams.get("timestamp") || "";
+  const nonce = url.searchParams.get("nonce") || "";
+  if (!sig || !timestamp || !nonce || !encrypted) return { ok: false, error: "missing signature parameters" };
+  const ts = Number(timestamp);
+  if (!Number.isFinite(ts)) return { ok: false, error: "invalid timestamp" };
+  if (Math.abs(Math.floor(Date.now() / 1000) - ts) > CALLBACK_MAX_SKEW_SEC) return { ok: false, error: "stale timestamp" };
+  if (!safeEqualHex(sig, wechatSignature(timestamp, nonce, encrypted))) return { ok: false, error: "bad signature" };
+  return { ok: true };
 }
 
 function encryptXmlReply(toUser: string, fromUser: string, innerXml: string): string {
@@ -164,6 +202,16 @@ async function pushFiles(toUser: string, files: string[]): Promise<void> {
 // ---- Create server ----
 export function createWechatServer(deps: WechatServerDeps, port?: number, onPort?: (port: number) => void): Server {
   const PORT = port ?? parseInt(process.env["WECHAT_PORT"] || "9878");
+  assertWechatConfig();
+  const seenCallbacks = new Map<string, number>();
+  const pruneSeenCallbacks = (now: number): void => {
+    for (const [key, at] of seenCallbacks) if (now - at > CALLBACK_REPLAY_TTL_MS) seenCallbacks.delete(key);
+    while (seenCallbacks.size > 1024) {
+      const oldest = seenCallbacks.keys().next().value;
+      if (oldest === undefined) break;
+      seenCallbacks.delete(oldest);
+    }
+  };
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://localhost:${PORT}`);
@@ -171,13 +219,9 @@ export function createWechatServer(deps: WechatServerDeps, port?: number, onPort
     // GET: URL verification
     if (req.method === "GET" && url.pathname === "/wechat") {
       const echostr = url.searchParams.get("echostr") || "";
-      const timestamp = url.searchParams.get("timestamp") || "";
-      const nonce = url.searchParams.get("nonce") || "";
-      const sig = url.searchParams.get("msg_signature") || "";
-
-      const expected = wechatSignature(timestamp, nonce, echostr);
-      if (sig !== expected) {
-        console.log("[WeChat] Sig mismatch — Forbidden");
+      const checked = verifyWechatCallback(url, echostr);
+      if (!checked.ok) {
+        console.log(`[WeChat] Rejected URL verification: ${checked.error}`);
         res.writeHead(403); res.end("Forbidden"); return;
       }
 
@@ -195,7 +239,21 @@ export function createWechatServer(deps: WechatServerDeps, port?: number, onPort
         try {
           const encMatch = body.match(/<Encrypt><!\[CDATA\[(.*?)\]\]><\/Encrypt>/);
           if (!encMatch) { res.end("success"); return; }
-          const decrypted = wechatDecrypt(encMatch[1]);
+          const encrypted = encMatch[1];
+          const checked = verifyWechatCallback(url, encrypted);
+          if (!checked.ok) {
+            console.log(`[WeChat] Rejected callback: ${checked.error}`);
+            res.writeHead(403); res.end("Forbidden"); return;
+          }
+          const replayKey = url.searchParams.get("msg_signature") || encrypted;
+          const now = Date.now();
+          pruneSeenCallbacks(now);
+          if (seenCallbacks.has(replayKey)) {
+            console.log("[WeChat] Duplicate callback ignored");
+            res.end("success"); return;
+          }
+          seenCallbacks.set(replayKey, now);
+          const decrypted = wechatDecrypt(encrypted);
           const msg = parseMessage(decrypted);
 
           console.log(`[WeChat] ${msg.fromUser} [${msg.msgType}]: ${(msg.content || msg.recognition || msg.picUrl || "").slice(0, 80)}`);
@@ -266,7 +324,10 @@ export function createWechatServer(deps: WechatServerDeps, port?: number, onPort
   });
 
   // Port fallback: a second instance sharing the same env must not crash on EADDRINUSE.
-  listenFallback(server, PORT, { name: "WeChat", onPort: (p) => {
+  // Callbacks arrive through a local tunnel/reverse proxy. Bind loopback by
+  // default; only opt into LAN exposure explicitly via WECHAT_BIND_HOST.
+  const host = (process.env["WECHAT_BIND_HOST"] || "").trim() || "127.0.0.1";
+  listenFallback(server, PORT, { name: "WeChat", host, onPort: (p) => {
     console.log(`[WeChat] Server :${p}  (AgentID: ${process.env["WECHAT_AGENT_ID"] || "?"})`);
     onPort?.(p);
   } });

@@ -5,7 +5,7 @@
 // inline `createWechatServer({ enqueueQuery })` block in repl.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer as createNetServer } from "node:net";
@@ -14,6 +14,7 @@ import { spawnTsx, REPO_ROOT } from "./helpers/tsx-spawn.js";
 import { isolatedProcessEnv } from "./helpers/isolated-env.js";
 
 const read = (rel: string): string => readFileSync(fileURLToPath(new URL(`../${rel}`, import.meta.url)), "utf-8");
+const AES_KEY_STR = Buffer.alloc(32, 7).toString("base64").replace(/=+$/, "");
 
 test("CLI repl must not start WeChat inline on its writable queryLoop", () => {
   const repl = read("src/repl.ts");
@@ -64,6 +65,17 @@ test("wechat-bot entry boots the read-only shared runtime and serves /health", {
       s.close(() => resolve(p));
     });
   });
+  // WECHAT_* live in .env (like production): wechat-bot imports the HTTP server
+  // only after bootstrap has loaded .env, so the fail-closed config check sees
+  // these values and WECHAT_PORT from .env is honored.
+  writeFileSync(join(ws, ".env"), [
+    "WECHAT_TOKEN=wechat-test-token",
+    "WECHAT_CORP_ID=corp-test",
+    `WECHAT_ENCODING_AES_KEY=${AES_KEY_STR}`,
+    `WECHAT_PORT=${port}`,
+    "WECHAT_AGENT_ID=1000002",
+    "",
+  ].join("\n"), "utf-8");
   const child = spawnTsx([join(REPO_ROOT, "src", "wechat-bot.ts")], {
     cwd: ws,
     env: isolatedProcessEnv({
@@ -72,7 +84,6 @@ test("wechat-bot entry boots the read-only shared runtime and serves /health", {
       ORBLOOP_TEST: "1",
       DEEPSEEK_API_KEY: "sk-test-wechat-entry-not-a-real-key",
       NO_COLOR: "1",
-      WECHAT_PORT: String(port),
       ORBLOOP_WECHAT_TUNNEL: "0",
     }),
     stdio: ["ignore", "pipe", "pipe"],
@@ -101,6 +112,39 @@ test("wechat-bot entry boots the read-only shared runtime and serves /health", {
       child.once("exit", () => resolve());
       try { child.kill(); } catch { resolve(); }
     });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("wechat-bot fails closed when WECHAT_* credentials are missing", { timeout: 120_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "orbloop-wechat-nocreds-"));
+  const ws = join(root, "work");
+  const home = join(root, "data");
+  mkdirSync(ws, { recursive: true });
+  const child = spawnTsx([join(REPO_ROOT, "src", "wechat-bot.ts")], {
+    cwd: ws,
+    env: isolatedProcessEnv({
+      ORBLOOP_DATA_HOME: home,
+      ORBLOOP_WORKSPACE_ROOT: ws,
+      ORBLOOP_TEST: "1",
+      DEEPSEEK_API_KEY: "sk-test-wechat-entry-not-a-real-key",
+      NO_COLOR: "1",
+      ORBLOOP_WECHAT_TUNNEL: "0",
+    }),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr?.on("data", (d) => { stderr += String(d); });
+  try {
+    const code = await new Promise<number | null>((resolve) => {
+      child.once("exit", (c) => resolve(c));
+      setTimeout(() => { try { child.kill(); } catch { /* already gone */ } }, 60_000);
+    });
+    assert.notEqual(code, 0, "missing WeChat credentials must not start the server");
+    assert.match(stderr, /WeChat config missing/);
+    assert.match(stderr, /WECHAT_ENCODING_AES_KEY/);
+  } finally {
+    try { child.kill(); } catch { /* already gone */ }
     rmSync(root, { recursive: true, force: true });
   }
 });
