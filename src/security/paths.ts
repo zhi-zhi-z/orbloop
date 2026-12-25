@@ -7,7 +7,7 @@
 
 import { resolve, join, dirname, basename } from "node:path";
 import { homedir } from "node:os";
-import { realpathSync } from "node:fs";
+import { realpathSync, existsSync, statSync } from "node:fs";
 import { secretReadsAllowed } from "./secrets.js";
 
 export interface SecurityPathsConfig {
@@ -170,6 +170,34 @@ export function isSystemWriteBlockedNormalized(target: string): string | null {
 /** Hard system-path block: returns a reason string, or null if the path is not system-protected. */
 export function isSystemWriteBlocked(path: string): string | null {
   return isSystemWriteBlockedNormalized(norm(path));
+}
+
+/**
+ * Validate a directory the user picked as the new workspace (desktop switch, and
+ * `workspace_set`). A filesystem root, the home directory itself and the system
+ * dirs guardWrite already hard-blocks are mistakes, not workspaces — catching
+ * them HERE keeps one rule set instead of a second copy in the desktop shell.
+ */
+export function checkWorkspaceChoice(dir: string): { ok: true; root: string } | { ok: false; error: string } {
+  const raw = String(dir ?? "").trim();
+  if (!raw) return { ok: false, error: "empty path" };
+  const abs = resolve(raw);
+  try {
+    if (!existsSync(abs)) return { ok: false, error: `workspace does not exist: ${abs}` };
+    if (!statSync(abs).isDirectory()) return { ok: false, error: `workspace is not a directory: ${abs}` };
+  } catch (e: any) {
+    return { ok: false, error: `workspace is not readable: ${abs} (${e?.message ?? e})` };
+  }
+  const canonical = canonicalPath(abs);
+  if (dirname(canonical) === canonical) {
+    return { ok: false, error: `refusing to use a filesystem root as the workspace: ${abs}` };
+  }
+  if (norm(abs) === norm(homedir())) {
+    return { ok: false, error: `refusing to use the home directory itself as the workspace: ${abs}` };
+  }
+  const sys = isSystemWriteBlocked(abs);
+  if (sys) return { ok: false, error: `refusing to use a ${sys} as the workspace: ${abs}` };
+  return { ok: true, root: abs };
 }
 
 // Workspace metadata / agent-control files that write/edit/rm may never touch

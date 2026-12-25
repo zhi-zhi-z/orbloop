@@ -1,10 +1,10 @@
-﻿// Desktop MVP integration: local tokenized server + EngineBridge over the real
+// Desktop MVP integration: local tokenized server + EngineBridge over the real
 // engine.ts JSONL child (deterministic providers, temp data home/workspace).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, existsSync, readFileSync, rmSync, writeFileSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { tmpdir, homedir } from "node:os";
+import { isAbsolute, join, resolve, parse } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDesktopServer } from "../server.mjs";
 import { EngineBridge, REPO_ROOT, buildEngineSpawn } from "../bridge.mjs";
@@ -382,13 +382,81 @@ test("desktop workspace: launched in X, the selected workspace W IS the engine w
   }
 });
 
+test("desktop workspace switch: restart into the picked dir as a NEW session; busy / filesystem root / home refused", { timeout: 240_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "ouro-desktop-switch-"));
+  const home = join(root, "data");
+  const dirA = join(root, "a");
+  const dirB = join(root, "b");
+  mkdirSync(dirA, { recursive: true });
+  mkdirSync(dirB, { recursive: true });
+  let desktop;
+  try {
+    desktop = await createDesktopServer({
+      workspace: dirA, port: 0,
+      env: {
+        ORBLOOP_DATA_HOME: home,
+        ORBLOOP_TEST: "1",
+        ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
+        DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
+      },
+    });
+    const firstSession = desktop.bridge.sessionId;
+    assert.ok(firstSession);
+
+    // A running query blocks the switch (no engine is killed mid-run).
+    desktop.bridge.busy = true;
+    await assert.rejects(() => desktop.bridge.switchWorkspace(dirB), /running/i);
+    desktop.bridge.busy = false;
+    assert.equal(samePath(desktop.bridge.workspace, dirA), true, "a refused switch must not move the workspace");
+
+    // The engine's own paths.ts rules decide what may be a workspace.
+    const driveRoot = parse(dirA).root;
+    await assert.rejects(() => desktop.bridge.switchWorkspace(driveRoot), /filesystem root/i);
+    const userHome = homedir();
+    if (!samePath(userHome, driveRoot)) {
+      await assert.rejects(() => desktop.bridge.switchWorkspace(userHome), /home directory/i);
+    }
+    // Rejections roll back: still in A, still answering.
+    assert.equal(samePath(desktop.bridge.workspace, dirA), true);
+    assert.equal(samePath(desktop.bridge.status.workspace.root, dirA), true);
+
+    // A real switch: new session, engine child really runs in B.
+    const snap = await desktop.bridge.switchWorkspace(dirB);
+    assert.equal(samePath(snap.status.workspace.root, dirB), true, "status.workspace.root must follow the switch");
+    assert.notEqual(snap.sessionId, firstSession, "a workspace switch starts a NEW session");
+    assert.deepEqual(snap.history, [], "no cross-workspace resume");
+    assert.equal(samePath(desktop.bridge.workspace, dirB), true);
+    const id = await desktop.bridge.query("hello from b");
+    await desktop.bridge.waitFor((e) => e.type === "done" && e.id === id, { timeoutMs: 90_000, label: "post-switch query" });
+    const meta = JSON.parse(readFileSync(join(home, "sessions", desktop.bridge.sessionId, "meta.json"), "utf-8"));
+    assert.equal(samePath(meta.workDir, dirB), true, "the restarted engine must run in the new workspace");
+  } finally {
+    try { await desktop?.close(); } catch { /* cleanup */ }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("desktop renderer: the workspace label reads status.workspace.root only", () => {
   // No DOM harness in CI, so pin the data flow at the source level: the label
   // must come from the engine's status event, and the old independent
-  // `state.workspace` / `snapshot.workspace` source must be gone.
+  // `state.workspace` / `snapshot.workspace` source must be gone. The switch is
+  // Electron-only and can only open the native dialog (no renderer-supplied path).
   const appJs = readFileSync(join(REPO_ROOT, "desktop", "renderer", "app.js"), "utf-8");
   const ok = (cond, msg) => assert.equal(!!cond, true, msg);
   ok(appJs.includes(`function workspaceRoot() { return String(state.status?.workspace?.root || ""); }`), "the label reads status.workspace.root");
   ok(!appJs.includes("state.workspace"), "no renderer-side workspace copy");
   ok(!appJs.includes("snap.workspace"), "the snapshot no longer carries a workspace");
+  ok(appJs.includes("window.desktopShell.pickWorkspace"), "the switch calls the preload bridge");
+  ok(appJs.includes(`if (!isElectron || typeof pick !== "function") { btn.hidden = true;`), "web mode hides the switch button");
+
+  const html = readFileSync(join(REPO_ROOT, "desktop", "renderer", "index.html"), "utf-8");
+  ok(/id="switch-workspace"[^>]*hidden/.test(html), "the switch starts hidden and is enabled by the Electron shell");
+
+  const preload = readFileSync(join(REPO_ROOT, "desktop", "preload.cjs"), "utf-8");
+  ok(preload.includes(`pickWorkspace: () => ipcRenderer.invoke("orbloop:pick-workspace")`), "no path argument crosses the bridge");
+
+  const main = readFileSync(join(REPO_ROOT, "desktop", "electron-main.cjs"), "utf-8");
+  ok(main.includes(`ipcMain.handle("orbloop:pick-workspace", async () =>`), "the handler takes no renderer path");
+  ok(main.includes(`properties: ["openDirectory"]`), "the native directory picker is used");
+  ok(main.includes("switchWorkspace(picked.filePaths[0])"), "the picked path goes straight to the bridge");
 });

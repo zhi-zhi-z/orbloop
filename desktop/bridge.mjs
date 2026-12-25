@@ -275,6 +275,44 @@ export class EngineBridge extends EventEmitter {
     return this.start({ sessionId: null });
   }
 
+  /**
+   * Move the whole desktop session to another workspace.
+   *
+   * Semantics: stop -> new spawn cwd -> force a NEW session (no cross-workspace
+   * resume: a transcript's relative paths and tool results belong to the old
+   * directory). Nothing is persisted — the config `security.workspaceRoot` is
+   * untouched, so this lasts for the life of the desktop process only.
+   *
+   * The candidate is validated by the ENGINE (paths.ts: filesystem root, home
+   * dir, system dirs), not by a second copy of those rules here — and BEFORE the
+   * running session is killed, so a rejected pick costs nothing.
+   */
+  async switchWorkspace(dir) {
+    if (this.busy) throw new Error("A query is running. Cancel it before switching workspaces.");
+    const next = resolveEngineWorkspace(dir);
+    const previous = this.workspace;
+    if (next === previous) return this.snapshot();
+    if (this.child) {
+      const check = await this.request({ cmd: "workspace_check", dir: next }, (e) => e.type === "workspace_check", { timeoutMs: 20_000, label: "workspace_check" });
+      if (!check.ok) throw new Error(check.error || `workspace is not allowed: ${next}`);
+    }
+    await this.stop();
+    this.workspace = next;
+    try {
+      await this.start({ sessionId: null });
+    } catch (err) {
+      // Boot in the new directory failed (the engine may refuse to run there):
+      // put the old workspace back instead of leaving a dead bridge behind.
+      try {
+        await this.stop();
+        this.workspace = previous;
+        await this.start({ sessionId: null });
+      } catch { /* rollback is best-effort; the caller still sees the failure */ }
+      throw err;
+    }
+    return this.snapshot();
+  }
+
   async query(text, id = randomUUID()) {
     const t = String(text ?? "").trim();
     if (!t) throw new Error("message is empty");

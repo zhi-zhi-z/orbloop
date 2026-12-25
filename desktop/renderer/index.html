@@ -11,7 +11,10 @@
   <div id="app">
     <aside id="sidebar">
       <div class="brand">Orbloop <small>desktop mvp</small></div>
-      <div class="workspace" id="workspace" title="workspace"></div>
+      <div class="workspace-row">
+        <div class="workspace" id="workspace" title="workspace"></div>
+        <button id="switch-workspace" class="ghost" hidden title="选择另一个目录作为工作区（重启引擎并新开会话）">切换</button>
+      </div>
       <div class="side-actions">
         <button id="new-session" class="primary" title="开始新会话">＋ 新会话</button>
         <button id="fork-session" class="ghost" title="把当前会话历史复制到新会话（原会话保留）" disabled>分叉</button>

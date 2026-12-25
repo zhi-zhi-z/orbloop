@@ -1,4 +1,4 @@
-﻿// Orbloop Desktop MVP renderer: plain DOM, no build step, no innerHTML for
+// Orbloop Desktop MVP renderer: plain DOM, no build step, no innerHTML for
 // server/model content. Talks only to the tokenized local server + SSE.
 "use strict";
 
@@ -884,6 +884,35 @@ function connectEvents() {
   state.sse = es;
 }
 
+// ---- workspace switch (Electron only) ---------------------------------------
+// The renderer can NEVER hand a path to the main process: clicking this button
+// only asks the native dialog to open, and main decides what the new workspace
+// is. `desktop:web` (no Electron) shows the path read-only instead.
+function setupWorkspaceSwitch() {
+  const btn = $("switch-workspace");
+  const pick = window.desktopShell && window.desktopShell.pickWorkspace;
+  if (!isElectron || typeof pick !== "function") { btn.hidden = true; btn.onclick = null; return; }
+  btn.hidden = false;
+  btn.onclick = async () => {
+    if (state.busy) { toast("运行中，先停止再切换工作区"); return; }
+    btn.disabled = true;
+    try {
+      const r = await pick();
+      if (!r || r.canceled) return;
+      if (!r.ok) { toast(`切换失败：${r.error || "这个目录不能作为工作区"}`); return; }
+      state.pendingPermissions = [];
+      state.pendingAsks = [];
+      if (r.snapshot) applySnapshot(r.snapshot, { replaceChat: true });
+      clearBanner();
+      toast(`工作区已切换：${r.workspace || workspaceRoot()}`);
+    } catch (e) {
+      toast(`切换失败：${e.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+}
+
 // ---- actions ----------------------------------------------------------------
 async function sendMessage() {
   const input = $("input");
@@ -921,6 +950,7 @@ async function refreshSessions() {
 
 async function boot() {
   setupNotificationButton();
+  setupWorkspaceSwitch();
   $("input").addEventListener("input", updateComposer);
   $("input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMessage(); }
