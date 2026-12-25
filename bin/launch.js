@@ -1,15 +1,50 @@
 // Pure launch specification for the `orbloop` bin shim.
 // Keeping this separate makes argument pass-through testable without spawning.
+//
+// Both paths are ABSOLUTE (resolved from the package root) on purpose: the shim
+// spawns the child with cwd = the user's current directory, so a relative
+// `src/repl.ts` would be looked up in the user's project instead of the package.
+// Absolute paths also make the same spec work for `npm link` (package root ==
+// repo root) and for a global install.
 import { join } from "node:path";
+import { buildChildEnv } from "./path-env.js";
 
 /** Local tsx CLI shipped with the package; avoid npx/cmd.exe argument mangling. */
 export function tsxCliPath(projectRoot) {
   return join(projectRoot, "node_modules", "tsx", "dist", "cli.mjs");
 }
 
+/** Agent entry point inside the package (absolute, independent of the child cwd). */
+export function replEntryPath(projectRoot) {
+  return join(projectRoot, "src", "repl.ts");
+}
+
 export function buildTsxLaunch(input) {
   return {
     command: input.execPath ?? process.execPath,
-    args: [tsxCliPath(input.projectRoot), "src/repl.ts", ...(input.args ?? [])],
+    args: [tsxCliPath(input.projectRoot), replEntryPath(input.projectRoot), ...(input.args ?? [])],
+  };
+}
+
+/**
+ * Spawn options for the agent child.
+ *
+ * `cwd` is deliberately the CALLER's directory and must never be the package
+ * root: the agent derives its workspace from process.cwd()
+ * (getWorkspaceRoot() in src/security/paths.ts), so chdir-ing into the package
+ * would make a globally installed `orbloop` read and write inside
+ * node_modules/orbloop. The entry path above is absolute, so nothing needs the
+ * package root as cwd.
+ *
+ * PATH still comes from buildChildEnv with the package root, which keeps the
+ * package's own `node_modules/.bin` (tsx) resolvable regardless of the caller's
+ * directory; the PATH building rules themselves are unchanged.
+ */
+export function buildSpawnOptions(input) {
+  return {
+    cwd: process.cwd(),
+    stdio: "inherit",
+    env: buildChildEnv(input.baseEnv, { cwd: input.projectRoot }),
+    shell: false,
   };
 }

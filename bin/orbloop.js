@@ -3,8 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildChildEnv } from "./path-env.js";
-import { buildTsxLaunch } from "./launch.js";
+import { buildTsxLaunch, buildSpawnOptions } from "./launch.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(__dirname, "..");
@@ -17,13 +16,10 @@ if (!existsSync(spec.args[0])) {
 
 // Spawn node + the local tsx CLI directly: no npx, no shell:true, no cmd.exe
 // quoting, so arguments with spaces, %, &, | or quotes are passed verbatim and
-// the deprecated shell-with-args form (DEP0190) is gone.
-const child = spawn(spec.command, spec.args, {
-  cwd: projectRoot,
-  stdio: "inherit",
-  env: buildChildEnv(process.env, { cwd: projectRoot }),
-  shell: false,
-});
+// the deprecated shell-with-args form (DEP0190) is gone. buildSpawnOptions pins
+// the child cwd to the caller's directory (workspace invariant) — see launch.js.
+const spawnOptions = buildSpawnOptions({ projectRoot, baseEnv: process.env });
+const child = spawn(spec.command, spec.args, spawnOptions);
 
 child.on("error", (err) => {
   console.error(`Failed to start Orbloop: ${err?.message ?? err}`);

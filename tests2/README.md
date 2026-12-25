@@ -156,7 +156,7 @@
 | `wechat-shared-runtime.test.ts` | 🟢 | v1.15.0：WeChat 走共享 bootstrap/handle.query（不再有独立 ReAct loop）；只读 allowlist 在 schema(mkTools)+ToolExecutor 双重强制；v1.24.3：WeChat 安装 one-way read-only base，bootstrap 失败/畸形只清 runtime narrowing、不重开写工具；canonical 策略 alias |
 | `wechat-entrypoint.test.ts` | 🟢 | v1.25.3：CLI `repl.ts` 不再内联 `createWechatServer`/`cloudflared`；`npm run wechat` → `wechat-bot.ts` → `createWechatSharedRuntime`（锁在 import 前）；README 独立只读入口/不自动启动；v1.25.4：`.env` 凭据 + `WECHAT_PORT` 被 bootstrap 后动态 import 的 server 读取，bot 启动 `/health`；缺 WECHAT_* 时 fail-closed 退出 |
 | `wechat-server.test.ts` | 🟢 | v1.25.3：真实 HTTP handler——health/404/坏签名 403；加密 URL 校验回显；加密文本回调→UNTRUSTED→注入 query→加密被动回复；enter_agent 事件不调用 query；v1.25.4：POST 坏/缺签名与过期时间戳 403 且不查询、同签名重放去重、默认仅绑定 127.0.0.1 |
-| `bin-launch.test.ts` | 🟢 | v1.25.4：`bin/launch.js` 把参数原文传给 `node + 本地 tsx`（空格/`%`/引号/空串不重写）；真实 `bin/orbloop.js sessions` 烟测、无 DEP0190/无 shell 层 |
+| `bin-launch.test.ts` | 🟢 | v1.25.4：`bin/launch.js` 把参数原文传给 `node + 本地 tsx`（空格/`%`/引号/空串不重写）；脚本路径为包根绝对路径、子进程 cwd 固定为用户当前目录（不 chdir 到包目录），调用方 cwd 里放诱饵 `src/repl.ts` 也不会被执行；真实 `bin/orbloop.js sessions`（cwd=临时目录）烟测、无 DEP0190/无 shell 层 |
 | `command-classifier-windows.test.ts` | 🟢 | v1.9.0 P0：Windows/PowerShell/cmd 破坏性命令、凭据移动、base64/下载→shell、EncodedCommand 等；无害命令误报控制 |
 | `cost-limits.test.ts` | 🟢 | v1.10.0：pricing/cache 估价、env 覆盖、按天 rollover、queryLoop 在 turn cost 上限前停止（不进工具） |
 | `config-wiring.test.ts` | 🟢 | v1.10.0：toolAliases 解析；bash.enabled=false 真阻断；bash cwd 跟随 selected workspace；contextMerge 死配置已删 |
