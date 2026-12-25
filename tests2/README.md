@@ -1,6 +1,6 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-24 状态：`tests2` **574 条：574 通过 / 0 跳过 / 0 失败**；
+> 2026-12-25 状态：`tests2` **591 条：591 通过 / 0 跳过 / 0 失败**；
 > `tests/` **15/15 通过**；`desktop/tests` **3/3 通过**（Node 侧 bridge/server，真实 engine 子进程；含 fork/delete 会话管理）；`tsc --noEmit` 通过；`test:soak` 通过；`npm run test:coverage`（含 per-module gates）与 `npm run test:mutation` 通过。
 
 ## 为什么这样组织
@@ -154,6 +154,8 @@
 | `runtime-state.test.ts` | 🟢 | Phase 5 显式 RuntimeState/TurnState + Phase 5c：state/services 分离、typed domains、fresh services、无 `undefined as any`、create/reset 独立默认值；seam 写穿 state；reset 清理 |
 | `security-p1.test.ts` | 🟢 | v1.5.0 P1：SSRF IPv4/IPv6/编码回环/协议/重定向路径；curl 需授权；skill 名路径穿越；MCP 默认需批准；docker argv；notify plan；search ReDoS guard；pinnedRequest 连接/Location/大小/超时 |
 | `wechat-shared-runtime.test.ts` | 🟢 | v1.15.0：WeChat 走共享 bootstrap/handle.query（不再有独立 ReAct loop）；只读 allowlist 在 schema(mkTools)+ToolExecutor 双重强制；v1.24.3：WeChat 安装 one-way read-only base，bootstrap 失败/畸形只清 runtime narrowing、不重开写工具；canonical 策略 alias |
+| `wechat-entrypoint.test.ts` | 🟢 | v1.25.3：CLI `repl.ts` 不再内联 `createWechatServer`/`cloudflared`；`npm run wechat` → `wechat-bot.ts` → `createWechatSharedRuntime`（锁在 import 前）；README 独立只读入口/不自动启动；真实 bot 启动 → `/health`（tunnel 关闭） |
+| `wechat-server.test.ts` | 🟢 | v1.25.3：真实 HTTP handler——health/404/坏签名 403；加密 URL 校验回显；加密文本回调→UNTRUSTED→注入 query→加密被动回复；enter_agent 事件不调用 query；补回 WeChat server 模块覆盖率 |
 | `command-classifier-windows.test.ts` | 🟢 | v1.9.0 P0：Windows/PowerShell/cmd 破坏性命令、凭据移动、base64/下载→shell、EncodedCommand 等；无害命令误报控制 |
 | `cost-limits.test.ts` | 🟢 | v1.10.0：pricing/cache 估价、env 覆盖、按天 rollover、queryLoop 在 turn cost 上限前停止（不进工具） |
 | `config-wiring.test.ts` | 🟢 | v1.10.0：toolAliases 解析；bash.enabled=false 真阻断；bash cwd 跟随 selected workspace；contextMerge 死配置已删 |
@@ -299,8 +301,8 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**574 / 574 pass / 0 skip / 0 fail**（2026-12-24；v1.25.2）。
-- `desktop/tests`：**3 / 3 pass**（v1.25.2；v1.25.0 加 2 条、v1.25.2 加 fork/delete；不进入 `tests2`/c8 计数；CI Windows+Linux 跑 `npm run test:desktop`，Electron GUI 不跑）。
+- `tests2`：**591 / 591 pass / 0 skip / 0 fail**（2026-12-25；v1.25.3）。
+- `desktop/tests`：**3 / 3 pass**（v1.25.2；不进入 `tests2`/c8 计数；CI Windows+Linux 跑 `npm run test:desktop`，Electron GUI 不跑）。
 - `tests`：**15 / 15 pass**（删除 `tests/assembler.test.ts` 后）。
 - `test:soak`：默认 120 轮 + 20 个 3 成员 group cycles（=60 turns）通过；实测 loop 20/60/120/500 轮、group 5/20 cycles（CI 60+20 cycles、nightly 500+50 cycles）；120 轮含 transcript 822 行/318KB 且 resume 480 msgs；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
 - **0 skip**：剩余 5 条 N/A 规格（`subtasks.test.ts` 3 条 scout、`task-tree.test.ts` 1 条 scout replay、`workflow-engine.test.ts` 1 条 `pitfalls`）已在 v1.8.0 删除；此前过时的 `subtask-notice.test.ts` 已于 v1.4.0 删除。没有用 skip 掩盖失败。
@@ -309,9 +311,9 @@ npx tsx tests2/smoke-multi.ts
 
 `npm run test:coverage`（c8，跑全部 `tests2`，输出 `coverage/` + text/json summary；nightly 上传 artifact）。**这是风险基线，不是全局门槛**：
 
-- 全量：**83.73% lines / 76.14% branches / 84.19% functions**（v1.25.2，0 skip；另 3 条 desktop bridge/server 测试）
+- 全量：**84.5% lines / 75.81% branches / 84.85% functions**（v1.25.3，0 skip；另 3 条 desktop bridge/server 测试）
 - 关键模块：`config-server.ts` 98.32% / 75.47% / 93.33%；`session-gc.ts` 96.32% / 77.67% / 100%；`message-sanitize.ts` 95.65% / 87.5% / 100%；`resume.ts` 97.31% / 77.5% / 100%；`auto-receipt.ts` 100% / 91.66% / 100%；`permission-mode.ts` 100% / 94.73% / 100%；`openai-provider.ts` 81.27% / 70.76% / 88.88%；`builtin-tools.ts` 68.93% / 70.58% / 90.9%；`runtime/prompt.ts` 99.14% / 82.72% / 100%；`runtime/post-turn.ts` 99.15% / 86.11% / 100%；`runtime/model-call.ts` 98.63% / 90.8% / 100%；`runtime/tool-batch.ts` 93.81% / 72.81% / 100%；`runtime/state.ts` 100% / 100% / 100%；`runtime/turn-limits.ts` 100% / 94.44% / 100%；`security/paths.ts` 94.44% / 83.78% / 100%；`security/egress.ts` 85.56% / 61.45% / 100%；`mcp/policy.ts` 100% / 100% / 100%；`cli/skill-installer.ts` 78.47% / 77.63% / 73.68%；`cli/slash/index.ts` 100% / 89.65% / 100%；`repl.ts` 60.9% / 68.04% / 62.12%。
-- **per-module gates**（`scripts/check-coverage.mjs`，`npm run test:coverage` 末尾执行；PR + nightly 都执行）共 **67** 个模块；低于门槛即失败。`repl.ts` 已纳入（lines 60 / branches 65 / functions 70 ratchet，实际 66.61/75.47/87.25）；`engine.ts` 70/35/60（实际 81.16/47.51/76.47）；v1.25.0 新增 `security/permission-summary.ts`（85/70/80；实际 93.04/80/87.5）与 `session/file-diff.ts`（90/80/90；实际 95.31/88.34/95.65）；另含 `mcp/output.ts`（85/70/85，MCP 8KB 分页/缓存）与 `tui/render.ts`、`tools/output.ts`、`security/permission-ask.ts`、`runtime/tool-handlers.ts`、`session/control.ts` 及实验模块低基线 gates。
+- **per-module gates**（`scripts/check-coverage.mjs`，`npm run test:coverage` 末尾执行；PR + nightly 都执行）共 **67** 个模块；低于门槛即失败。`repl.ts` 已纳入（lines 60 / branches 65 / functions 70 ratchet，实际 67.4/75.47/87.25）；`engine.ts` 70/35/60（实际 81.16/47.51/76.47）；v1.25.0 新增 `security/permission-summary.ts`（85/70/80；实际 93.04/80/87.5）与 `session/file-diff.ts`（90/80/90；实际 95.31/88.34/95.65）；v1.25.3 的 WeChat HTTP handler 现在由真实回调测试覆盖（`wechat/server.ts` gate 80/40/80；实际 85.81/45.71/90.9；旧 90% branch floor 是模块被测导入但 handler 未执行的假象；file-send/markdown/error 分支仍待补）；另含 `mcp/output.ts`（85/70/85，MCP 8KB 分页/缓存）与 `tui/render.ts`、`tools/output.ts`、`security/permission-ask.ts`、`runtime/tool-handlers.ts`、`session/control.ts` 及实验模块低基线 gates。
 - 大型单体 `repl.ts` 只作为趋势跟踪，不设硬阈值；下一步按 `docs/repl-refactor-plan.md` 渐进抽模块后，再对抽出的模块设 per-module 门槛。
 
 ## 已知缺口（下一批要补）
@@ -332,6 +334,7 @@ npx tsx tests2/smoke-multi.ts
 14. **配置/文件工具残余**：`/switch` 已加 30m 空闲 TTL（`ORBLOOP_SWITCH_TTL_MS`）并移除 env 写入 API；`read`/`edit`/`write`（含 append）已统一 8MB 上限；`read`/`edit`/`write` 对 >8MB 直接拒绝，未做流式 offset/大文件分块；`bypass` 仅跳过 permission prompt，硬门禁仍依赖原路径（已由 bootstrap E2E + 系统路径/危险 bash 测试钉住）；coverage 已有 per-module gates + nightly artifact，仍无 PR 全局阈值。
 15. **P2 metrics 加固**：`/api/metrics` 对畸形 `updatedAt`/异常字段的健壮性、跨设备/时序存储仍未做；`pruneStaleMetrics` 与实例启动的竞态未测。
 16. **Desktop MVP 残余（v1.25.0 明确非目标/缺口）**：write/edit/rm 的 pre-image 基线只在内存、重启即丢，不支持 bash 的非 git 改动 diff，也不支持文件 restore/undo；一次只跑一个 engine 子进程/会话（切换会重启并重放 transcript，运行中禁止切换）；Electron GUI/托盘/系统通知只有手工 hidden-window smoke，不进 CI（CI 只跑 Node bridge/server）；无打包/签名/自动更新；不提供设置、KB/群组/工作流编辑器或云端/多用户。`continue` pinned-session 的桌面验证见 `desktop/tests/desktop.test.mjs`（resume 仍是 fork 到新 id）。
+17. **WeChat 独立只读入口（v1.25.3）**：WeChat 只通过 `npm run wechat` 运行（CLI 不再内联自动启动）；独立 shared-runtime/只读 latch、独立 session；与 CLI 共享 data home/内存/技能，但不共享实时会话或写工具。自动 Cloudflare tunnel 可选（`ORBLOOP_WECHAT_TUNNEL=0` 关闭）；`wechat/server.ts` 分支覆盖 45.71%（file-send/markdown/error 分支待补），`api-client.ts` 只做 import 覆盖、未打真实企微 API；公网回调仍建议放在容器/VM。
 
 ## 隔离与安全
 

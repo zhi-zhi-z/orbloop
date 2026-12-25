@@ -7,7 +7,7 @@ import { reportError } from "./util/error-report.js";
 
 import * as readline from "node:readline";
 import { writeFileSync, readFileSync, existsSync as fexists, mkdirSync as mkdirSyncFS, statSync, readdirSync } from "node:fs";
-import { execSync, spawn } from "node:child_process";
+import { execSync } from "node:child_process";
 import { join, resolve as resolvePath } from "node:path";
 import { hostname } from "node:os";
 import { dataPath } from "./data-home.js";
@@ -35,7 +35,6 @@ import { SubtaskRegistry } from "./orchestration/subtasks.js";
 import { buildSessionTranscript, learnFromSession, SESSION_SUMMARY_SYSTEM } from "./recipes/session-learn.js";
 import { builtinTools, toolCount, setBashClassifier, classifyBashCommand, configureBashRuntime } from "./tools/builtin-tools.js";
 import { resolveToolAlias } from "./tools/namespaces.js";
-import { createWechatServer } from "./wechat/server.js";
 import { McpClient } from "./mcp/client.js";
 import { mcpToolDangerous, mcpServerTrustLabel, sanitizeMcpDescription } from "./mcp/policy.js";
 import { McpResultStore, formatMcpResultForTool, readMcpResultPage, MCP_READ_RESULT_FQN, MCP_READ_RESULT_DESCRIPTION, MCP_READ_RESULT_PARAMETERS } from "./mcp/output.js";
@@ -1170,8 +1169,6 @@ export async function bootstrap(): Promise<EngineHandle> {
   runtimeState.services.inbox = new Inbox({ sessionId: runtimeState.sessionId, name: runtimeState.instanceName, device: deviceName });
   try { runtimeState.services.inbox.pruneRead(); } catch  (e){ /* retention is best-effort */  reportError("repl", e); }
   runtimeState.services.blackboard.setExtras({ model: runtimeState.model });
-  const bbPorts: { wechat?: number } = {};
-  runtimeState.services.blackboard.register(bbPorts);
   // Agent-group membership: derive from group.yaml (by this sessionId) so the
   // system prompt can inject Group Context and the cross-group gate can apply.
   syncGroupContext();
@@ -1531,37 +1528,13 @@ export async function bootstrap(): Promise<EngineHandle> {
   runtimeState.services.slashParser=new SlashParser(runtimeState.services.workflowRegistry);
   const coord=runtimeState.services.agentRegistry.spawn("builtin:coordinator:v1");if(coord){runtimeState.services.agentRegistry.activate(coord.instanceId);runtimeState.activeAgents=1;}
 
-  // Start WeChat Work server + Cloudflare tunnel (set up before TUI so status shows it).
-  // Engine children skip it: the desktop manages channels centrally (one WeChat
-  // mirror per app, not per agent), and per-child cloudflared tunnels are wasteful.
-  const wechatCorpId = process.env["WECHAT_CORP_ID"];
-  const wechatToken = process.env["WECHAT_TOKEN"];
-  if (!ENGINE_MODE && wechatCorpId && wechatToken) {
-    const wechatPort = parseInt(process.env["WECHAT_PORT"] || "9878");
-    // Actual port arrives via onPort (may differ from 9878 if the first instance owns it).
-    createWechatServer({
-      enqueueQuery: async (input: string, _msgType: string) => {
-        const text = await enqueueQuery(input);
-        return { text, files: [] };
-      },
-    }, wechatPort, (p) => {
-      bbPorts.wechat = p;
-      runtimeState.services.blackboard?.sync({ ports: { ...bbPorts } });
-      ln(`${A.g}WeChat  :${p}  (AgentID: ${process.env["WECHAT_AGENT_ID"] || "?"})${A.R}`);
-      try {
-        const cf = spawn("cloudflared", ["tunnel", "--url", `http://localhost:${p}`, "--no-autoupdate"], {
-          stdio: ["ignore", "pipe", "pipe"], detached: false,
-        });
-        const onData = (d: Buffer) => {
-          const txt = d.toString();
-          const m = txt.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
-          if (m) { ln(`${A.g}Tunnel  ${m[0]}/wechat${A.R}`); }
-        };
-        cf.stdout.on("data", onData); cf.stderr.on("data", onData);
-        cf.on("error", () => {});
-        process.on("exit", () => { try { cf.kill(); } catch  (e){ reportError("repl", e); } });
-      } catch  (e){ /* cloudflared not available */  reportError("repl", e); }
-    });
+  // WeChat is deliberately NOT started inline here. The old path reused this
+  // CLI's writable queryLoop without installing the one-way read-only latch, so
+  // an external WeChat message could drive write/bash tools. WeChat now runs
+  // only through the dedicated read-only entry: `npm run wechat`
+  // (src/wechat-bot.ts -> createWechatSharedRuntime -> lockHeadlessToolset).
+  if (!ENGINE_MODE && process.env["WECHAT_CORP_ID"] && process.env["WECHAT_TOKEN"]) {
+    ln(`${A.y}WeChat credentials detected but not started: run \`npm run wechat\` (dedicated read-only entry).${A.R}`);
   }
   ln(`${A.D}Coordinator: ${coordModel.provider.name}/${coordModel.model} | Worker: ${workerModel.provider.name}/${workerModel.model}${A.R}`);
   ln(`${A.D}Tools: ${toolCount} built-in | Skills: ${runtimeState.services.skillInstaller.listInstalled().length} installed | Project: ${runtimeState.services.projectIndex?.fileCount||0} files${A.R}`);

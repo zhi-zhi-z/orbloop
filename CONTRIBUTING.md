@@ -48,6 +48,7 @@ npm run test:soak
 
 - 先读 `src/` 的分层与既有模式；不要重复实现已有工具/权限/持久化路径。
 - 安全门禁是 fail-closed：权限模式/caution/explicitOnly、只读 latch、路径/egress、MCP 输出净化、secret 脱敏、每日费用上限。改这些路径必须补安全回归测试和文档；mutation 校验也必须继续通过。
+- 外部输入（尤其 WeChat）不得接回 CLI 的可写 queryLoop：WeChat 只能通过独立只读入口 `npm run wechat`（`src/wechat-bot.ts` → `createWechatSharedRuntime`，bootstrap 前锁只读）运行；CLI/desktop 不内联启动它。
 - 遵循现有审计：不新增空 `catch`（要么处理，要么 `reportError`）；不新增显式 `any`（用具体类型或 `unknown`）；不留未使用 import/export；不得用 `innerHTML` 渲染模型/工具/服务器内容。
 - 桌面协议保持**增量兼容**：现有 JSONL 事件/命令不要破坏；`desktop/` 只驱动 `src/engine.ts`，不要在 renderer 导入 `repl.ts` 或复制 agent loop。改动 `desktop/` 时同时验证 `npm run test:desktop`，如改了 Electron 主进程/托盘/通知，请手工做一次桌面烟测（GUI 不在 CI 中）。
 - 中文/English 均可；代码注释、错误信息和文档保持一致。

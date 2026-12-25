@@ -19,9 +19,11 @@ CLI-native AI agent with full terminal integration. Built with TypeScript, runs 
        node:22-bookworm bash -lc 'npm ci && npx tsx src/repl.ts'
      ```
      也可用 Podman / 专用 VM / 云开发容器；不要挂载宿主凭据或 Docker socket，不要把不可信任务直接跑在开发机上。容器本身未纳入本仓库 CI 的自动化构建验证（需按你的运行时另行验证镜像与挂载）。
-  2. **只读工具集（模型工具面的硬开关）**：启动时设置 `ORBLOOP_READ_ONLY=1`（CLI 或桌面 engine 子进程环境均可；写在 `.env` 中也可，bootstrap 加载后首次工具检查即生效）。此时模型可见的 schema 与 `ToolExecutor` 中央检查都只允许：`read / ls / search / grep / find / view / time / memory / load_skill / webfetch / websearch`；`bash / write / edit / rm / mkdir / docker / db / curl / github / delegate / save_memory` 等**不可见也不可执行**，即使 `bypass` 也不能放行非 allowlist 工具。该锁是**单向**的：运行期 allowlist 只能继续收窄，`clearHeadlessToolAllowlist()` 不会解除环境锁；WeChat 创建时也安装 one-way base，bootstrap 失败/畸形不会重新打开工具面。WeChat 的 `wechat/headless-policy.ts` 只是 canonical `READ_ONLY_TOOL_FQNS` 的 facade（同一对象，无独立列表）。注意：该开关只约束**模型工具调用**；会话落盘、记忆提取、transcript 与桌面 engine 控制协议仍会写本地数据，因此面向不可信输入时优先用容器/VM，只读模式作为第二层。
+  2. **只读工具集（模型工具面的硬开关）**：启动时设置 `ORBLOOP_READ_ONLY=1`（CLI 或桌面 engine 子进程环境均可；写在 `.env` 中也可，bootstrap 加载后首次工具检查即生效）。此时模型可见的 schema 与 `ToolExecutor` 中央检查都只允许：`read / ls / search / grep / find / view / time / memory / load_skill / webfetch / websearch`；`bash / write / edit / rm / mkdir / docker / db / curl / github / delegate / save_memory` 等**不可见也不可执行**，即使 `bypass` 也不能放行非 allowlist 工具。该锁是**单向**的：运行期 allowlist 只能继续收窄，`clearHeadlessToolAllowlist()` 不会解除环境锁；WeChat 只能通过 `npm run wechat` 的独立只读入口运行（bootstrap 前安装 one-way base；bootstrap 失败/畸形不会重新打开工具面；CLI/desktop 不再内联启动 WeChat）；`wechat/headless-policy.ts` 只是 canonical `READ_ONLY_TOOL_FQNS` 的 facade（同一对象，无独立列表）。注意：该开关只约束**模型工具调用**；会话落盘、记忆提取、transcript 与桌面 engine 控制协议仍会写本地数据，因此面向不可信输入时优先用容器/VM，只读模式作为第二层。
 - **防御纵深不是边界**：MCP 输出/描述与 peer inbox 已经过 `sanitizeExternal` / `[UNTRUSTED]` 包装，外部文件、网页、WeChat、GitHub 输出也有标记与注入告警；这些降低被提示注入的概率，但**不能**替代容器/VM 或只读工具集。
 - **最小权限操作**：默认 `ask` 模式；`accept-edits` 只自动允许编辑工具；`bypass` 仅用于可信本机任务。不要把 API key、SSH key、云凭据或生产数据库放进与不可信任务相同的进程/容器。
+
+- **WeChat 是独立只读入口**：`npm run wechat`（`src/wechat-bot.ts`）在 bootstrap 前安装 one-way 只读 base 并走 shared-runtime；CLI/desktop **不会**内联自动启动 WeChat。仅设置 `WECHAT_CORP_ID` + `WECHAT_TOKEN` 后运行 `orbloop` 只会打印提示，不会在可写 queryLoop 上起服务。`ORBLOOP_WECHAT_TUNNEL=0` 可关闭自动 Cloudflare tunnel；公网回调仍需容器/VM 层面的隔离。
 
 ### 非生产推荐 / Experimental (not production-recommended)
 
@@ -29,7 +31,7 @@ CLI-native AI agent with full terminal integration. Built with TypeScript, runs 
 
 | 子系统 | 状态 / 已知缺口 | 建议 |
 |---|---|---|
-| **WeChat Work 全链路**（[server.ts](src/wechat/server.ts) HTTP 回调/加解密/被动回复、[api-client.ts](src/wechat/api-client.ts) token/media/发送、Cloudflare tunnel） | 仅核心 shared-runtime / headless-policy / wechat-shared E2E 有较高覆盖；server 与 api-client 覆盖率低、依赖真实凭据/公网回调 | 只读 allowlist + 容器/VM；仅接可信企微应用；把回调公网暴露视为外部输入 |
+| **WeChat Work 全链路**（[server.ts](src/wechat/server.ts) HTTP 回调/加解密/被动回复、[api-client.ts](src/wechat/api-client.ts) token/media/发送、Cloudflare tunnel） | 仅核心 shared-runtime / headless-policy / wechat-shared E2E 与 v1.25.3 的 HTTP 回调测试覆盖较高；api-client 仍仅 import 覆盖、依赖真实凭据/公网回调 | 只读 allowlist + 容器/VM；仅接可信企微应用；把回调公网暴露视为外部输入 |
 | **MCP 第三方 server**（[mcp/client.ts](src/mcp/client.ts)、[mcp/policy.ts](src/mcp/policy.ts)） | stdio 接线与策略已有测试，但任意第三方 server 的协议/行为不可控；输出已净化 + 8KB 分页取回，但非边界 | 只接可信 server；非 trusted server 保持需审批；在容器内运行；用只读工具集 |
 | **Skills 适配器**（[skills/adapters/openclaw.ts](src/skills/adapters/openclaw.ts)、[skills/adapters/claude-code.ts](src/skills/adapters/claude-code.ts)、[skills/adapters/mcp.ts](src/skills/adapters/mcp.ts)） | 适配器多为薄接线、覆盖率偏低；从外部仓库安装技能/插件视为不可信输入 | 只装可信技能；容器内运行；不要把适配器当安全边界 |
 | **Recipes 自动学习**（[recipes/auto-learn.ts](src/recipes/auto-learn.ts)、[recipes/session-learn.ts](src/recipes/session-learn.ts)、[recipes/recipe-save.ts](src/recipes/recipe-save.ts)） | 自动生成/更新的 workflow 属于模型产物；session-learn 覆盖低、默认关闭/按需启用 | 人工审查生成的 recipe；不要让其自动执行写入/外发步骤；生产环境关闭自动学习 |
@@ -43,7 +45,7 @@ CLI-native AI agent with full terminal integration. Built with TypeScript, runs 
 - **桌面边界**：桌面 server 只绑定 `127.0.0.1` 并要求每次启动的随机 token；Electron 无远程内容、无 Node integration。页面内容只来自本地 engine 子进程。
 - **不要在公开 Issue/PR 中粘贴** API key、`.env`、真实 transcript、会话目录或含个人路径的截图；提交前用 `git diff --cached` 自查。完整报告范围见 [SECURITY.md](SECURITY.md)。
 
-**Current release: v1.25.2 — desktop session-management wiring fix.** 补齐 v1.25.0 桌面 MVP 的两个缺口：`/api/session/fork` 现在有 UI 调用方（“分叉”按钮复制当前会话历史到新会话并自动切过去，原会话保留）；新增 `/api/session/delete` + `session_delete` 桥接与 UI 删除入口（仅非当前会话、确认后永久删除会话目录；当前/运行中/被其它 live instance 持有的会话拒绝删除），文档与实现一致。无新工具/协议破坏；`session_delete` 不再只是 README 里的一句承诺。此前 v1.25.1 的依赖安全/公开准备改动不变；详见 [CHANGELOG.md](CHANGELOG.md)、[desktop/README.md](desktop/README.md)。
+**Current release: v1.25.3 — WeChat read-only boundary security fix.** 修复一个真实的安全边界冲突：此前 `src/repl.ts` 在设置 `WECHAT_CORP_ID`+`WECHAT_TOKEN` 时会内联启动 WeChat 并复用 CLI 的**可写** queryLoop，从未调用 `lockHeadlessToolset()`；外部企微消息因此能驱动写/bash 工具。现在 CLI/desktop **不再内联启动 WeChat**，只提示运行独立入口；WeChat 唯一入口是 **`npm run wechat`**（`src/wechat-bot.ts` → `createWechatSharedRuntime()`），在 bootstrap 前安装单向只读 latch，并接管可选 Cloudflare tunnel（`ORBLOOP_WECHAT_TUNNEL=0` 关闭）。文档、npm script 与测试已对齐；无新产品功能。详见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/security-audit-2026-12-20.md](docs/security-audit-2026-12-20.md)。
 
 **从这里开始：** [安全边界（先读）](#安全边界先读--security-boundary--read-first) · [隐私与数据流](#privacy--data-flow) · [非生产推荐清单](#非生产推荐--experimental-not-production-recommended) · [Quick Start](#quick-start) · [内置工具](#built-in-tools) · [权限模式](#permission-modes--local-config-ui) · [Testing / 维护者](#testing-ci--observability) · [参与贡献](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
@@ -252,12 +254,13 @@ User Input → Reason (LLM streaming) → Act (Tool execution) → Review → Re
 - **Failure memory** — remembers failed strategies to avoid repetition
 - **Ctrl+C interrupt** — once to cancel the in-flight LLM stream (the AbortSignal reaches the SDK) or running tools, twice to save and exit
 
-### Multi-Channel (CLI + WeChat)
-- **CLI REPL** — full terminal agent with slash commands
-- **WeChat Work Bot** — same engine via 企业微信回调
-- **Shared state** — conversation history, memory, tools shared across channels
-- **Auto tunnel** — Cloudflare Tunnel auto-launch for WeChat callbacks
+### Multi-Channel (CLI + read-only WeChat)
 
+- **CLI REPL** — full writable terminal agent with slash commands
+- **WeChat Work Bot** — separate **`npm run wechat`** entry (`src/wechat-bot.ts`) on the shared bootstrap/queryLoop; one-way read-only latch before bootstrap; no bash/write/edit/rm
+- **Not auto-started** — the CLI no longer starts WeChat inline; setting `WECHAT_CORP_ID`/`WECHAT_TOKEN` only prints a reminder to run the dedicated entry
+- **Separate session, shared data home** — same memory/skills/data home as CLI/desktop, but its own runtime/session; it does not expose the CLI's live writable conversation
+- **Optional tunnel** — `npm run wechat` best-effort starts Cloudflare Tunnel when `cloudflared` is installed (`ORBLOOP_WECHAT_TUNNEL=0` disables)
 ---
 
 ## Configuration
@@ -498,14 +501,17 @@ Recipes 是可复用的多步骤工作流。三个自动学习阶段：
 
 ---
 
-## WeChat Work Integration
+## WeChat Work Integration (read-only separate entry)
 
-1. Configure `.env` with WeChat credentials
-2. Start `orbloop` — WeChat server auto-launches on port 9878
-3. Cloudflare Tunnel auto-creates public URL
-4. Configure callback URL in 企业微信后台 → 应用管理 → 自建应用
+WeChat is intentionally **not** started by `orbloop` or the desktop app: external messages must not reach the CLI's writable queryLoop.
 
-Messages from WeChat go through the same ReAct engine as CLI input.
+1. Configure `.env` with WeChat credentials (`WECHAT_CORP_ID`, `WECHAT_TOKEN`, `WECHAT_ENCODING_AES_KEY`, `WECHAT_AGENT_ID`, `WECHAT_SECRET`; optional `WECHAT_PORT`, default 9878).
+2. Start the dedicated read-only bot: **`npm run wechat`** (or `npx tsx src/wechat-bot.ts`). It boots the shared runtime with a one-way `lockHeadlessToolset([...WECHAT_ALLOWED_TOOLS])` before bootstrap, binds `WECHAT_PORT` (including from `.env`), and prints health/callback URLs.
+3. If `cloudflared` is installed, the bot tries to open a Cloudflare Tunnel and prints the public callback URL; otherwise expose `/wechat` with your own tunnel/reverse proxy. Set **`ORBLOOP_WECHAT_TUNNEL=0`** to disable auto tunnel.
+4. Configure the callback URL in 企业微信后台 → 应用管理 → 自建应用 (path `/wechat`).
+5. Treat callbacks as **untrusted external input**: the model tool surface is read-only (no `bash/write/edit/rm`), but for stronger isolation run this entry in a container/VM. Read-only mode is not an OS sandbox.
+
+The CLI/desktop do not auto-start WeChat. When `WECHAT_CORP_ID`+`WECHAT_TOKEN` are present, `orbloop` prints a notice and leaves the channel off; use the dedicated entry above. See [src/wechat-bot.ts](src/wechat-bot.ts) and [src/wechat/shared-runtime.ts](src/wechat/shared-runtime.ts).
 
 ---
 
@@ -525,7 +531,7 @@ ORBLOOP_SOAK_REPORT=soak-report.json ORBLOOP_SOAK_GROUP_REPORT=soak-groups-repor
 
 - **CI** (`.github/workflows/test.yml`): **Windows + Linux** jobs on every push/PR. Windows: typecheck, `audit:imports`, dead:check, empty-catch ratchet, `audit:any`, `audit:prod`, legacy tests, **`test:coverage` with per-module gates**, `test:desktop`, 60-turn loop soak + 20 3-member group cycles; soak artifacts uploaded. Linux: typecheck, imports, dead, ratchet, any, `audit:prod`, legacy, tests2, `test:desktop`, 60-turn/20-cycle soak (no coverage). Electron binary download is skipped in CI (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`) because only Node-side desktop bridge tests run there. Nightly (`soak.yml`): 500-turn soak + `audit:prod` + coverage + mutation. Dependabot proposes grouped npm/GitHub-Actions minor/patch updates weekly (`.github/dependabot.yml`).
 - **Nightly soak** (`.github/workflows/soak.yml`): 500 scripted turns + 50 3-member group cycles (150 turns) at 03:00 UTC, plus manual `workflow_dispatch` with a custom turn count; also runs `npm run audit:prod`, `npm run test:coverage` (with per-module gates), `npm run test:mutation`, and uploads the coverage report artifact.
-- **Coverage baseline** (2026-12-24, `tests2` **574 tests** on v1.25.2; 0 skipped; plus **3** desktop bridge/server tests): **83.73% lines / 76.14% branches / 84.19% functions** overall; **67 per-module gates** — includes `repl.ts` (ratchet floor 60/65/70; actual 66.61/75.47/87.25), `engine.ts` subprocess coverage (70/35/60; 81.16/47.51/76.47), `mcp/output.ts` (85/70/85; paging/cache), new `security/permission-summary.ts` (85/70/80; 93.04/80/87.5), new `session/file-diff.ts` (90/80/90; 95.31/88.34/95.65), the extracted `tui/render`, `tools/output`, `security/permission-ask` (72.22/89.09/100), `runtime/tool-handlers`, `session/control`, and low-baseline gates for experimental wechat/mcp/skills/recipes modules. Per-module table and test inventory: [tests2/README.md](tests2/README.md). `npm run typecheck` checks `src` + tests via `tsconfig.tests.json`; `npm run dead:check` is a blocking knip check; `npm run audit:catches` is a blocking empty-catch ratchet (baseline **1** — only reportError's self-guard; previously 65); `npm run audit:any` is a zero-dependency AST explicit-`any` ratchet (baseline **464 occurrences / 61 files**; existing debt warn-equivalent, any new occurrence fails; no ESLint stack); `npm run audit:imports` is a blocking unused-import check (0 findings); `npm run audit:prod` is a production-dependency gate (0 vulnerabilities; dev-only c8 → glob/minimatch/test-exclude remain 4 moderate and are documented in CHANGELOG); mutation 11/11; legacy 15/15; soak 120+20. `error-report.ts` full-run coverage is 86.31/94.64/60 (standalone 100/95/100; c8 multi-child merge drops helper paths); gate 80/75/55.
+- **Coverage baseline** (2026-12-25, `tests2` **591 tests** on v1.25.3; 0 skipped; plus **3** desktop bridge/server tests): **84.5% lines / 75.81% branches / 84.85% functions** overall; **67 per-module gates** — includes `repl.ts` (ratchet floor 60/65/70; actual 67.4/75.47/87.25), `engine.ts` subprocess coverage (70/35/60; 81.16/47.51/76.47), `mcp/output.ts` (85/70/85; paging/cache), new `security/permission-summary.ts` (85/70/80; 93.04/80/87.5), new `session/file-diff.ts` (90/80/90; 95.31/88.34/95.65), WeChat HTTP server (80/40/80; 85.81/45.71/90.9 — real callback tests now exercise the handler), the extracted `tui/render`, `tools/output`, `security/permission-ask` (72.22/89.09/100), `runtime/tool-handlers`, `session/control`, and low-baseline gates for experimental wechat/api-client, mcp, skills and recipes modules. Per-module table and test inventory: [tests2/README.md](tests2/README.md). `npm run typecheck` checks `src` + tests via `tsconfig.tests.json`; `npm run dead:check` is a blocking knip check; `npm run audit:catches` is a blocking empty-catch ratchet (baseline **1** — only reportError's self-guard; previously 65); `npm run audit:any` is a zero-dependency AST explicit-`any` ratchet (baseline **464 occurrences / 61 files**; existing debt warn-equivalent, any new occurrence fails; no ESLint stack); `npm run audit:imports` is a blocking unused-import check (0 findings); `npm run audit:prod` is a production-dependency gate (0 vulnerabilities; dev-only c8 → glob/minimatch/test-exclude remain 4 moderate and are documented in CHANGELOG); mutation 11/11; legacy 15/15; soak 120+20. `error-report.ts` full-run coverage is 86.31/94.64/60 (standalone 100/95/100; c8 multi-child merge drops helper paths); gate 80/75/55.
 - **Runtime telemetry**: `/metrics` prints LLM calls/tokens/cache hit, tool success/latency, compression triggers, errors, heap and audit ring stats.
 - **Cross-instance metrics**: each instance publishes a small snapshot to `instances/<sessionId>/metrics.json` (every 10s, at turn end, and on exit; atomic rename, counters + bounded latency samples, never audit payloads/prompts). `/api/metrics` is now an **aggregate view**: self in-memory metrics + live instances (liveness from `instances/<id>.json` heartbeat), with stale/exited instances listed separately and excluded from the aggregate unless `?includeStale=1`. Percentiles are recomputed from merged samples; rates/cache hit from summed numerators/denominators. `?scope=self` keeps the old flat single-instance shape. Dead snapshots older than 24h are pruned; inbox files are untouched.
 - **Dynamic context budget**: the post-history dynamic block has a hard cap (default 6000 chars; `ORBLOOP_DYNAMIC_PROMPT_BUDGET`) using `packSections` priorities (group/inbox → resume → subtasks → memory → skills → failures → recent). Cuts carry a visible truncation mark; inbox shows the newest 20 messages and explicitly reports omitted older ones.
