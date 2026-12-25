@@ -185,8 +185,9 @@ export function checkWorkspaceChoice(dir: string): { ok: true; root: string } | 
   try {
     if (!existsSync(abs)) return { ok: false, error: `workspace does not exist: ${abs}` };
     if (!statSync(abs).isDirectory()) return { ok: false, error: `workspace is not a directory: ${abs}` };
-  } catch (e: any) {
-    return { ok: false, error: `workspace is not readable: ${abs} (${e?.message ?? e})` };
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return { ok: false, error: `workspace is not readable: ${abs} (${msg})` };
   }
   const canonical = canonicalPath(abs);
   if (dirname(canonical) === canonical) {
