@@ -3,7 +3,6 @@
   "version": "1.25.4",
   "description": "A local-first AI agent for your terminal and desktop — reads code, runs commands, edits files, with permission tiers, checkpoints and context compression.",
   "type": "module",
-  "main": "src/repl.ts",
   "bin": {
     "orbloop": "./bin/orbloop.js"
   },
@@ -11,7 +10,7 @@
     "src/",
     "bin/",
     "desktop/",
-    ".orbloop/",
+    "!desktop/tests/",
     "notify.bat",
     "README.md",
     ".env.example"
@@ -39,7 +38,8 @@
     "desktop": "node desktop/server.mjs --open",
     "desktop:web": "node desktop/server.mjs --open",
     "desktop:electron": "node desktop/launch-electron.mjs",
-    "test:desktop": "node --test desktop/tests/desktop.test.mjs"
+    "test:desktop": "node --test desktop/tests/desktop.test.mjs",
+    "prepublishOnly": "npm run typecheck && npm test"
   },
   "repository": {
     "type": "git",
@@ -65,6 +65,9 @@
   "license": "MIT",
   "engines": {
     "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
   },
   "dependencies": {
     "figlet": "^1.13.2",
