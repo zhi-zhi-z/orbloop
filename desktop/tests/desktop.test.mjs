@@ -2,14 +2,23 @@
 // engine.ts JSONL child (deterministic providers, temp data home/workspace).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, existsSync, readFileSync, rmSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDesktopServer } from "../server.mjs";
+import { EngineBridge, REPO_ROOT, buildEngineSpawn } from "../bridge.mjs";
+import { engineEntryPath, tsxCliPath } from "../../bin/launch.js";
 
 const ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Windows temp paths differ in casing between APIs; compare canonicalised. */
+function samePath(a, b) {
+  const norm = (p) => realpathSync(p).replace(/[\\/]+$/, "").replace(/\\/g, "/");
+  const x = norm(a); const y = norm(b);
+  return process.platform === "win32" ? x.toLowerCase() === y.toLowerCase() : x === y;
+}
 
 function baseUrl(desktop) { return desktop.url.split("?")[0].replace(/\/$/, ""); }
 async function api(desktop, path, body) {
@@ -222,6 +231,61 @@ test("desktop server: fork current session and delete non-active sessions (activ
     assert.match(delActive2.data.error || "", /active session/i);
   } finally {
     try { await desktop?.close(); } catch { /* cleanup */ }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("engine bridge spawn spec: cwd is the launcher's dir, entry + tsx are absolute", () => {
+  // Same invariant as the `orbloop` bin shim: a package-root cwd makes the
+  // engine's workspace (process.cwd()) point inside node_modules/orbloop.
+  const spec = buildEngineSpawn({ args: ["continue", "s1"], sessionId: "s1" });
+  assert.equal(spec.options.cwd, process.cwd(), "engine child cwd must be the launcher's directory");
+  assert.equal(spec.command, process.execPath);
+  assert.equal(isAbsolute(spec.args[0]), true, `tsx path must be absolute: ${spec.args[0]}`);
+  assert.equal(isAbsolute(spec.args[1]), true, `engine path must be absolute: ${spec.args[1]}`);
+  assert.equal(spec.args[0], tsxCliPath(REPO_ROOT));
+  assert.equal(spec.args[1], engineEntryPath(REPO_ROOT));
+  assert.equal(spec.args[1], join(REPO_ROOT, "src", "engine.ts"));
+  assert.deepEqual(spec.args.slice(2), ["continue", "s1"], "engine args pass through verbatim");
+  assert.deepEqual(spec.options.stdio, ["pipe", "pipe", "pipe"]);
+  assert.equal(spec.options.shell, false, "no shell:true argument rewriting");
+  assert.equal(spec.options.env.ORBLOOP_ENGINE, "1");
+  assert.equal(spec.options.env.ORBLOOP_SESSION_ID, "s1");
+
+  // A bridge built without cwd/workspace defaults to the launcher's directory.
+  const bridge = new EngineBridge({});
+  assert.equal(bridge.cwd, process.cwd());
+  assert.equal(bridge.workspace, resolve(process.cwd()));
+});
+
+test("engine bridge: a desktop launched in a foreign directory works THERE, not in the package", { timeout: 180_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "ouro-desktop-cwd-"));
+  const home = join(root, "data");
+  const launch = join(root, "launch");
+  mkdirSync(join(launch, "src"), { recursive: true });
+  // Decoy: a relative engine path would resolve against the child cwd and run this.
+  writeFileSync(join(launch, "src", "engine.ts"), "console.log('DECOY_ENGINE_RAN');\n", "utf-8");
+  const previousCwd = process.cwd();
+  let bridge;
+  try {
+    process.chdir(launch);
+    bridge = new EngineBridge({
+      env: {
+        ORBLOOP_DATA_HOME: home,
+        ORBLOOP_TEST: "1",
+        ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
+        DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
+      },
+    });
+    await bridge.start();
+    const id = await bridge.query("hello from the launcher dir");
+    await bridge.waitFor((e) => e.type === "done" && e.id === id, { timeoutMs: 60_000, label: "cwd query done" });
+    const meta = JSON.parse(readFileSync(join(home, "sessions", bridge.sessionId, "meta.json"), "utf-8"));
+    assert.equal(samePath(meta.workDir, launch), true, `session workDir must be the launcher's dir, got ${meta.workDir}`);
+    assert.doesNotMatch(bridge.stderrLog, /DECOY_ENGINE_RAN/, "the package entry point must be used, not the caller's relative path");
+  } finally {
+    try { await bridge?.stop(); } catch { /* cleanup */ }
+    process.chdir(previousCwd);
     rmSync(root, { recursive: true, force: true });
   }
 });
