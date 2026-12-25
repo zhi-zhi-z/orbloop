@@ -98,6 +98,8 @@ npm run test:desktop             # 真实 engine 子进程的 bridge/server 集�
 npm run desktop:electron -- --workspace "D:/path/to/project"
 ```
 
+> **`desktop:electron` 的边界**：Electron 在 `devDependencies` 里，**不随 npm 包安装**（不给每次安装加 ~100MB+）。它是**本地源码运行**的能力 —— 需在仓库内 `npm install` 后 `npm run desktop:electron`；`npm i -g orbloop` 装出来的包没有 Electron 二进制，启动脚本会打印这条提示，改用 CLI（`orbloop`）或 `desktop:web`（Node 侧 web 模式，不需要 Electron 二进制）。
+
 六项最小能力：**聊天流**（streaming text + 工具卡片/结果 + 取消）、**看得清的权限确认**（风险/目标/谨慎原因/预览/倒计时 + Deny 默认 + Allow once；Esc=拒绝）、**改动可审阅**（改动文件列表 + 会话基线 diff / git diff / 预览）、**会话管理**（列表/新建/切换；`continue` + pinned `ORBLOOP_SESSION_ID`，运行中拒绝切换；分叉当前会话并自动切入，原会话保留；删除非当前会话，带确认与 active/live-owner 守卫）、**状态栏**（模型/token/上下文占用/费用/权限模式/忙碌状态）、**不在键盘前的通知**（Electron 未聚焦/最小化时完成、权限、提问通知；不自动批准）。Windows/Linux CI 都跑 bridge/server 测试；Electron GUI 不进入 CI。
 
 边界与未做：只本地 `127.0.0.1` + token + CSP/contextIsolation；**不**做文件恢复/撤销、设置平台、KB/群组/工作流编辑器、移动/云端/多用户、自动更新/签名、远程访问或新工具/通道。后台运行依赖桌面进程/tray 存活；`ask` 模式下无人应答的权限会在 120s 超时后**拒绝**（可 `ORBLOOP_PERMISSION_TIMEOUT_MS` 覆盖，范围 200ms–10min，测试用）。write/edit/rm 的 pre-image 仅内存、进程重启丢失；bash 的非 git 改动只能看当前预览/git diff；切换/分叉会重启 engine 子进程并重放 transcript。**会话删除不可恢复**（删除 `sessions/<id>/` 下的 transcript/session-state/meta/checkpoints/sidechains；不动工作区文件、Git 历史或全局记忆），且不提供文件恢复/撤销。详见 [desktop/README.md](desktop/README.md)。
