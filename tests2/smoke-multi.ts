@@ -91,9 +91,6 @@ function spawnInstance(name: string): { name: string; proc: ChildProcess; out: s
     env: childEnv({
       ORBLOOP_INSTANCE_NAME: name,
       ORBLOOP_DEVICE: "smoke",
-      WECHAT_CORP_ID: "smoke-corp", // makes each instance bind the shared 9878 → real EADDRINUSE exercise
-      WECHAT_TOKEN: "smoke-token",
-      WECHAT_PORT: "9878",
     }),
     stdio: ["pipe", "pipe", "pipe"],
   });

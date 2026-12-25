@@ -163,7 +163,7 @@ async function pushFiles(toUser: string, files: string[]): Promise<void> {
 
 // ---- Create server ----
 export function createWechatServer(deps: WechatServerDeps, port?: number, onPort?: (port: number) => void): Server {
-  const PORT = port || parseInt(process.env["WECHAT_PORT"] || "9878");
+  const PORT = port ?? parseInt(process.env["WECHAT_PORT"] || "9878");
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://localhost:${PORT}`);

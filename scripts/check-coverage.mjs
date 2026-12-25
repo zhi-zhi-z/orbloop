@@ -78,8 +78,13 @@ export const THRESHOLDS = {
   // Experimental / not-production-recommended surfaces: low baseline gates so
   // coverage cannot silently regress while the README flags them explicitly.
   "src/mcp/client.ts": { lines: 85, branches: 60, functions: 90 },
+  // api-client is only imported (no real WeChat API calls) — keep the low floor.
   "src/wechat/api-client.ts": { lines: 30, branches: 90, functions: 5 },
-  "src/wechat/server.ts": { lines: 15, branches: 90, functions: 5 },
+  // HTTP handlers are now exercised by wechat-server.test.ts (health/verify/
+  // encrypted POST/event). The old 90% branch floor was an artifact of loading
+  // the module without executing its handler; file-send/markdown/error branches
+  // remain untested, so floor is 80/40/80.
+  "src/wechat/server.ts": { lines: 80, branches: 40, functions: 80 },
   "src/recipes/auto-learn.ts": { lines: 55, branches: 60, functions: 50 },
   "src/recipes/recipe-save.ts": { lines: 45, branches: 60, functions: 55 },
   "src/recipes/session-learn.ts": { lines: 30, branches: 90, functions: 10 },

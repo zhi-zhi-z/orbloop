@@ -1,7 +1,6 @@
 {
   "entry": [
     "src/engine.ts",
-    "src/wechat-bot.ts",
     "scripts/**/*.mjs",
     "tests2/**/*.ts",
     "tests/**/*.ts"

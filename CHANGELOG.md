@@ -18,6 +18,29 @@ All notable changes to Orbloop Agent. Dates are local (Asia/Shanghai).
 
 > **v1.25.2 — session-management wiring fix**: closes two desktop gaps reported in review — `/api/session/fork` now has a real UI caller (“分叉”), and the README’s `session_delete` claim is now backed by `/api/session/delete`, `EngineBridge.deleteSession`, a confirmation modal + delete action in the session list, and active/live-owner guards. Docs and code now agree; no new tools/protocol.
 
+> **v1.25.3 — WeChat read-only boundary security fix**: removes the CLI’s inline WeChat server that reused the writable `queryLoop` without `lockHeadlessToolset`; WeChat now runs **only** through `npm run wechat` (`src/wechat-bot.ts` → `createWechatSharedRuntime`), which installs the one-way read-only latch before bootstrap. The dedicated bot is documented, gets an npm script and optional tunnel handling; the CLI only prints a notice when WeChat credentials are configured.
+
+## [1.25.3] — 2026-12-25
+
+### Security fix / 安全修复
+
+- **Removed the writable inline WeChat path**: `src/repl.ts` previously auto-started `createWechatServer()` whenever `WECHAT_CORP_ID` + `WECHAT_TOKEN` were set, forwarding external messages into the CLI’s own `enqueueQuery`/writable `queryLoop`. It never invoked `lockHeadlessToolset()`; that contradicted README’s rule that external input must use a read-only toolset (or container/VM). The inline server, `enqueueQuery` bridge, blackboard `wechat` port and `cloudflared` spawn are gone from the CLI.
+- **One read-only WeChat entry**: **`npm run wechat`** runs `src/wechat-bot.ts`; it calls `createWechatSharedRuntime()` (one-way `lockHeadlessToolset([...WECHAT_ALLOWED_TOOLS])` **before** importing/bootstrap) and forwards callbacks through `runtime.query`. Write/bash tools are unavailable in schema and `ToolExecutor`. The optional Cloudflare tunnel moved to this entry; set `ORBLOOP_WECHAT_TUNNEL=0` to disable auto tunnel. `WECHAT_PORT` is read after bootstrap so `.env` values are honored.
+- **CLI/desktop no longer auto-start WeChat**: if `WECHAT_CORP_ID`/`WECHAT_TOKEN` are present, `orbloop` only prints: `WeChat credentials detected but not started: run \`npm run wechat\`` — no WeChat listener is opened on the CLI process. The desktop already skipped the inline path; WeChat remains a separate process.
+- **Docs now describe the real secure path**: README security boundary, Multi-Channel, and WeChat Work Integration sections document the dedicated read-only entry, npm script, no-auto-start behavior, tunnel opt-out and container/VM caveat. `tests2/smoke-multi.ts` no longer sets WECHAT_* to exercise the removed inline port fallback.
+- **Regression tests**: `tests2/wechat-entrypoint.test.ts` (4: no inline server in `repl.ts`; `npm run wechat` → `wechat-bot.ts` → shared runtime lock ordering; README claims; real bot boot → `/health` with tunnel disabled) and `tests2/wechat-server.test.ts` (4: health/404/bad signature; encrypted URL verification; encrypted text callback → untrusted input → injected query → encrypted passive reply; enter_agent event does not enqueue). WeChat HTTP handler coverage is now real; its branch gate is adjusted from the old import-only artifact (90%) to 80/40/80 with the remaining file-send/markdown/error paths documented.
+
+### Breaking change / 升级注意
+
+- **Setting `WECHAT_CORP_ID` + `WECHAT_TOKEN` no longer starts WeChat from `orbloop`**. Run **`npm run wechat`** (or `npx tsx src/wechat-bot.ts`) as a separate process. Messages arriving via that entry are read-only and cannot call bash/write/edit/rm; use a container/VM for stronger isolation.
+- The old inline auto-tunnel is preserved only in `npm run wechat` (`cloudflared` best-effort; `ORBLOOP_WECHAT_TUNNEL=0` disables). If `cloudflared` is absent, expose `/wechat` via your own tunnel/reverse proxy.
+- No engine event/protocol changes, no new tools; dependencies unchanged except the new `wechat` script.
+
+### 内部实现 / Verification
+
+- `src/repl.ts`: removed `createWechatServer` import, inline server + tunnel block, `bbPorts`; now only emits the configured-credentials notice. `src/wechat-bot.ts`: dedicated entry, tunnel + `ORBLOOP_WECHAT_TUNNEL=0`, signal shutdown, `WECHAT_PORT` after bootstrap. `src/wechat/server.ts`: `PORT = port ?? ...` so port 0 works in tests. `package.json`: `"wechat": "tsx src/wechat-bot.ts"`; `knip.json` removes redundant `wechat-bot.ts` entry (npm script discovers it); `scripts/check-coverage.mjs` server gate 80/40/80.
+- **指标**：`tests2` **591 / 591 pass / 0 skip / 0 fail**；desktop **3 / 3**；覆盖 **84.5% lines / 75.81% branches / 84.85% functions**；67 gates；`repl.ts` 67.4/75.47/87.25；`engine.ts` 81.16/47.51/76.47；`wechat/server.ts` 85.81/45.71/90.9；`wechat/api-client.ts` 37.3/100/5.88；`audit:any` 464/61 unchanged；empty catch 1；`audit:prod` 0；legacy 15/15；mutation 11/11；soak 120+20；typecheck/imports/dead 绿。
+
 ## [1.25.2] — 2026-12-24
 
 ### Highlights
