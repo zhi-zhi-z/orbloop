@@ -371,9 +371,24 @@ test("desktop workspace: launched in X, the selected workspace W IS the engine w
     const meta = JSON.parse(readFileSync(join(home, "sessions", desktop.bridge.sessionId, "meta.json"), "utf-8"));
     assert.equal(samePath(meta.workDir, work), true, `meta.workDir must be the workspace, got ${meta.workDir}`);
     assert.equal(existsSync(join(launch, "a.txt")), false, "nothing may be written into the launcher's dir");
+
+    // The snapshot carries no second workspace source any more.
+    const snap = await api(desktop, "/api/snapshot");
+    assert.equal("workspace" in snap.data, false);
   } finally {
     try { await desktop?.close(); } catch { /* cleanup */ }
     process.chdir(previousCwd);
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("desktop renderer: the workspace label reads status.workspace.root only", () => {
+  // No DOM harness in CI, so pin the data flow at the source level: the label
+  // must come from the engine's status event, and the old independent
+  // `state.workspace` / `snapshot.workspace` source must be gone.
+  const appJs = readFileSync(join(REPO_ROOT, "desktop", "renderer", "app.js"), "utf-8");
+  const ok = (cond, msg) => assert.equal(!!cond, true, msg);
+  ok(appJs.includes(`function workspaceRoot() { return String(state.status?.workspace?.root || ""); }`), "the label reads status.workspace.root");
+  ok(!appJs.includes("state.workspace"), "no renderer-side workspace copy");
+  ok(!appJs.includes("snap.workspace"), "the snapshot no longer carries a workspace");
 });

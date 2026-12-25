@@ -212,24 +212,6 @@ export function protectedDeleteReason(path: string): string | null {
   return null;
 }
 
-/** Full writability check: system path + selected-workspace containment. */
-export function assertWritable(path: string): { ok: true } | { ok: false; reason: string } {
-  const sys = isSystemWriteBlocked(path);
-  if (sys) return { ok: false, reason: `Write to ${sys} is not allowed: ${path}` };
-
-  if (isInsideSelectedWorkspace(path) || isAllowedOutsideWrite(path) || isScratchWorkspacePath(path)) {
-    return { ok: true };
-  }
-
-  if (!selectedWorkspace) {
-    return {
-      ok: false,
-      reason: `Denied: outside workspace — no workspace selected (project root ${getWorkspaceRoot()} is read-only for writes by default): ${path}`,
-    };
-  }
-  return { ok: false, reason: `Denied: outside workspace (${selectedWorkspace}): ${path}` };
-}
-
 /** Cross-platform test hook (unit tests). */
 export function _resetSecurityPathsConfigForTest(): void {
   config = {};

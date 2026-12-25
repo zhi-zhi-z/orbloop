@@ -100,7 +100,6 @@ export class EngineBridge extends EventEmitter {
       queryId: this.queryId,
       pendingPermissions: [...this.pendingPermissions.values()],
       pendingAsks: [...this.pendingAsks.values()],
-      workspace: this.workspace,
       engineAlive: !!this.child,
     };
   }

@@ -1,4 +1,4 @@
-// Orbloop Desktop MVP renderer: plain DOM, no build step, no innerHTML for
+﻿// Orbloop Desktop MVP renderer: plain DOM, no build step, no innerHTML for
 // server/model content. Talks only to the tokenized local server + SSE.
 "use strict";
 
@@ -9,7 +9,6 @@ let keySeq = 0;
 const nextKey = () => `k${++keySeq}`;
 
 const state = {
-  workspace: "",
   sessionId: "",
   sessions: [],
   files: [],
@@ -109,8 +108,12 @@ function fmtTime(iso) {
   if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16);
   return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
+// The ONE workspace the renderer may show: the engine's own root
+// (status.workspace.root = getWorkspaceRoot()). There is no renderer-side copy,
+// because a copy let the label claim a directory the engine never used.
+function workspaceRoot() { return String(state.status?.workspace?.root || ""); }
 function relativePath(p) {
-  const root = String(state.workspace || state.status?.workspace?.root || "").replace(/[\\/]+$/, "");
+  const root = workspaceRoot().replace(/[\\/]+$/, "");
   const s = String(p ?? "");
   if (root && (s === root || s.startsWith(root + "/") || s.startsWith(root + "\\"))) {
     return s.slice(root.length).replace(/^[\\/]+/, "") || s;
@@ -227,9 +230,14 @@ function updateComposer() {
 }
 
 // ---- sessions / status / files ---------------------------------------------
+function renderWorkspace() {
+  const root = workspaceRoot();
+  $("workspace").textContent = root;
+  $("workspace").title = root;
+}
+
 function renderSidebar() {
-  $("workspace").textContent = state.workspace || "";
-  $("workspace").title = state.workspace || "";
+  renderWorkspace();
   const list = $("session-list");
   list.replaceChildren();
   if (!state.sessions.length) {
@@ -265,7 +273,7 @@ function renderSidebar() {
   const title = active?.title || active?.preview || (state.sessionId ? `会话 ${state.sessionId.slice(0, 12)}` : "新会话");
   $("session-title").textContent = shorten(title, 60);
   $("session-title").title = title;
-  $("session-sub").textContent = `${state.sessionId ? state.sessionId.slice(0, 22) : "尚未开始"} · ${relativePath(state.workspace)}`;
+  $("session-sub").textContent = `${state.sessionId ? state.sessionId.slice(0, 22) : "尚未开始"} · ${relativePath(workspaceRoot())}`;
 }
 function statusChip(text, cls = "") { return h("span", { class: `chip ${cls}`, text }); }
 
@@ -533,7 +541,6 @@ function renderDeleteModal(del) {
 
 function applySnapshot(snap, { replaceChat = true } = {}) {
   if (!snap) return;
-  if (snap.workspace) state.workspace = snap.workspace;
   if (snap.sessionId) state.sessionId = snap.sessionId;
   if (Array.isArray(snap.sessions)) state.sessions = snap.sessions;
   if (Array.isArray(snap.files)) state.files = snap.files;
@@ -745,6 +752,7 @@ function handleEngineEvent(ev) {
       state.status = ev;
       if (ev.context) state.context = ev.context;
       renderStatus();
+      renderWorkspace();
       break;
     case "usage":
       state.usage = ev;
@@ -953,7 +961,6 @@ async function boot() {
   renderChat(); renderStatus(); renderFiles(); renderViewer(); updateComposer();
   try {
     const snap = await api("/api/snapshot");
-    if (snap.workspace) state.workspace = snap.workspace;
     applySnapshot(snap, { replaceChat: true });
     connectEvents();
   } catch (e) {
