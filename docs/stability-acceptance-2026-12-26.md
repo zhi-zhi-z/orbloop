@@ -60,7 +60,7 @@
 8. **发布验证**：打 tag `v1.25.5` → Release；watch main/tag/nightly 首次绿；把 run ID 写入 §5。
 9. **收尾**：检查无 open PR/临时进程/临时目录；给出“本轮完成 / 取舍与后续 / 下一轮建议”。
 
-## 5. 实测记录（最终提交：`________________`）
+## 5. 实测记录（最终提交：v1.25.5 tag `32e324e` / PR #22；本证据更新在其后）
 
 > 数字在最终验收运行完成后填写；本节是验收证据，不是预测。
 
@@ -73,16 +73,20 @@
 | flake 目标重复 | file-lock 20/20（52s）；desktop-protocol 10/10；wechat-entrypoint 10/10；wechat-shared-e2e 3/3；group-workspace 3/3；engine-protocol-e2e 3/3 | `p245-stress-*` 日志（本地验收） |
 | legacy / mutation / soak | legacy **15/15**；mutation **11/11 killed**；soak 120 turns + 20 group cycles（loop 12 checks + group 14 checks）PASS（10s） | `p246-*` 本地验收日志 |
 | coverage floors（file-lock / error-report） | **恢复并上调**：`file-lock.ts` 95.9/68.18/100 ≥ **90/60/90**；`error-report.ts` 100/96/100 ≥ **95/90/95**；raw CJS/ESM guard 0 | 5× coverage 的 `coverage-summary.json` 与 `check-coverage.mjs` 输出 |
-| PR checks / main CI / 2×dispatch / tag / nightly | 待填 | GitHub run IDs |
+| PR checks / main CI / 2×dispatch / tag / nightly | PR #22：`test` + `linux` **首次**通过（51929601797 / 51929610141）。main push `32e324e`：首次被我们自己并发发出的 `workflow_dispatch` 按 concurrency group **取消**（51929835524 attempt 1，非测试失败）→ attempt 2 **success**。tag `v1.25.5`：**首次** success（51929866041）。nightly（500 turns + 50 cycles）：**首次** success（51929875967）。额外 `workflow_dispatch`：51929889319、51930199369 两次 **success**（顺序执行）；另一次 51929880207 被同一 concurrency group 取消（并发调度操作，不是 flake）。 | https://github.com/zhi-zhi-z/orbloop/actions/runs/51929601797 · https://github.com/zhi-zhi-z/orbloop/actions/runs/51929610141 · https://github.com/zhi-zhi-z/orbloop/actions/runs/51929835524 · https://github.com/zhi-zhi-z/orbloop/actions/runs/51929866041 · https://github.com/zhi-zhi-z/orbloop/actions/runs/51929875967 · https://github.com/zhi-zhi-z/orbloop/actions/runs/51929889319 · https://github.com/zhi-zhi-z/orbloop/actions/runs/51930199369 |
 | 文档 link check / 最终测试计数 | 14 个 md 文件，0 broken；tests2 600；desktop 10；npm pack 188 文件（docs 包含、desktop/tests 排除） | 本地验收 |
+
+**验收结论**：本地稳定/覆盖率矩阵全部通过；CI 的 PR、tag v1.25.5、nightly、额外 2 次 workflow_dispatch 均首次通过。唯一两次非绿是 **我们自己并发触发的 concurrency-group 取消**（main push 与一次额外 dispatch），不是测试/覆盖率失败；顺序重跑与后续顺序 dispatch 均成功，已在表中如实记录而非当作 first-attempt 绿。v1.25.5 已发布。
 
 ## 6. 剩余风险（accepted / deferred，含触发条件）
 
 - **c8/tsx 覆盖率收集**：本轮已定位为 ESM/CJS 双 source-map 变体竞争（不是 worker 丢失）；临时 child 全部 ESM 后仍可能受 c8 外部实现影响；若 5 次验收出现覆盖异常，继续查收集链路而不是降门槛；验收失败即不发布。
+- **c8 双变体问题的最终判断**：已连续 5 次通过，floor 已恢复并上调；raw CJS/ESM guard 现在会让任何旧式 temp `.ts` child 立刻失败。触发条件：升级 tsx/c8 或新增临时 child 时 raw guard 报警；届时修 fixture/loader，不放宽 gate。
 - **Cloudflare/WeChat/外部通道**：稳定性 pass 不改变只读边界；公网暴露仍建议容器/VM。WeChat server 剩余 file-send/markdown/error 分支覆盖仍 deferred（真实 API 回调缺失时 mock 收益低）。
 - **desktop Electron GUI**：CI 只跑 Node bridge/server， Electron 外壳仍手工 smoke；不把“Node tests 全绿”宣称成 GUI 全自动验证。
 - **npm 发布**：发布/tarball 文档链接范围、npm registry 可见性，按 docs audit 的剩余项在 CHANGELOG/README 范围内处理或明确标为未发布；不假装 `npm i -g orbloop` 已可用。
-- **c8 双变体问题的最终判断**：若连续 5 次仍复现，floor 恢复失败 → 该提交不满足验收，不发布；继续定位（必要时替换覆盖率收集方式）。
+- **accepted/deferred 的 workspace 语义**：`session_delete` 仍可按 id 跨工作区删除（非恢复操作；UI 已隐藏其他工作区 session）；旧版本 `meta.workDir` 指向旧包根的会话被隐藏、无自动迁移（`resume` 可新开会话）；缺 `meta.workDir` 按 unscoped；`resume` 跨工作区仍允许；同路径且 child 已死不自动重启；workspace 选择不持久化。触发条件：真实用户报告旧会话丢失/需要跨工作区恢复时，再做显式迁移或恢复 UI，而不是静默改语义。
+- **npm 发布状态**：`npm view orbloop` 仍是 404（本轮只做 publish readiness）；README 已把 `npm i -g` 标为以 registry 实际上架为准，并给出源码/本地 link 路径。
 
 ## 7. 变更纪律（本轮自我约束）
 
