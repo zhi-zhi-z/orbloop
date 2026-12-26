@@ -5,8 +5,8 @@ process.env.ORBLOOP_TEST = "1";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { tmpdir, homedir } from "node:os";
+import { join, resolve, parse } from "node:path";
 import { dataPath } from "../src/data-home.js";
 import { CheckpointManager } from "../src/session/checkpoint.js";
 import { TranscriptWriter } from "../src/session/transcript.js";
@@ -63,23 +63,24 @@ test("engine/api.ts has no runtime import of repl; repl injects the context", ()
   assert.match(src, /configureEngineApi/);
 });
 
-test("engineSetWorkspace: valid dir switches root + sandbox; invalid/empty/non-dir rejected", () => {
+test("engineCheckWorkspace: validates a candidate without switching the active root", () => {
   reset();
   const ws = tmp("ouro-ws-");
   const before = api.engineGetWorkspace().root;
-  assert.equal(api.engineSetWorkspace("").ok, false);
-  const missing = api.engineSetWorkspace(join(ws, "nope"));
+  assert.equal(api.engineCheckWorkspace("").ok, false);
+  const missing = api.engineCheckWorkspace(join(ws, "nope"));
   assert.equal(missing.ok, false);
   assert.match(missing.error || "", /does not exist/);
   const file = join(ws, "not-a-dir.txt");
   writeFileSync(file, "x");
-  assert.equal(api.engineSetWorkspace(file).ok, false, "a file is not a workspace directory");
-  const ok = api.engineSetWorkspace(ws);
+  assert.equal(api.engineCheckWorkspace(file).ok, false, "a file is not a workspace directory");
+  assert.equal(api.engineCheckWorkspace(parse(ws).root).ok, false, "filesystem root is not a workspace");
+  assert.equal(api.engineCheckWorkspace(homedir()).ok, false, "home dir itself is not a workspace");
+  const ok = api.engineCheckWorkspace(ws);
   assert.equal(ok.ok, true, ok.error);
   assert.equal(ok.root, resolve(ws));
-  assert.equal(api.engineGetWorkspace().root, resolve(ws));
-  assert.ok(state().services.bashSandbox, "bash sandbox rebuilt for the new workspace");
-  assert.notEqual(ok.root, before);
+  assert.equal(api.engineGetWorkspace().root, before, "validation must not change the active root");
+  assert.equal((api as any).engineSetWorkspace, undefined, "workspace_set is removed (no half-switch)");
 });
 
 test("checkpoint create/list/rewind: durable transcript boundary + backup, missing checkpoint error", () => {

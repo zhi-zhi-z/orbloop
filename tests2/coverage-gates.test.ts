@@ -5,7 +5,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { evaluateCoverage, THRESHOLDS } from "../scripts/check-coverage.mjs";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { evaluateCoverage, findCjsCoverageReports, THRESHOLDS } from "../scripts/check-coverage.mjs";
+import { cleanupTempDir } from "./helpers/test-cleanup.js";
 
 function entry(lines: number, branches: number, functions: number) {
   return { lines: { pct: lines }, branches: { pct: branches }, functions: { pct: functions } };
@@ -101,4 +105,20 @@ test("hardened module set stays covered by gates", () => {
     assert.ok(required in THRESHOLDS, `${required} must have a coverage gate`);
   }
   assert.ok("src/repl.ts" in THRESHOLDS, "repl.ts (53 optional catches) is now gated with a ratchet floor");
+});
+
+test("findCjsCoverageReports catches CJS/ESM source-map variants in c8 raw reports", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orbloop-cov-raw-"));
+  try {
+    writeFileSync(join(dir, "coverage-esm.json"), JSON.stringify({
+      result: [{ url: "file:///D:/repo/src/util/error-report.ts", functions: [{ functionName: "reportError" }] }],
+    }), "utf-8");
+    writeFileSync(join(dir, "coverage-cjs.json"), JSON.stringify({
+      result: [{ url: "file:///D:/repo/src/coordination/file-lock.ts", functions: [{ functionName: "withFileLock" }, { functionName: "__copyProps" }] }],
+    }), "utf-8");
+    assert.deepEqual(findCjsCoverageReports(dir), ["coverage-cjs.json"]);
+    assert.deepEqual(findCjsCoverageReports(join(dir, "does-not-exist")), []);
+  } finally {
+    cleanupTempDir(dir, "coverage-gates");
+  }
 });

@@ -181,19 +181,21 @@ test("POST /api/config validates shape, writes atomically, rejects env writes, c
 test("config server auto-closes after the idle TTL; activity resets the timer", async () => {
   await withServer(async ({ port, token, server }) => {
     assert.equal(server.listening, true);
-    // ttl=500ms: request at ~250ms resets the idle timer, so at ~400ms it is still alive.
-    await new Promise((r) => setTimeout(r, 250));
+    // ttl=1500ms: request at ~400ms resets the idle timer, so at ~700ms it is
+    // still alive. Wide margins keep a momentarily busy event loop from turning
+    // this into a timing flake.
+    await new Promise((r) => setTimeout(r, 400));
     const alive = await httpReq(port, { path: "/api/config", token });
     assert.equal(alive.status, 200);
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((r) => setTimeout(r, 300));
     assert.equal(server.listening, true, "activity must reset the idle timer");
 
-    // After 500ms of further inactivity the server closes itself.
-    const deadline = Date.now() + 2500;
+    // After 1500ms of further inactivity the server closes itself.
+    const deadline = Date.now() + 5000;
     while (server.listening && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 50));
     }
     assert.equal(server.listening, false, "server should auto-close after idle TTL");
     await assert.rejects(httpReq(port, { path: "/api/config", token }), /ECONNREFUSED|ECONNRESET|connect/i);
-  }, { ttlMs: 500 });
+  }, { ttlMs: 1500 });
 });

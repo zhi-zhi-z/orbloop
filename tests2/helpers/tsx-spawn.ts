@@ -13,7 +13,7 @@
  */
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 
 /** 本文件的绝对路径（包里是 ESM，"__dirname" 不存在，必须自己算）。 */
@@ -44,6 +44,22 @@ export function resolveTsxInvocation(): TsxInvocation | null {
   const exe = process.platform === "win32" ? ".cmd" : "";
   const shim = path.join(binDir, "tsx" + exe);
   const mjs = path.join(REPO_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
+  const loader = path.join(REPO_ROOT, "node_modules", "tsx", "dist", "loader.mjs");
+  const preflight = path.join(REPO_ROOT, "node_modules", "tsx", "dist", "preflight.cjs");
+
+  // Preferred: invoke node with tsx's loader directly. The tsx CLI is itself a
+  // wrapper that spawns a second node process for the real script. That extra
+  // layer (a) leaves the real child orphaned when tests call child.kill(), and
+  // (b) adds an extra c8 coverage worker per test file. Direct node + loader
+  // keeps one process per test/engine child, so kill() and coverage are
+  // deterministic. This is the same pair of flags the tsx CLI passes to its
+  // child (see tsx 4.23.16 dist/cli.mjs).
+  if (existsSync(loader) && existsSync(preflight)) {
+    return (cachedTsx = {
+      cmd: process.execPath,
+      prefix: ["--require", preflight, "--import", pathToFileURL(loader).href, "--enable-source-maps"],
+    });
+  }
 
   if (process.platform === "win32") {
     if (existsSync(mjs)) return (cachedTsx = { cmd: process.execPath, prefix: [mjs] });
@@ -144,7 +160,9 @@ export function runTsx(
       clearTimeout(timer);
       reject(err);
     });
-    child.on("exit", (code) => {
+    // "close" fires after stdio streams are drained; "exit" can arrive first
+    // and truncate captured stdout/stderr on a busy machine.
+    child.on("close", (code) => {
       clearTimeout(timer);
       resolve({ code, stdout, stderr });
     });

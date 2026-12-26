@@ -5,11 +5,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createInterface } from "node:readline";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnTsx, REPO_ROOT } from "./helpers/tsx-spawn.js";
 import { isolatedEngineEnv } from "./helpers/isolated-env.js";
+import { cleanupTempDir, stopChild, waitForChildExit } from "./helpers/test-cleanup.js";
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -115,9 +116,9 @@ test("desktop protocol: status, readable permission request/decision and file_di
     await waitFor((e) => e.type === "done" && e.id === "q-deny", "deny done", denyFrom, 30_000);
   } finally {
     try { child.stdin!.write(JSON.stringify({ cmd: "exit" }) + "\n"); } catch { /* already gone */ }
-    await sleep(250);
-    try { child.kill(); } catch { /* gone */ }
-    rmSync(root, { recursive: true, force: true });
+    await waitForChildExit(child, 3_000);
+    await stopChild(child);
+    cleanupTempDir(root, "desktop-protocol");
   }
 });
 
@@ -163,8 +164,8 @@ test("desktop protocol: unanswered permission emits timeout and never writes", {
     assert.equal(existsSync(join(work, "probe-perm.txt")), false, "timed-out permission must deny, never auto-allow");
   } finally {
     try { child.stdin!.write(JSON.stringify({ cmd: "exit" }) + "\n"); } catch { /* gone */ }
-    await sleep(200);
-    try { child.kill(); } catch { /* gone */ }
-    rmSync(root, { recursive: true, force: true });
+    await waitForChildExit(child, 3_000);
+    await stopChild(child);
+    cleanupTempDir(root, "desktop-protocol-timeout");
   }
 });

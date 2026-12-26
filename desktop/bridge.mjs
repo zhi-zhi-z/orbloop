@@ -4,10 +4,11 @@ import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildSpawnOptions, engineEntryPath, tsxCliPath } from "../bin/launch.js";
+import { checkWorkspaceChoice, sameWorkspacePath } from "../bin/workspace-choice.js";
+import { isValidSessionId } from "../bin/session-id.js";
 
 export const DESKTOP_DIR = resolve(fileURLToPath(new URL(".", import.meta.url)));
 export const REPO_ROOT = resolve(DESKTOP_DIR, "..");
@@ -25,12 +26,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * read and wrote in another).
  */
 export function resolveEngineWorkspace(dir) {
-  const abs = resolve(String(dir ?? ""));
-  if (!existsSync(abs)) throw new Error(`workspace does not exist: ${abs}`);
-  let isDir = false;
-  try { isDir = statSync(abs).isDirectory(); } catch { isDir = false; }
-  if (!isDir) throw new Error(`workspace is not a directory: ${abs}`);
-  return abs;
+  const raw = dir === undefined ? process.cwd() : String(dir ?? "");
+  // Same rules as the engine's workspace_check: existence, directory, not a
+  // filesystem root, not the home dir itself, not a system dir. Applied at
+  // startup too (and when no engine child is alive), not just on switch.
+  const check = checkWorkspaceChoice(raw);
+  if (!check.ok) throw new Error(check.error);
+  return check.root;
 }
 
 /**
@@ -49,6 +51,9 @@ export function buildEngineSpawn(input = {}) {
     ...process.env,
     ...(input.env ?? {}),
     ORBLOOP_ENGINE: "1",
+    // Desktop selection is the child cwd; repl.ts makes it win over any
+    // project/user security.workspaceRoot config.
+    ORBLOOP_DESKTOP_WORKSPACE_CWD: "1",
   };
   // Never inherit the host's pinned identity for a fresh/session-switched
   // engine. A switch pins the selected session explicitly.
@@ -82,6 +87,7 @@ export class EngineBridge extends EventEmitter {
     this.status = null;
     this.sessionId = null;
     this.busy = false;
+    this.switching = false;
     this.queryId = null;
     this.pendingPermissions = new Map();
     this.pendingAsks = new Map();
@@ -265,12 +271,24 @@ export class EngineBridge extends EventEmitter {
   }
 
   async switchSession(id) {
+    if (this.switching) throw new Error("Workspace switching is in progress.");
     if (this.busy) throw new Error("A query is running. Cancel it before switching sessions.");
-    if (!id) throw new Error("session id is required");
-    return this.start({ sessionId: id });
+    const sid = String(id ?? "").trim();
+    if (!sid) throw new Error("session id is required");
+    if (!isValidSessionId(sid)) throw new Error("invalid session id");
+    if (sid === this.sessionId) return this.snapshot();
+    // Sessions are scoped to the workspace recorded in meta.workDir. Re-read the
+    // (workspace-filtered) list before resuming so a stale/crafted id from
+    // another workspace cannot cross over.
+    await this.refreshSessions();
+    if (!this.sessions.some((s) => s.id === sid)) {
+      throw new Error(`session ${sid} is not resumable in the current workspace (it belongs to another workspace or has no transcript yet)`);
+    }
+    return this.start({ sessionId: sid });
   }
 
   async newSession() {
+    if (this.switching) throw new Error("Workspace switching is in progress.");
     if (this.busy) throw new Error("A query is running. Cancel it before starting a new session.");
     return this.start({ sessionId: null });
   }
@@ -283,39 +301,57 @@ export class EngineBridge extends EventEmitter {
    * directory). Nothing is persisted — the config `security.workspaceRoot` is
    * untouched, so this lasts for the life of the desktop process only.
    *
-   * The candidate is validated by the ENGINE (paths.ts: filesystem root, home
-   * dir, system dirs), not by a second copy of those rules here — and BEFORE the
-   * running session is killed, so a rejected pick costs nothing.
+   * The candidate is validated with the shared rules both at the bridge
+   * (startup / child-less switches) and by the live ENGINE (`workspace_check`:
+   * filesystem root, home dir, system dirs) — BEFORE the running session is
+   * killed, so a rejected pick costs nothing.
    */
   async switchWorkspace(dir) {
+    if (this.switching) throw new Error("Workspace switching is in progress.");
     if (this.busy) throw new Error("A query is running. Cancel it before switching workspaces.");
     const next = resolveEngineWorkspace(dir);
     const previous = this.workspace;
-    if (next === previous) return this.snapshot();
-    if (this.child) {
-      const check = await this.request({ cmd: "workspace_check", dir: next }, (e) => e.type === "workspace_check", { timeoutMs: 20_000, label: "workspace_check" });
-      if (!check.ok) throw new Error(check.error || `workspace is not allowed: ${next}`);
-    }
-    await this.stop();
-    this.workspace = next;
+    // Case/symlink/junction aliases of the same dir are a no-op (not a restart,
+    // not a forced new session) — exactly like selecting the same path again.
+    if (sameWorkspacePath(next, previous)) return this.snapshot();
+    // Lock the bridge for the whole validation-stop-start sequence: query() and
+    // the other session mutators reject while `switching` is true, so a prompt
+    // is never silently accepted and then killed by stop().
+    this.switching = true;
     try {
-      await this.start({ sessionId: null });
-    } catch (err) {
-      // Boot in the new directory failed (the engine may refuse to run there):
-      // put the old workspace back instead of leaving a dead bridge behind.
+      if (this.child) {
+        const checkId = randomUUID();
+        const check = await this.request(
+          { cmd: "workspace_check", dir: next, id: checkId },
+          (e) => e.type === "workspace_check" && e.id === checkId,
+          { timeoutMs: 20_000, label: "workspace_check" },
+        );
+        if (!check.ok) throw new Error(check.error || `workspace is not allowed: ${next}`);
+      }
+      await this.stop();
+      this.workspace = next;
       try {
-        await this.stop();
-        this.workspace = previous;
         await this.start({ sessionId: null });
-      } catch { /* rollback is best-effort; the caller still sees the failure */ }
-      throw err;
+      } catch (err) {
+        // Boot in the new directory failed (the engine may refuse to run there):
+        // put the old workspace back instead of leaving a dead bridge behind.
+        try {
+          await this.stop();
+          this.workspace = previous;
+          await this.start({ sessionId: null });
+        } catch { /* rollback is best-effort; the caller still sees the failure */ }
+        throw err;
+      }
+      return this.snapshot();
+    } finally {
+      this.switching = false;
     }
-    return this.snapshot();
   }
 
   async query(text, id = randomUUID()) {
     const t = String(text ?? "").trim();
     if (!t) throw new Error("message is empty");
+    if (this.switching) throw new Error("Workspace switching is in progress; the message was not sent. Retry after the switch.");
     if (this.busy) throw new Error("A query is already running");
     this.busy = true;
     this.queryId = id;
@@ -369,6 +405,7 @@ export class EngineBridge extends EventEmitter {
   }
 
   async forkSession() {
+    if (this.switching) throw new Error("Workspace switching is in progress.");
     const ev = await this.request({ cmd: "session_fork" }, (e) => e.type === "session_forked", { timeoutMs: 30_000 });
     if (ev?.ok && ev.newSessionId) await this.refreshSessions().catch(() => {});
     return ev;
@@ -377,6 +414,8 @@ export class EngineBridge extends EventEmitter {
   async deleteSession(id) {
     const sid = String(id ?? "").trim();
     if (!sid) throw new Error("session id is required");
+    if (!isValidSessionId(sid)) throw new Error("invalid session id");
+    if (this.switching) throw new Error("Workspace switching is in progress.");
     if (sid === this.sessionId) throw new Error("cannot delete the active session; switch or start a new session first");
     if (this.busy) throw new Error("A query is running. Cancel it before deleting sessions.");
     // Engine's own guard only protects the child that receives the command. A

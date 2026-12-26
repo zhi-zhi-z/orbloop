@@ -199,7 +199,7 @@ export async function createDesktopServer(opts = {}) {
       }
     } catch (err) {
       const msg = String(err?.message ?? err);
-      const status = /running|cancel it|already running|switching|starting|active session|cannot delete|open in another instance|still open|live owner/i.test(msg) ? 409 : /required|empty|invalid JSON|too large/i.test(msg) ? 400 : 500;
+      const status = /running|cancel it|already running|switching|starting|active session|cannot delete|open in another instance|still open|live owner|another workspace/i.test(msg) ? 409 : /required|empty|invalid JSON|invalid session|too large/i.test(msg) ? 400 : 500;
       return sendJson(res, status, { error: msg });
     }
   });
@@ -231,7 +231,7 @@ function parseCli(argv) {
     const a = argv[i];
     if (a === "--open") out.open = true;
     else if (a === "--port") out.port = Number(argv[++i] ?? 0) || 0;
-    else if (a === "--workspace") out.workspace = argv[++i] ?? out.workspace;
+    else if (a === "--workspace") out.workspace = argv[++i] ?? "";
     else if (a === "--data-home") process.env.ORBLOOP_DATA_HOME = argv[++i] ?? process.env.ORBLOOP_DATA_HOME;
   }
   return out;

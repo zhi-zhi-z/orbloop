@@ -10,8 +10,8 @@
 // live there, so a gate must cover the debt-heavy file instead of the clean ones.
 // =============================================================================
 
-import { readFileSync, appendFileSync, existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { readFileSync, appendFileSync, existsSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -92,22 +92,21 @@ export const THRESHOLDS = {
   "src/skills/adapters/claude-code.ts": { lines: 75, branches: 40, functions: 85 },
   "src/skills/adapters/mcp.ts": { lines: 30, branches: 90, functions: 50 },
   "src/skills/adapters/openclaw.ts": { lines: 25, branches: 90, functions: 50 },
-  // Child-process lock tests are instrumented less completely under CI's c8
-  // collection than locally; one Windows run dropped a tsx worker (57.35% lines
-  // vs 86.02% local, rerun green). Floor 50 tolerates that harness flake while
-  // retaining regression signal; raise when collection is stable.
-  "src/coordination/file-lock.ts": { lines: 50, branches: 55, functions: 70 },
+  // Raised above the original 60/55/70 after root-causing the c8 drop: file-lock's
+  // temp children were .ts outside the package scope, so tsx compiled them and
+  // their transitive imports as CJS, creating a second source map under the same
+  // URL as the ESM test run. They are now .mts with file:// imports (ESM only);
+  // clean baseline is ~95.9/69.6/100. ~5pt headroom; never lower to pass a flake.
+  "src/coordination/file-lock.ts": { lines: 90, branches: 60, functions: 90 },
   "src/session/rewind.ts": { lines: 95, branches: 80, functions: 95 },
   "src/session/transcript.ts": { lines: 85, branches: 55, functions: 90 },
   "src/tools/executor.ts": { lines: 95, branches: 90, functions: 95 },
   "src/memory/storage.ts": { lines: 75, branches: 65, functions: 80 },
-  // Dedupe/eviction/quiet paths are covered in standalone runs (100/95/100), but
-  // the many-tsx-child c8 merge can select one transpiled variant and drop some
-  // test-only helper paths (full merge ~86/95/60). Keep a realistic floor for
-  // the core reportError/dedupe paths; raise again if the merge issue is fixed.
-  // v1.25.3: c8/tsx worker loss observed at 42.1/92.72/50 on tag/nightly (normal ~86/95/60; standalone 100/95/100).
-  // Floor 40/70/45 tolerates worker loss while still catching a total collapse; raise when collection is stable.
-  "src/util/error-report.ts": { lines: 40, branches: 70, functions: 45 },
+  // Raised above the original 80/75/55. The v1.25.3 "worker loss" (42.1/92.72/50)
+  // was the same CJS/ESM dual-source-map race from file-lock.test.ts temp children;
+  // with ESM-only children its clean coverage is ~100/96/100 (standalone
+  // 100/95/100). ~5pt headroom; never lower these floors again to pass a flake.
+  "src/util/error-report.ts": { lines: 95, branches: 90, functions: 95 },
 };
 
 function normalizePath(p) {
@@ -147,6 +146,39 @@ export function evaluateCoverage(summary, thresholds = THRESHOLDS) {
   return { rows, failures };
 }
 
+/**
+ * Guard against the v1.25.3/v1.25.4 intermittent drop: temp test children
+ * outside the package scope were compiled as CJS by tsx, so c8 saw two
+ * incompatible source maps for the same src URL and picked whichever raw
+ * report sorted last. Detecting CJS wrapper functions in raw reports for src
+ * modules turns that silent variant race into a loud, actionable failure.
+ *
+ * @param {string} tempDir c8 raw report directory (default coverage/tmp)
+ * @returns {string[]} raw report filenames containing a CJS-compiled src module
+ */
+export function findCjsCoverageReports(tempDir) {
+  if (!tempDir || !existsSync(tempDir)) return [];
+  const CJS_MARKERS = new Set(["__copyProps", "__export", "__toCommonJS"]);
+  const bad = new Set();
+  for (const file of readdirSync(tempDir)) {
+    let raw;
+    try {
+      raw = JSON.parse(readFileSync(join(tempDir, file), "utf-8"));
+    } catch {
+      continue;
+    }
+    if (!raw || !Array.isArray(raw.result)) continue;
+    for (const script of raw.result) {
+      const url = String(script?.url || "");
+      if (!/\/src\/.*\.ts$/.test(url)) continue;
+      if (Array.isArray(script.functions) && script.functions.some((f) => CJS_MARKERS.has(f?.functionName))) {
+        bad.add(file);
+      }
+    }
+  }
+  return [...bad];
+}
+
 function main() {
   const summaryPath = resolve(ROOT, "coverage", "coverage-summary.json");
   if (!existsSync(summaryPath)) {
@@ -155,6 +187,14 @@ function main() {
   }
   const summary = JSON.parse(readFileSync(summaryPath, "utf-8"));
   const { rows, failures } = evaluateCoverage(summary);
+  const cjsRaw = findCjsCoverageReports(resolve(ROOT, "coverage", "tmp"));
+  if (cjsRaw.length > 0) {
+    failures.push(
+      `CJS/ESM coverage variants detected in ${cjsRaw.length} raw report(s) (${cjsRaw.slice(0, 5).join(", ")}): ` +
+      "temp test children or their imports were compiled as CJS. Use .mts/ESM temp fixtures (file:// imports on Windows); " +
+      "c8 would otherwise pick one of two incompatible source maps at random.",
+    );
+  }
 
   const header = "Module coverage gates (lines / branches / functions):";
   process.stdout.write(`\n${header}\n`);

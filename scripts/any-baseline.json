@@ -1,7 +1,7 @@
 {
   "version": 1,
   "rule": "no-explicit-any (AST AnyKeyword)",
-  "total": 464,
+  "total": 463,
   "files": {
     "src/cli/skill-installer.ts": 6,
     "src/cli/slash/context.ts": 4,
@@ -17,7 +17,7 @@
     "src/coordination/inbox.ts": 1,
     "src/coordination/responder.ts": 1,
     "src/engine.ts": 8,
-    "src/engine/api.ts": 27,
+    "src/engine/api.ts": 26,
     "src/hooks/plugin-loader.ts": 1,
     "src/knowledge/knowledge.ts": 4,
     "src/llm/openai-provider.ts": 6,

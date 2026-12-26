@@ -22,6 +22,49 @@ All notable changes to Orbloop Agent. Dates are local (Asia/Shanghai).
 
 > **v1.25.4 — WeChat callback hardening + bin launcher fix**: GET/POST callbacks now both verify `msg_signature` + timestamp skew and dedupe replayed signed callbacks; WeChat config is fail-closed (no hardcoded AES key; required env must be present), loopback binding by default, and `.env` is actually honored via delayed server import. Also rolls in #15 (bin spawns node + local tsx directly; no npx/cmd/shell:true/DEP0190) and #17 (error-report c8 worker-loss gate), with docs/metrics corrected.
 
+> **v1.25.5 — stability + desktop workspace boundary**: merges #19/#20/#21 (npm publish readiness, bin/desktop caller cwd, real selected workspace + native switch) and fixes the audit findings around workspace/session scoping; root-causes the intermittent coverage drop (ESM/CJS dual source maps from temp `.ts` children), restores and **raises** the coverage floors, and establishes a repeatable stability acceptance standard. Tests `600/600` + desktop `10/10`; no new user-facing features beyond the already-merged desktop workspace switch.
+
+## [1.25.5] — 2026-12-26
+
+### Merged since v1.25.4 (#19/#20/#21)
+
+- **#19 npm publish readiness**: `package.json` publishes only the real runtime files (`src/`, `bin/`, `desktop/` minus tests, README, `.env.example`); removed the invalid `main` TS path; added `publishConfig` + `prepublishOnly`; bin keeps the **caller's cwd** and uses absolute tsx/entry paths (a globally installed `orbloop` no longer runs inside `node_modules/orbloop`); Electron-binary boundary documented in README/launcher.
+- **#20 desktop cwd**: the desktop server/Electron launcher starts the engine child in the launcher's directory, not the package directory; decoy `src/repl.ts`/`src/engine.ts` in a foreign cwd cannot shadow the package entry.
+- **#21 desktop selected workspace + switch**: `--workspace` / `ORBLOOP_DESKTOP_WORKSPACE` (validated: existing dir, not root/home/system) becomes the engine child **cwd**; Electron adds a native directory picker (`pickWorkspace` IPC; renderer never supplies a path) and a `切换` action that stops the old engine, starts a new session in the picked dir, and refuses while busy; `workspace_get`/`workspace_check` engine protocol (`workspace_set` removed).
+
+### Workspace/session audit fixes (from code-audit)
+
+- **Cross-workspace resume blocked**: sessions are scoped by `meta.workDir`. `session_list` / CLI `/sessions` / `sessions` list only sessions belonging to the current workspace; `continue` / desktop `switchSession` refuse other-workspace sessions (before rewriting meta); `resume <id>` retains its documented "open history in a NEW session" behavior. Legacy sessions without `workDir` stay visible (unscoped).
+- **Selected cwd is authoritative in desktop mode**: `ORBLOOP_DESKTOP_WORKSPACE_CWD=1` (set by the bridge) makes `bootstrap()` override any `security.workspaceRoot` from user/project config with `process.cwd()`, so status, read/write gates, bash cwd, selected workspace and `meta.workDir` agree. CLI keeps `security.workspaceRoot` precedence.
+- **Validation at startup / childless switch**: the shared `bin/workspace-choice.js` rules now run in `resolveEngineWorkspace` (bridge constructor, buildEngineSpawn, switch) as well as engine `workspace_check`; home, filesystem root, system dirs (including `C:\Windows` and subdirs), missing/empty paths are refused. Empty `--workspace` no longer silently falls back to the launcher cwd.
+- **Switch race closed**: a `switching` lock spans validate→stop→start; `query`, `newSession`, `switchSession`, `forkSession`, `deleteSession` reject while switching (HTTP 409; renderer restores typed text and drops optimistic bubble). `workspace_check` carries a correlation `id`. A query can no longer be accepted during a switch and then silently killed.
+- **Canonical same-path no-op**: case/symlink/junction aliases of the current workspace don't restart/allocate a new session; same-path with a dead child does not silently no-op.
+- **Session id hardening**: `bin/session-id.js` enforces `/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/` at bridge (`switchSession`/`deleteSession`), engine (`session_delete`/`clear_history`/`task_tree`/`session_files`), `initSession` pinned ids and CLI resume/continue; traversal ids (`..\..\x`) are rejected.
+- **Renderer switch cleanup**: on successful workspace switch the old file viewer/diff, pending file-refresh timer and usage/context state are cleared; stale `openFile` responses are discarded via a view epoch.
+- **Dead half-switch removed**: `workspace_set` / `engineSetWorkspace` deleted (it changed the gate root but not `process.cwd()`/session); callers restart the engine in the new cwd. `workspace_get` / `workspace_check` remain.
+
+### Stability: root cause, fixes, gates (details in docs/stability-acceptance-2026-12-26.md)
+
+- **Coverage drops were NOT worker loss**: `file-lock.test.ts` wrote temp `child.ts`/`holder.ts` outside the package's `"type":"module"` scope; tsx compiled them and their transitive imports (`file-lock.ts`, `error-report.ts`) as **CJS**, while the ESM test run produced a second source map for the same URL. c8 merged both variants and let the last raw report's source map win — filename/PID order made it random. Temp children are now `.mts` with `file://` imports (ESM-only). `scripts/check-coverage.mjs` also fails loudly if any raw c8 report for `src/` contains CJS wrapper functions (`__copyProps`/`__export`/`__toCommonJS`).
+- **Restored + raised gates**: `file-lock.ts` 50/55/70 → **90/60/90** (actual 95.9/68.18/100); `error-report.ts` 40/70/45 → **95/90/95** (actual 100/96/100); original floors were 60/55/70 and 80/75/55. Never lower floors to pass a flake.
+- **Child-process flake fixes**: `tests2/helpers/tsx-spawn.ts` now invokes `node + tsx loader` directly (no tsx CLI wrapper → no orphaned grandchild holding temp dirs; fallback to CLI shim only if tsx internals are missing). `tests2/helpers/test-cleanup.ts` waits for child exit and retries Windows EPERM/EBUSY cleanup; temp dirs in desktop/group/engine/wechat/file-lock tests use it. The 60s `setTimeout` leak in `wechat-entrypoint` fail-closed test is cleared (full coverage ~38s vs ~112s before). `runTsx`/launcher capture resolves on `close` (drained stdio), not `exit`; WeChat E2E timeout awaits exit; `group-workspace` no longer uses a fixed 800ms sleep; `wechat-entrypoint` uses `WECHAT_PORT=0` and parses the actual callback port (no listen/close race); config-server idle-TTL test margins widened; file-lock child waits have deadlines.
+- **Acceptance standard**: `docs/stability-acceptance-2026-12-26.md` defines exit criteria, repeated runs (5× coverage, 3× desktop, targeted stress), first-attempt CI requirements, coverage floor restoration, and evidence recording; PR #21 merged before the pass; no open branches/PRs.
+
+### 行为变化 / 升级注意
+
+- **Desktop** now refuses startup/switch to the home directory, filesystem root, system dirs, and empty/invalid `--workspace`; a project/user `security.workspaceRoot` no longer redirects the desktop child (cwd wins). `.env` and project `.orbloop/config.yaml` are read from the selected workspace (or launcher env); a repo-root `.env` is not inherited automatically when the workspace is elsewhere.
+- **Sessions are workspace-bound**: other-workspace sessions are hidden and cannot be `continue`d / switched to; `resume <id>` still opens history as a new session. Older sessions whose `meta.workDir` points at the old package root will be hidden until resumed in the current workspace (no auto-migration).
+- **`workspace_set` engine command removed**; use a restart with the new cwd. `workspace_check` now echoes `id`; `--workspace` with a missing value is rejected.
+- **session ids** must match `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$` (generated ids unchanged; `.`/separators refused).
+- **`continue`** now requires the session's `meta.workDir` to match current cwd. `resume` semantics unchanged.
+- **`npm i -g orbloop`** requires the package to be available on the npm registry; the README now states the current source/local-link path and uses `node <package>/desktop/server.mjs --open` for npm-global web mode. Docs are included in the npm tarball (`files` adds docs/CHANGELOG/CONTRIBUTING/SECURITY/tests2 README).
+
+### 内部实现 / Verification
+
+- New: `bin/workspace-choice.js` (+ `.d.ts`, shared by engine paths and bare-node desktop bridge), `bin/session-id.js` (+ `.d.ts`), `src/session/workspace-scope.ts`, `tests2/helpers/test-cleanup.ts`, `docs/stability-acceptance-2026-12-26.md`.
+- Updated: `desktop/bridge.mjs`, `desktop/server.mjs`, `desktop/electron-main.cjs`, `desktop/renderer/app.js`, `src/engine.ts`, `src/engine/api.ts`, `src/repl.ts`, `src/security/paths.ts`, `src/session/lifecycle.ts`, `src/cli/slash/sessions.ts`, `scripts/check-coverage.mjs`, `tests2/*` (600 tests; +2 net), `desktop/tests/desktop.test.mjs` (10 tests; +2), `README.md`, `tests2/README.md`, `desktop/README.md`, `docs/security-audit-2026-12-20.md`, `docs/desktop-mvp-plan.md`, `docs/stability-acceptance-2026-12-26.md`, `.env.example`, `package.json`/lock (`1.25.5`), `scripts/any-baseline.json` (463/61, −1).
+- **指标**：`tests2` **600 / 600 pass / 0 skip / 0 fail**；desktop **10 / 10**；coverage **84.66% lines / 75.81% branches / 85.66% functions**；67 gates；`repl.ts` 68.14/74.13/88.23；`engine.ts` 81.41/48.46/76.47；`wechat/server.ts` 86.6/62.13/92.85；`audit:any` **463/61**（较 464/61 降 1 并锁定）；empty catch 1；`audit:prod` / full `npm audit` **0**；legacy 15/15；mutation 11/11；soak 120+20；typecheck/imports/dead 绿。验收记录与 CI run ID 见 acceptance 文档。
+
 ## [1.25.4] — 2026-12-25
 
 ### Security / WeChat callback hardening

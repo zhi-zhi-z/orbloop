@@ -43,6 +43,8 @@ import {
   finalizeQuery,
   runtimeState,
 } from "./repl.js";
+import { sameWorkspacePath } from "./security/paths.js";
+import { isValidSessionId } from "../bin/session-id.js";
 import {
   engineTaskTree,
   engineCreateCheckpoint,
@@ -59,7 +61,6 @@ import {
   engineListWorkflows,
   engineCreateWorkflow,
   engineGetWorkspace,
-  engineSetWorkspace,
   engineCheckWorkspace,
   engineFilePreview,
   engineSessionFiles,
@@ -144,8 +145,7 @@ type EngineCommand =
   | { cmd: "permissions_list" }
   | { cmd: "permissions_revoke"; id?: string }
   | { cmd: "workspace_get" }
-  | { cmd: "workspace_set"; dir?: string }
-  | { cmd: "workspace_check"; dir?: string }
+  | { cmd: "workspace_check"; dir?: string; id?: string }
   | { cmd: "file_preview"; path?: string }
   | { cmd: "file_diff"; path?: string }
   | { cmd: "session_files"; sessionId?: string }
@@ -298,6 +298,7 @@ async function pumpQuery(handle: EngineHandle): Promise<void> {
 
 function listSessions(): Array<{ id: string; title: string; createdAt: string | null; updatedAt: string | null; preview: string; msgCount: number; resumable: boolean; owner: { agentId: string; name: string } | null }> {
   const dir = dataPath("sessions");
+  const cwd = process.cwd();
   const out: Array<{ id: string; title: string; createdAt: string | null; updatedAt: string | null; preview: string; msgCount: number; resumable: boolean; owner: { agentId: string; name: string } | null }> = [];
   if (!existsSync(dir)) return out;
   for (const s of readdirSync(dir)) {
@@ -313,6 +314,10 @@ function listSessions(): Array<{ id: string; title: string; createdAt: string | 
       const m = JSON.parse(readFileSync(join(base, "meta.json"), "utf-8"));
       if (m.title) title = m.title;
       createdAt = m.createdAt ?? null;
+      // A session is resumable only in the workspace it was recorded in: its
+      // transcript/tool results/relative paths belong to meta.workDir.
+      const workDir = typeof m.workDir === "string" ? m.workDir.trim() : "";
+      if (workDir && !sameWorkspacePath(workDir, cwd)) continue;
       // resume actually replays transcript.jsonl (session-state is only a fallback),
       // so "resumable" must mean "the transcript has content" — otherwise a deleted
       // agent's session (no session-state.json, transcript intact) would lose its
@@ -489,6 +494,7 @@ async function serve(handle: EngineHandle): Promise<void> {
         // sending, this guard protects this engine's own pinned session.
         const sid = cmd.id;
         if (typeof sid !== "string" || !sid.trim()) { emit({ type: "session_deleted", ok: false, id: "", error: "session_delete: id required" }); break; }
+        if (!isValidSessionId(sid)) { emit({ type: "session_deleted", ok: false, id: sid, error: "session_delete: invalid session id" }); break; }
         if (sid === handle.sessionId) { emit({ type: "session_deleted", ok: false, id: sid, error: "cannot delete the session this engine is writing to" }); break; }
         const dir = dataPath("sessions", sid);
         if (!existsSync(dir)) { emit({ type: "session_deleted", ok: true, id: sid, already: true }); break; }
@@ -508,6 +514,7 @@ async function serve(handle: EngineHandle): Promise<void> {
         // sessionId routes here through the system engine and is handled on disk
         // only, so no live engine is disturbed.
         const sid = cmd.sessionId && cmd.sessionId.trim() ? cmd.sessionId.trim() : handle.sessionId;
+        if (!isValidSessionId(sid)) { emit({ type: "error", message: "clear_history: invalid session id" }); break; }
         const r = engineClearHistory(sid);
         if (!r.ok) {
           emit({ type: "error", message: r.error ?? "clear_history failed" });
@@ -698,6 +705,7 @@ async function serve(handle: EngineHandle): Promise<void> {
         break;
       }
       case "task_tree": {
+        if (cmd.sessionId && !isValidSessionId(cmd.sessionId)) { emit({ type: "error", message: "task_tree: invalid session id" }); break; }
         const sid = cmd.sessionId || handle.sessionId;
         const data = sid === handle.sessionId
           ? engineTaskTree()
@@ -867,16 +875,11 @@ async function serve(handle: EngineHandle): Promise<void> {
       case "workspace_get":
         emit({ type: "workspace", ...engineGetWorkspace() });
         break;
-      case "workspace_set": {
-        const r = engineSetWorkspace(cmd.dir ?? "");
-        emit({ type: "workspace", root: r.root, ok: r.ok, error: r.error });
-        break;
-      }
       case "workspace_check": {
         // Validation only (no state change): the desktop asks before it restarts
         // the engine in a newly selected directory.
         const r = engineCheckWorkspace(cmd.dir ?? "");
-        emit({ type: "workspace_check", ok: r.ok, root: r.root, error: r.error });
+        emit({ type: "workspace_check", id: cmd.id, ok: r.ok, root: r.root, error: r.error });
         break;
       }
       case "file_preview": {
@@ -893,6 +896,7 @@ async function serve(handle: EngineHandle): Promise<void> {
         break;
       }
       case "session_files": {
+        if (cmd.sessionId && !isValidSessionId(cmd.sessionId)) { emit({ type: "error", message: "session_files: invalid session id" }); break; }
         // Same deferral: hashing/stat-ing the index is done off the hot path.
         void (async () => {
           const files = engineSessionFiles(cmd.sessionId);

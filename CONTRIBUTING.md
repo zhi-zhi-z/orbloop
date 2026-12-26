@@ -66,3 +66,10 @@ npm run test:soak
 - 使用/安装问题：先看 [README Quick Start](README.md#quick-start)、[desktop/README.md](desktop/README.md) 和 [tests2/README.md](tests2/README.md)。
 - 安全边界与已知缺口：[docs/security-audit-2026-12-20.md](docs/security-audit-2026-12-20.md)。
 - 行为准则：请保持尊重、就事论事；不要发布仇恨、骚扰或他人的隐私/凭据。维护者可关闭违规内容。
+
+## 稳定性验收（测试/CI 改动）
+
+- 重复运行才算通过：修复 flaky 测试时先修根因（子进程/临时目录/端口/计时器/模块图），**不允许**用 skip、放宽断言或降低 coverage gate 过关；门禁只能随干净基线向上 ratchet。
+- 验收步骤、连续运行次数、first-attempt CI 要求、覆盖率 floor 与证据记录见 [docs/stability-acceptance-2026-12-26.md](docs/stability-acceptance-2026-12-26.md)。
+- 临时 `.ts` child 若位于包外，必须用 `.mts`/`type:module` 保持 ESM 单一模块图；`npm run test:coverage` 的 raw CJS/ESM guard 会直接拒绝 CJS wrapper 变体。
+- 子进程测试用 `tests2/helpers/test-cleanup.ts`（等待退出 + EPERM 重试）；不要留未清理的 timer/端口监听/子进程。

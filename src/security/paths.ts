@@ -5,10 +5,18 @@
 // paths through here, and out-of-workspace writes trigger a permission prompt.
 // =============================================================================
 
-import { resolve, join, dirname, basename } from "node:path";
+import { resolve, join } from "node:path";
 import { homedir } from "node:os";
-import { realpathSync, existsSync, statSync } from "node:fs";
 import { secretReadsAllowed } from "./secrets.js";
+import {
+  canonicalPath,
+  normalizeCanonicalPath,
+  sameWorkspacePath,
+  isSystemWriteBlockedNormalized,
+  checkWorkspaceChoice,
+} from "../../bin/workspace-choice.js";
+
+export { canonicalPath, normalizeCanonicalPath, sameWorkspacePath, isSystemWriteBlockedNormalized, checkWorkspaceChoice };
 
 export interface SecurityPathsConfig {
   workspaceRoot?: string;
@@ -77,36 +85,6 @@ export function getWorkspaceRoot(): string {
   return resolve(config.workspaceRoot || process.cwd());
 }
 
-/** Expand ~ then canonicalize through symlinks/junctions. For paths that do not
- *  exist yet, resolve the nearest existing ancestor and append the tail, so a
- *  junction/symlink parent cannot make a lexical "inside workspace" path point
- *  outside. */
-export function canonicalPath(p: string): string {
-  let expanded = p.trim();
-  if (expanded === "~") expanded = homedir();
-  else if (expanded.startsWith("~/") || expanded.startsWith("~\\")) {
-    expanded = join(homedir(), expanded.slice(2));
-  }
-  let current = resolve(expanded);
-  const tail: string[] = [];
-  for (;;) {
-    try {
-      const real = realpathSync.native(current);
-      return tail.length ? resolve(real, ...tail.reverse()) : real;
-    } catch {
-      const parent = dirname(current);
-      if (parent === current) return resolve(expanded);
-      tail.push(basename(current));
-      current = parent;
-    }
-  }
-}
-
-/** Normalize for comparison: canonical absolute, forward slashes, case-folded (Windows-safe). */
-export function normalizeCanonicalPath(p: string): string {
-  return canonicalPath(p).replace(/[\\/]+/g, "/").toLowerCase();
-}
-
 function norm(p: string): string {
   return normalizeCanonicalPath(p);
 }
@@ -133,72 +111,9 @@ export function getAllowedWriteRoots(): string[] {
   return [...(config.allowedWritePaths ?? [])];
 }
 
-// System paths that are never writable by the agent regardless of workspace config.
-const SYSTEM_WRITE_BLOCKS: Array<{ prefix: string; reason: string }> = [
-  { prefix: "/windows/system32", reason: "system directory" },
-  { prefix: "/windows/system", reason: "system directory" },
-  { prefix: "/program files", reason: "program files" },
-  { prefix: "/program files (x86)", reason: "program files" },
-  { prefix: "/etc", reason: "system config" },
-  { prefix: "/usr", reason: "system directory" },
-  { prefix: "/bin", reason: "system directory" },
-  { prefix: "/sbin", reason: "system directory" },
-  { prefix: "/boot", reason: "system directory" },
-  { prefix: "/dev", reason: "system device" },
-  { prefix: "/proc", reason: "system device" },
-  { prefix: "/sys", reason: "system device" },
-  { prefix: "/var", reason: "system directory" },
-];
-
-/** Hot-path variant: `target` must already be canonical, lowercased, with `/`. */
-export function isSystemWriteBlockedNormalized(target: string): string | null {
-  // Windows: "c:/windows/system32/..." → "/windows/system32/..." so the
-  // drive-agnostic prefixes below match. No false positives: only paths at the
-  // drive root (real system dirs) drop their drive letter this way.
-  const targetNoDrive = target.replace(/^[a-z]:/, "");
-  for (const { prefix, reason } of SYSTEM_WRITE_BLOCKS) {
-    if (target === prefix || target.startsWith(prefix + "/")) {
-      return reason;
-    }
-    if (targetNoDrive === prefix || targetNoDrive.startsWith(prefix + "/")) {
-      return reason;
-    }
-  }
-  return null;
-}
-
 /** Hard system-path block: returns a reason string, or null if the path is not system-protected. */
 export function isSystemWriteBlocked(path: string): string | null {
   return isSystemWriteBlockedNormalized(norm(path));
-}
-
-/**
- * Validate a directory the user picked as the new workspace (desktop switch, and
- * `workspace_set`). A filesystem root, the home directory itself and the system
- * dirs guardWrite already hard-blocks are mistakes, not workspaces — catching
- * them HERE keeps one rule set instead of a second copy in the desktop shell.
- */
-export function checkWorkspaceChoice(dir: string): { ok: true; root: string } | { ok: false; error: string } {
-  const raw = String(dir ?? "").trim();
-  if (!raw) return { ok: false, error: "empty path" };
-  const abs = resolve(raw);
-  try {
-    if (!existsSync(abs)) return { ok: false, error: `workspace does not exist: ${abs}` };
-    if (!statSync(abs).isDirectory()) return { ok: false, error: `workspace is not a directory: ${abs}` };
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    return { ok: false, error: `workspace is not readable: ${abs} (${msg})` };
-  }
-  const canonical = canonicalPath(abs);
-  if (dirname(canonical) === canonical) {
-    return { ok: false, error: `refusing to use a filesystem root as the workspace: ${abs}` };
-  }
-  if (norm(abs) === norm(homedir())) {
-    return { ok: false, error: `refusing to use the home directory itself as the workspace: ${abs}` };
-  }
-  const sys = isSystemWriteBlocked(abs);
-  if (sys) return { ok: false, error: `refusing to use a ${sys} as the workspace: ${abs}` };
-  return { ok: true, root: abs };
 }
 
 // Workspace metadata / agent-control files that write/edit/rm may never touch

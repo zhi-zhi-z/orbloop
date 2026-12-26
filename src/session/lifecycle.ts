@@ -11,6 +11,8 @@ import { homedir } from "node:os";
 import type { SessionMeta, SessionPaths, SessionState } from "../types/session.js";
 import type { OrbloopConfig } from "../types/config.js";
 import type { TerminalCapabilities } from "../terminal/detector.js";
+import { isValidSessionId } from "../../bin/session-id.js";
+import { sameWorkspacePath } from "../security/paths.js";
 
 /**
  * Generate a human-readable, lexicographically sortable session ID.
@@ -63,6 +65,9 @@ export function initSession(
   // (desktop relaunch sets ORBLOOP_SESSION_ID); otherwise it would write
   // fork_messages.json back into the parent's directory.
   const pinned = options.forceNewSession ? "" : process.env.ORBLOOP_SESSION_ID?.trim() || "";
+  if (pinned && !isValidSessionId(pinned)) {
+    throw new Error(`invalid session id: ${pinned}`);
+  }
   let sessionId: string;
   if (pinned) {
     sessionId = pinned;
@@ -90,11 +95,19 @@ export function initSession(
   // When re-pinning an existing session, keep its original createdAt instead of
   // clobbering it — this is the SAME session being relaunched, not a new one.
   let createdAt = new Date().toISOString();
+  let existingWorkDir = "";
   if (pinned) {
     try {
       const existing = JSON.parse(readFileSync(paths.metaPath, "utf-8")) as SessionMeta;
       if (existing && typeof existing.createdAt === "string") createdAt = existing.createdAt;
+      if (existing && typeof existing.workDir === "string") existingWorkDir = existing.workDir;
     } catch  (__orbloopErr) { reportError("session.lifecycle", __orbloopErr);  /* no prior meta — fresh pin */ }
+  }
+  // A session's transcript/tool results belong to the workspace it was created
+  // in. Continuing it from another cwd would silently rewrite meta.workDir and
+  // replay old-workspace context here; refuse before touching the meta file.
+  if (pinned && existingWorkDir.trim() && !sameWorkspacePath(existingWorkDir, workDir)) {
+    throw new Error(`session ${sessionId} belongs to another workspace (${existingWorkDir}); refusing to continue it in ${workDir}`);
   }
 
   const meta: SessionMeta = {
