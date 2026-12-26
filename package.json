@@ -1,10 +1,10 @@
 {
   "name": "orbloop",
-  "version": "1.25.5",
+  "version": "1.25.6",
   "description": "A local-first AI agent for your terminal and desktop — reads code, runs commands, edits files, with permission tiers, checkpoints and context compression.",
   "type": "module",
   "bin": {
-    "orbloop": "./bin/orbloop.js"
+    "orbloop": "bin/orbloop.js"
   },
   "files": [
     "src/",

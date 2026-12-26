@@ -45,7 +45,9 @@ CLI-native AI agent with full terminal integration. Built with TypeScript, runs 
 - **桌面边界**：桌面 server 只绑定 `127.0.0.1` 并要求每次启动的随机 token；Electron 无远程内容、无 Node integration。页面内容只来自本地 engine 子进程。
 - **不要在公开 Issue/PR 中粘贴** API key、`.env`、真实 transcript、会话目录或含个人路径的截图；提交前用 `git diff --cached` 自查。完整报告范围见 [SECURITY.md](SECURITY.md)。
 
-**Current release: v1.25.5 — stability + desktop workspace boundary.** 合并 #19/#20/#21：desktop 选定工作区成为 engine child cwd、Electron 原生目录切换、启动/无 child 校验；**跨工作区 session 不再列出/不能 continue**（`resume` 语义保留）；desktop 模式下 cwd 优先于配置 `security.workspaceRoot`；`workspace_set` 移除。修复 c8 覆盖骤降根因（临时 `.ts` child 产生 ESM/CJS 双 source map → `.mts` + `file://` ESM，并加 raw CJS guard），**恢复并上调** `file-lock.ts` 90/60/90、`error-report.ts` 95/90/95 门禁；修清理 EPERM/孤儿进程/60s timer/端口竞态。验收标准与证据见 [docs/stability-acceptance-2026-12-26.md](docs/stability-acceptance-2026-12-26.md)；`tests2` **600/600**，desktop **10/10**。详见 [CHANGELOG.md](CHANGELOG.md)。
+**Current release: v1.25.6 — npm publish fix (first public npm release).** `bin` 现在声明为 `bin/orbloop.js`：npm 11 会把带 `./` 前缀的 bin 项判为无效并在发布时移除（`npm warn publish "bin[orbloop]" ... was invalid and removed`），导致 1.25.5 的 tarball 没有 `bin` 字段、安装后没有 `orbloop` 命令；同时 `bin/launch.js` 改为按模块解析定位被提升的 `tsx`（原先只找嵌套 `node_modules`，安装后启动即报缺少依赖）。`orbloop` 首次公开到 npm registry。详见 [CHANGELOG.md](CHANGELOG.md)。
+
+**Previous release: v1.25.5 — stability + desktop workspace boundary**（desktop 选定工作区作为 engine child cwd、跨工作区 session 隔离、覆盖率根因修复与门禁上调；验收证据见 [docs/stability-acceptance-2026-12-26.md](docs/stability-acceptance-2026-12-26.md)）。
 
 **从这里开始：** [安全边界（先读）](#安全边界先读--security-boundary--read-first) · [隐私与数据流](#privacy--data-flow) · [非生产推荐清单](#非生产推荐--experimental-not-production-recommended) · [Quick Start](#quick-start) · [内置工具](#built-in-tools) · [权限模式](#permission-modes--local-config-ui) · [Testing / 维护者](#testing-ci--observability) · [参与贡献](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 

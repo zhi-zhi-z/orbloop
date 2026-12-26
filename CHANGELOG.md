@@ -24,6 +24,28 @@ All notable changes to Orbloop Agent. Dates are local (Asia/Shanghai).
 
 > **v1.25.5 — stability + desktop workspace boundary**: merges #19/#20/#21 (npm publish readiness, bin/desktop caller cwd, real selected workspace + native switch) and fixes the audit findings around workspace/session scoping; root-causes the intermittent coverage drop (ESM/CJS dual source maps from temp `.ts` children), restores and **raises** the coverage floors, and establishes a repeatable stability acceptance standard. Tests `600/600` + desktop `10/10`; no new user-facing features beyond the already-merged desktop workspace switch.
 
+> **v1.25.6 — npm publish fix (first public npm release)**: `package.json` declares `bin` as `bin/orbloop.js`; npm 11 rejects the `./`-prefixed form and silently **removes** the entry at publish time, so the 1.25.5 tarball shipped without a `bin` field and installed no `orbloop` command. Also resolves the hoisted `tsx` dependency instead of assuming a nested `node_modules`. No product features or protocol changes.
+
+## [1.25.6] — 2026-12-26
+
+### 修复 / Fixes
+
+- **`bin` 路径声明修正（npm 11 会移除带 `./` 前缀的 bin 项）**: `package.json` 的 `bin` 从 `"./bin/orbloop.js"` 改为 `"bin/orbloop.js"`。npm 11 在 `npm publish` 时把带 `./` 前缀的 bin 目标判为无效并静默丢弃（`npm warn publish "bin[orbloop]" script name bin/orbloop.js was invalid and removed`），发布的 tarball 因此没有 `bin` 字段，安装后没有 `orbloop` 命令。全仓其它 `bin` 声明已确认不带 `./` 前缀。
+- **安装后找不到 tsx**: `bin/launch.js` 原先只按 `<packageRoot>/node_modules/tsx/dist/cli.mjs` 定位 tsx；npm 会把依赖提升到安装方的 `node_modules`，安装后的包内没有嵌套 `node_modules`，于是 `orbloop` 直接报 “dependencies are missing (tsx not installed)” 并退出。现在先按 Node 模块解析（`require.resolve("tsx/package.json")`）找到提升后的 tsx，解析失败才回退到嵌套路径（仓库内开发布局）。桌面 bridge 复用同一 helper，一并修好。
+- **首个 npm 公开发布版本**: `orbloop` 首次发布到 npm registry（`publishConfig` 锁定 `https://registry.npmjs.org/`）；此前只能从源码或本地 link 使用。
+
+### 行为变化 / 升级注意
+
+- `npm i -g orbloop` 现在会真正安装 `orbloop` 命令；**1.25.5 及更早的 tarball 没有 `bin` 字段，不要使用**。
+- 全局安装仍需 Node 22+；Electron 二进制不在 npm 包内（`desktop:electron` 仍需源码仓库），web 桌面模式用 `node <package>/desktop/server.mjs --open`。
+- 无 API key 且 stdin 为 EOF 时，`orbloop` 打印 banner 后以退出码 1 结束（与之前一致，属预期）。
+
+### 验证 / Verification
+
+- `npm pack --dry-run` 不再出现 `invalid and removed` 警告；解开实际 tarball 后 `package/package.json` 为 `"bin": { "orbloop": "bin/orbloop.js" }`。
+- 临时目录 `npm i orbloop-1.25.6.tgz`：`node_modules/.bin/` 下生成 `orbloop` / `orbloop.cmd` / `orbloop.ps1`；无 API key、stdin EOF 下启动打印 banner，退出码 **1**。
+- 本地门禁：`npm run typecheck` 绿；`npm test` legacy 15/15 + `tests2` **600 / 600 pass / 0 skip / 0 fail**；`npm run test:desktop` **10 / 10**。`npm publish` 由维护者本地执行。
+
 ## [1.25.5] — 2026-12-26
 
 ### Merged since v1.25.4 (#19/#20/#21)
