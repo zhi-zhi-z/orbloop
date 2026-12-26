@@ -60,6 +60,7 @@ import {
   engineCreateWorkflow,
   engineGetWorkspace,
   engineSetWorkspace,
+  engineCheckWorkspace,
   engineFilePreview,
   engineSessionFiles,
   engineContextOccupancy,
@@ -144,6 +145,7 @@ type EngineCommand =
   | { cmd: "permissions_revoke"; id?: string }
   | { cmd: "workspace_get" }
   | { cmd: "workspace_set"; dir?: string }
+  | { cmd: "workspace_check"; dir?: string }
   | { cmd: "file_preview"; path?: string }
   | { cmd: "file_diff"; path?: string }
   | { cmd: "session_files"; sessionId?: string }
@@ -868,6 +870,13 @@ async function serve(handle: EngineHandle): Promise<void> {
       case "workspace_set": {
         const r = engineSetWorkspace(cmd.dir ?? "");
         emit({ type: "workspace", root: r.root, ok: r.ok, error: r.error });
+        break;
+      }
+      case "workspace_check": {
+        // Validation only (no state change): the desktop asks before it restarts
+        // the engine in a newly selected directory.
+        const r = engineCheckWorkspace(cmd.dir ?? "");
+        emit({ type: "workspace_check", ok: r.ok, root: r.root, error: r.error });
         break;
       }
       case "file_preview": {

@@ -32,7 +32,6 @@ async function runBootstrapProbe(opts: {
       timeoutMs: 90_000,
       env: isolatedEngineEnv({
         ORBLOOP_DATA_HOME: home,
-        ORBLOOP_WORKSPACE_ROOT: work,
         ...(opts.env ?? {}),
       }),
     });

@@ -25,7 +25,6 @@ test("engine protocol: major commands over JSONL, query/translate, clean exit", 
       ORBLOOP_DATA_HOME: home,
       ORBLOOP_TEST: "1",
       ORBLOOP_TEST_PROVIDER_MODULE: join(REPO_ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
-      ORBLOOP_WORKSPACE_ROOT: work,
     }),
     stdio: ["pipe", "pipe", "pipe"],
   });

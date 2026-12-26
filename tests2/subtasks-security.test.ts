@@ -172,7 +172,7 @@ test("sanitizeExternal: full-content inspection by default; maxChars is an expli
 
 // ---- 4. Workspace path constraints ----
 import {
-  setSecurityPathsConfig, isInsideWorkspace, isSystemWriteBlocked, assertWritable,
+  setSecurityPathsConfig, isInsideWorkspace, isSystemWriteBlocked, isAllowedOutsideWrite,
   setSelectedWorkspace,
   _resetSecurityPathsConfigForTest,
 } from "../src/security/paths.js";
@@ -192,21 +192,17 @@ test("paths: system paths are always blocked", () => {
   if (process.platform === "win32") assert.ok(isSystemWriteBlocked("C:/Windows/System32/foo.exe"));
   assert.ok(isSystemWriteBlocked("/etc/hosts"));
   assert.strictEqual(isSystemWriteBlocked(join(process.cwd(), "out.txt")), null);
-  if (process.platform === "win32") assert.strictEqual(assertWritable("C:/Windows/System32/drivers.txt").ok, false);
-  else assert.strictEqual(assertWritable("/etc/hosts").ok, false);
+  // Which write TOOL actually enforces it is covered by the write-gate tests below.
 });
 
 test("paths: allowedWritePaths permits a configured outside dir", () => {
   _resetSecurityPathsConfigForTest();
   const outside = join(process.cwd(), "..", "..", "tmp-orbloop-test");
   setSecurityPathsConfig({ workspaceRoot: process.cwd(), allowedWritePaths: [outside] });
-  assert.strictEqual(isAllowedWrite(outside), true);
-  assert.strictEqual(isAllowedWrite(join(outside, "f.txt")), true);
+  assert.strictEqual(isAllowedOutsideWrite(outside), true);
+  assert.strictEqual(isAllowedOutsideWrite(join(outside, "f.txt")), true);
+  assert.strictEqual(isAllowedOutsideWrite(join(outside, "..", "elsewhere", "f.txt")), false);
 });
-function isAllowedWrite(p: string): boolean {
-  // expose the private helper via assertWritable (allowedWritePaths branch)
-  return assertWritable(p).ok;
-}
 
 // ---- 5. D-layer write gate, end-to-end through the real write tool ----
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";

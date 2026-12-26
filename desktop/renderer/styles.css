@@ -14,7 +14,9 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 #sidebar { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 .brand { padding: 16px 16px 8px; font-weight: 700; letter-spacing: .04em; font-size: 18px; }
 .brand small { color: var(--muted); font-weight: 400; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; margin-left: 6px; }
-.workspace { padding: 0 16px 10px; color: var(--dim); font-size: 11px; word-break: break-all; }
+.workspace-row { display: flex; align-items: flex-start; gap: 6px; padding: 0 12px 10px 0; }
+.workspace { flex: 1; min-width: 0; padding: 0 0 0 16px; color: var(--dim); font-size: 11px; word-break: break-all; }
+.workspace-row .ghost { flex: 0 0 auto; font-size: 11px; padding: 3px 8px; }
 .side-actions { display: flex; gap: 8px; padding: 6px 12px 10px; }
 .side-actions .primary { flex: 1; }
 .section-label { padding: 4px 16px; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }

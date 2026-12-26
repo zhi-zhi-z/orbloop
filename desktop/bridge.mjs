@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
+import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildSpawnOptions, engineEntryPath, tsxCliPath } from "../bin/launch.js";
@@ -14,22 +15,40 @@ export const REPO_ROOT = resolve(DESKTOP_DIR, "..");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
+ * Resolve the selected workspace and prove it can BE the engine's cwd.
+ *
+ * The engine derives its workspace from process.cwd() (getWorkspaceRoot() in
+ * src/security/paths.ts), so the selected workspace is passed as the child cwd
+ * — there is no second channel. A bad selection (missing path, a file) is a hard
+ * error: silently falling back to the launcher's directory is exactly what made
+ * `--workspace` a lie (the UI label pointed at one directory while the engine
+ * read and wrote in another).
+ */
+export function resolveEngineWorkspace(dir) {
+  const abs = resolve(String(dir ?? ""));
+  if (!existsSync(abs)) throw new Error(`workspace does not exist: ${abs}`);
+  let isDir = false;
+  try { isDir = statSync(abs).isDirectory(); } catch { isDir = false; }
+  if (!isDir) throw new Error(`workspace is not a directory: ${abs}`);
+  return abs;
+}
+
+/**
  * Spawn spec for one engine child.
  *
  * Same rule as the `orbloop` bin shim (see bin/launch.js): the scripts are
- * ABSOLUTE (package root) while `cwd` is the directory the DESKTOP was launched
- * from. The engine derives its workspace from process.cwd()
- * (getWorkspaceRoot() in src/security/paths.ts), so defaulting cwd to the
- * package root made a globally installed desktop session read and write inside
- * node_modules/orbloop. Exported so tests can assert the spec without spawning.
+ * ABSOLUTE (package root) while `cwd` is the SELECTED WORKSPACE (default: the
+ * directory the desktop was launched from). Absolute script paths are what make
+ * a foreign cwd safe; cwd is what makes the selection real.
+ * Exported so tests can assert the spec without spawning.
  */
 export function buildEngineSpawn(input = {}) {
   const repoRoot = input.repoRoot ?? REPO_ROOT;
+  const cwd = resolveEngineWorkspace(input.workspace ?? process.cwd());
   const env = {
     ...process.env,
     ...(input.env ?? {}),
     ORBLOOP_ENGINE: "1",
-    ORBLOOP_WORKSPACE_ROOT: input.workspace ?? process.cwd(),
   };
   // Never inherit the host's pinned identity for a fresh/session-switched
   // engine. A switch pins the selected session explicitly.
@@ -42,7 +61,8 @@ export function buildEngineSpawn(input = {}) {
   return {
     command: process.execPath,
     args: [tsxCliPath(repoRoot), engineEntryPath(repoRoot), ...(input.args ?? [])],
-    options: { ...base, cwd: input.cwd ?? base.cwd, windowsHide: true },
+    cwd,
+    options: { ...base, cwd, windowsHide: true },
   };
 }
 
@@ -50,8 +70,9 @@ export class EngineBridge extends EventEmitter {
   constructor(opts = {}) {
     super();
     this.repoRoot = opts.repoRoot ?? REPO_ROOT;
-    this.cwd = opts.cwd ?? process.cwd();
-    this.workspace = resolve(opts.workspace ?? process.env.ORBLOOP_DESKTOP_WORKSPACE ?? this.cwd);
+    // The selected workspace IS the engine child's cwd (see buildEngineSpawn).
+    // Validated up front so a bad `--workspace` fails at startup, not silently.
+    this.workspace = resolveEngineWorkspace(opts.workspace ?? process.env.ORBLOOP_DESKTOP_WORKSPACE ?? process.cwd());
     this.env = opts.env ?? {};
     this.child = null;
     this.events = [];
@@ -79,7 +100,6 @@ export class EngineBridge extends EventEmitter {
       queryId: this.queryId,
       pendingPermissions: [...this.pendingPermissions.values()],
       pendingAsks: [...this.pendingAsks.values()],
-      workspace: this.workspace,
       engineAlive: !!this.child,
     };
   }
@@ -150,7 +170,6 @@ export class EngineBridge extends EventEmitter {
     if (!this.child) {
       const spec = buildEngineSpawn({
         repoRoot: this.repoRoot,
-        cwd: this.cwd,
         workspace: this.workspace,
         env: this.env,
         args,
@@ -254,6 +273,44 @@ export class EngineBridge extends EventEmitter {
   async newSession() {
     if (this.busy) throw new Error("A query is running. Cancel it before starting a new session.");
     return this.start({ sessionId: null });
+  }
+
+  /**
+   * Move the whole desktop session to another workspace.
+   *
+   * Semantics: stop -> new spawn cwd -> force a NEW session (no cross-workspace
+   * resume: a transcript's relative paths and tool results belong to the old
+   * directory). Nothing is persisted — the config `security.workspaceRoot` is
+   * untouched, so this lasts for the life of the desktop process only.
+   *
+   * The candidate is validated by the ENGINE (paths.ts: filesystem root, home
+   * dir, system dirs), not by a second copy of those rules here — and BEFORE the
+   * running session is killed, so a rejected pick costs nothing.
+   */
+  async switchWorkspace(dir) {
+    if (this.busy) throw new Error("A query is running. Cancel it before switching workspaces.");
+    const next = resolveEngineWorkspace(dir);
+    const previous = this.workspace;
+    if (next === previous) return this.snapshot();
+    if (this.child) {
+      const check = await this.request({ cmd: "workspace_check", dir: next }, (e) => e.type === "workspace_check", { timeoutMs: 20_000, label: "workspace_check" });
+      if (!check.ok) throw new Error(check.error || `workspace is not allowed: ${next}`);
+    }
+    await this.stop();
+    this.workspace = next;
+    try {
+      await this.start({ sessionId: null });
+    } catch (err) {
+      // Boot in the new directory failed (the engine may refuse to run there):
+      // put the old workspace back instead of leaving a dead bridge behind.
+      try {
+        await this.stop();
+        this.workspace = previous;
+        await this.start({ sessionId: null });
+      } catch { /* rollback is best-effort; the caller still sees the failure */ }
+      throw err;
+    }
+    return this.snapshot();
   }
 
   async query(text, id = randomUUID()) {

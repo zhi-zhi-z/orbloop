@@ -26,7 +26,6 @@ test("desktop protocol: status, readable permission request/decision and file_di
       ORBLOOP_DATA_HOME: home,
       ORBLOOP_TEST: "1",
       ORBLOOP_TEST_PROVIDER_MODULE: join(REPO_ROOT, "tests2", "helpers", "engine-permission-provider.ts"),
-      ORBLOOP_WORKSPACE_ROOT: work,
     }),
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -133,7 +132,6 @@ test("desktop protocol: unanswered permission emits timeout and never writes", {
       ORBLOOP_DATA_HOME: home,
       ORBLOOP_TEST: "1",
       ORBLOOP_TEST_PROVIDER_MODULE: join(REPO_ROOT, "tests2", "helpers", "engine-permission-provider.ts"),
-      ORBLOOP_WORKSPACE_ROOT: work,
       ORBLOOP_PERMISSION_TIMEOUT_MS: "600",
     }),
     stdio: ["pipe", "pipe", "pipe"],

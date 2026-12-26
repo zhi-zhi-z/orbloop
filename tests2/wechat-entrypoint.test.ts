@@ -80,7 +80,6 @@ test("wechat-bot entry boots the read-only shared runtime and serves /health", {
     cwd: ws,
     env: isolatedProcessEnv({
       ORBLOOP_DATA_HOME: home,
-      ORBLOOP_WORKSPACE_ROOT: ws,
       ORBLOOP_TEST: "1",
       DEEPSEEK_API_KEY: "sk-test-wechat-entry-not-a-real-key",
       NO_COLOR: "1",
@@ -125,7 +124,6 @@ test("wechat-bot fails closed when WECHAT_* credentials are missing", { timeout:
     cwd: ws,
     env: isolatedProcessEnv({
       ORBLOOP_DATA_HOME: home,
-      ORBLOOP_WORKSPACE_ROOT: ws,
       ORBLOOP_TEST: "1",
       DEEPSEEK_API_KEY: "sk-test-wechat-entry-not-a-real-key",
       NO_COLOR: "1",

@@ -2,7 +2,7 @@
 // local-only server used by `npm run desktop` and loads it in a sandboxed
 // BrowserWindow. Closing the window hides to tray so a background run can
 // finish and notify; tray menu -> Quit actually stops the engine child.
-const { app, BrowserWindow, Notification, Tray, Menu, nativeImage, dialog } = require("electron");
+const { app, BrowserWindow, Notification, Tray, Menu, nativeImage, dialog, ipcMain } = require("electron");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
@@ -73,6 +73,36 @@ function createTray() {
   } catch { /* tray is optional; window + notifications still work */ }
 }
 
+/**
+ * Workspace switch: the only way a new workspace can enter the engine.
+ *
+ * The renderer sends NO path — it can only ask for this dialog. The picked
+ * directory goes straight to the bridge, which restarts the engine child with
+ * cwd = that directory in a NEW session. The rejection rules (filesystem root,
+ * home dir, system dirs) live in the engine's paths.ts and are evaluated by the
+ * live engine, not re-implemented here. Nothing is written to config.
+ */
+function registerWorkspaceIpc() {
+  ipcMain.handle("orbloop:pick-workspace", async () => {
+    if (!desktop) return { ok: false, error: "desktop server is not ready" };
+    if (desktop.bridge.busy) return { ok: false, error: "A query is running. Cancel it before switching workspaces." };
+    const options = { title: "选择工作区", properties: ["openDirectory"], defaultPath: desktop.bridge.workspace };
+    let picked;
+    try {
+      picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    } catch (err) {
+      return { ok: false, error: `directory dialog failed: ${err?.message ?? err}` };
+    }
+    if (!picked || picked.canceled || !picked.filePaths || !picked.filePaths.length) return { canceled: true };
+    try {
+      const snapshot = await desktop.bridge.switchWorkspace(picked.filePaths[0]);
+      return { ok: true, workspace: desktop.bridge.workspace, snapshot };
+    } catch (err) {
+      return { ok: false, error: String(err?.message ?? err) };
+    }
+  });
+}
+
 async function createWindow() {
   const { createDesktopServer } = await import(pathToFileURL(path.join(__dirname, "server.mjs")).href);
   desktop = await createDesktopServer({ workspace: workspaceArg(), port: 0 });
@@ -119,6 +149,7 @@ if (!gotLock) {
   app.on("second-instance", () => focusWindow());
   app.whenReady().then(async () => {
     try { app.setAppUserModelId("com.orbloop.desktop"); } catch { /* not Windows */ }
+    registerWorkspaceIpc();
     try { await createWindow(); }
     catch (err) {
       try { dialog.showErrorBox("Orbloop desktop failed to start", String(err?.stack || err)); } catch { /* no GUI */ }

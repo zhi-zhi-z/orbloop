@@ -66,7 +66,10 @@ function openUrl(url) {
 }
 
 export async function createDesktopServer(opts = {}) {
-  const bridge = opts.bridge ?? new EngineBridge({ workspace: opts.workspace, env: opts.env, cwd: opts.cwd, repoRoot: opts.repoRoot });
+  // `workspace` is the one selection channel: the bridge spawns the engine child
+  // with cwd = that directory, so status.workspace.root and every relative path
+  // agree with the UI label.
+  const bridge = opts.bridge ?? new EngineBridge({ workspace: opts.workspace, env: opts.env, repoRoot: opts.repoRoot });
   const token = opts.token ?? randomBytes(24).toString("hex");
   const host = opts.host ?? "127.0.0.1";
   const port = opts.port ?? 0;

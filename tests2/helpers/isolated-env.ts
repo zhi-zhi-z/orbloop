@@ -83,15 +83,12 @@ export function isolatedEngineEnv(overrides: Record<string, string | undefined> 
     // ④ 默认就落到临时目录 —— 忘了传 DATA_HOME 也只是多一个临时目录，不会伤到真实数据
     ORBLOOP_DATA_HOME: sharedTestHome(),
     /**
-     * ⑤ 钉死「全局默认工作区」= 未设置（2026-10-21）。
+     * ⑤ 工作区只有一条通道：子进程 cwd（getWorkspaceRoot() = config.workspaceRoot || process.cwd()）。
      *
-     * 项目级 config（`<cwd>/.orbloop/config.yaml`）是**开发者本机**的那份，
-     * 里面可能有真实用户设的 security.workspaceRoot —— 测试不应该随它漂：
-     * 系统提示词的黄金快照、写入范围、相对路径归属都会因此变化。
-     * 需要测全局默认的用例自己在 overrides 里传一个临时目录；
-     * 要测"从项目配置里读"的用例传 `undefined` 把这个变量删掉。
+     * 原来的 ORBLOOP_WORKSPACE_ROOT 在 src/ 里零读取点，已于 2026-12-26 删除 ——
+     * 它看起来能"钉住全局默认工作区"，其实什么都没钉。要钉工作区的用例传 cwd，
+     * 不要依赖项目级 config（`<cwd>/.orbloop/config.yaml`）自己漂到临时目录。
      */
-    ORBLOOP_WORKSPACE_ROOT: "",
     // ⑥ bootstrap() 硬性要求这个键存在（repl.ts:2505-2518），否则 process.exit(1)。
     //    给一个无效哨兵：启动能过，但任何真实调用都会失败，不会消耗真实额度。
     DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
