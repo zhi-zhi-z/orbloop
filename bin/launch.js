@@ -6,12 +6,26 @@
 // `src/repl.ts` would be looked up in the user's project instead of the package.
 // Absolute paths also make the same spec work for `npm link` (package root ==
 // repo root) and for a global install.
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { buildChildEnv } from "./path-env.js";
 
-/** Local tsx CLI shipped with the package; avoid npx/cmd.exe argument mangling. */
+const requireFromPackage = createRequire(import.meta.url);
+
+/**
+ * tsx CLI used to run the TypeScript entry points; avoid npx/cmd.exe argument mangling.
+ *
+ * tsx is a regular dependency, and npm hoists it to the installer's
+ * `node_modules` — an installed package has no `node_modules/orbloop/node_modules/tsx`,
+ * so resolve it the way Node resolves imports. The nested path stays as the fallback
+ * for a node_modules-less checkout.
+ */
 export function tsxCliPath(projectRoot) {
-  return join(projectRoot, "node_modules", "tsx", "dist", "cli.mjs");
+  try {
+    return join(dirname(requireFromPackage.resolve("tsx/package.json")), "dist", "cli.mjs");
+  } catch {
+    return join(projectRoot, "node_modules", "tsx", "dist", "cli.mjs");
+  }
 }
 
 /** Agent entry point inside the package (absolute, independent of the child cwd). */
