@@ -9,38 +9,20 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isolatedEngineEnv } from "./helpers/isolated-env.js";
+import { spawnTsx } from "./helpers/tsx-spawn.js";
+import { cleanupTempDir, stopChild, waitForChildExit } from "./helpers/test-cleanup.js";
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-const tsxCli = join(repoRoot, "node_modules", "tsx", "dist", "cli.mjs");
 const engineScript = join(repoRoot, "src", "engine.ts");
 const SID_A = "20261017-100000-gw-a";
 const SID_B = "20261017-100001-gw-b";
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
-function killTree(c: ChildProcess | null): void {
-  if (!c || c.exitCode !== null) return;
-  if (process.platform === "win32" && c.pid) {
-    try { spawnSync("taskkill", ["/F", "/T", "/PID", String(c.pid)], { stdio: "ignore" }); } catch { /* 没了 */ }
-  } else {
-    try { c.kill("SIGKILL"); } catch { /* 没了 */ }
-  }
-}
-
-/** Let the engine flush transcript + V8 coverage on a clean exit; kill only if stuck. */
-async function stopChild(c: ChildProcess | null): Promise<void> {
-  if (!c || c.exitCode !== null) return;
-  const exited = new Promise<void>((resolve) => c.once("exit", () => resolve()));
-  try { c.stdin?.write(JSON.stringify({ cmd: "exit" }) + "\n"); } catch { /* already closed */ }
-  await Promise.race([exited, sleep(4000)]);
-  killTree(c);
-}
 
 test("⭐ group_set_workspace：group.yaml + 每个成员会话 meta 都写入（停着的成员也生效）", { timeout: 180_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "ouro-gw-"));
@@ -64,7 +46,7 @@ test("⭐ group_set_workspace：group.yaml + 每个成员会话 meta 都写入�
   groups.addMember(g.id, { sessionId: SID_A, role: "lead", name: "甲" });
   groups.addMember(g.id, { sessionId: SID_B, role: "member", name: "乙" });
 
-  const child = spawn(process.execPath, [tsxCli, engineScript], {
+  const child = spawnTsx([engineScript], {
     cwd: work,
     env: isolatedEngineEnv({ ORBLOOP_DATA_HOME: home, ORBLOOP_TEST: "1" }),
     stdio: ["pipe", "pipe", "pipe"],
@@ -97,15 +79,26 @@ test("⭐ group_set_workspace：group.yaml + 每个成员会话 meta 都写入�
 
     // 清除：meta 里的字段消失
     child.stdin!.write(JSON.stringify({ cmd: "group_set_workspace", groupId: g.id, dir: "" }) + "\n");
-    await sleep(800);
+    const clearDeadline = Date.now() + 20_000;
+    let cleared = false;
+    while (Date.now() < clearDeadline) {
+      const metas = [SID_A, SID_B].map((sid) => {
+        try { return JSON.parse(readFileSync(join(home, "sessions", sid, "meta.json"), "utf-8")) as { workspaceRoot?: string }; } catch { return {}; }
+      });
+      if (metas.every((m) => m.workspaceRoot === undefined)) { cleared = true; break; }
+      await sleep(100);
+    }
+    assert.ok(cleared, "clearing group workspace must remove workspaceRoot from all member metas");
     for (const sid of [SID_A, SID_B]) {
       const meta = JSON.parse(readFileSync(join(home, "sessions", sid, "meta.json"), "utf-8"));
       assert.equal(meta.workspaceRoot, undefined, `${sid} 清除后不该再有 workspaceRoot`);
     }
   } finally {
+    try { child.stdin!.write(JSON.stringify({ cmd: "exit" }) + "\n"); } catch { /* already closed */ }
+    await waitForChildExit(child, 3_000);
     await stopChild(child);
     if (prevHome === undefined) delete process.env.ORBLOOP_DATA_HOME;
     else process.env.ORBLOOP_DATA_HOME = prevHome;
-    rmSync(root, { recursive: true, force: true });
+    cleanupTempDir(root, "group-workspace");
   }
 });

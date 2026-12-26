@@ -22,7 +22,7 @@ import { detectCapabilities } from "../terminal/detector.js";
 import { estimateTokenCount } from "../llm/token-counter.js";
 import { GitIntegration } from "../project/git.js";
 import type { loadConfig } from "../config/loader.js";
-import { checkWorkspaceChoice, getWorkspaceRoot, setSelectedWorkspace, setSecurityPathsConfig } from "../security/paths.js";
+import { checkWorkspaceChoice, getWorkspaceRoot } from "../security/paths.js";
 import { listSessionFiles, resetSessionFileIndex, type SessionFileDTO } from "../session/file-index.js";
 import type { MemoryCategory } from "../types/memory.js";
 
@@ -254,23 +254,6 @@ export function engineGetWorkspace(): { root: string } {
 export function engineCheckWorkspace(dir: string): { ok: boolean; root: string; error?: string } {
   const check = checkWorkspaceChoice(dir);
   return check.ok ? { ok: true, root: check.root } : { ok: false, root: "", error: check.error };
-}
-
-/** Desktop `workspace_set` — point the write-protection root at a directory. */
-
-export function engineSetWorkspace(dir: string): { ok: boolean; root: string; error?: string } {
-  // Same rule set as workspace_check / the desktop switch: a filesystem root, the
-  // home dir itself or a system dir is refused instead of silently becoming "ok".
-  const check = checkWorkspaceChoice(dir);
-  if (!check.ok) return { ok: false, root: getWorkspaceRoot(), error: check.error };
-  try {
-    setSecurityPathsConfig({ ...(engineCtx().state.services.config.security ?? {}), workspaceRoot: check.root });
-    setSelectedWorkspace(check.root);
-    engineCtx().state.services.bashSandbox = engineCtx().createBashSandbox();
-    return { ok: true, root: check.root };
-  } catch (e: any) {
-    return { ok: false, root: getWorkspaceRoot(), error: e?.message ?? String(e) };
-  }
 }
 
 /** Approximate current context occupancy over the in-memory conversation — used

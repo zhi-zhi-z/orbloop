@@ -5,13 +5,13 @@
 // inline `createWechatServer({ enqueueQuery })` block in repl.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createServer as createNetServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { spawnTsx, REPO_ROOT } from "./helpers/tsx-spawn.js";
 import { isolatedProcessEnv } from "./helpers/isolated-env.js";
+import { cleanupTempDir, stopChild } from "./helpers/test-cleanup.js";
 
 const read = (rel: string): string => readFileSync(fileURLToPath(new URL(`../${rel}`, import.meta.url)), "utf-8");
 const AES_KEY_STR = Buffer.alloc(32, 7).toString("base64").replace(/=+$/, "");
@@ -56,23 +56,16 @@ test("wechat-bot entry boots the read-only shared runtime and serves /health", {
   const ws = join(root, "work");
   const home = join(root, "data");
   mkdirSync(ws, { recursive: true });
-  const port = await new Promise<number>((resolve, reject) => {
-    const s = createNetServer();
-    s.once("error", reject);
-    s.listen(0, "127.0.0.1", () => {
-      const addr = s.address();
-      const p = typeof addr === "object" && addr ? addr.port : 0;
-      s.close(() => resolve(p));
-    });
-  });
   // WECHAT_* live in .env (like production): wechat-bot imports the HTTP server
   // only after bootstrap has loaded .env, so the fail-closed config check sees
-  // these values and WECHAT_PORT from .env is honored.
+  // these values and WECHAT_PORT from .env is honored. Port 0 lets the OS pick
+  // a free port atomically (no listen/close race with other tests); we read the
+  // actual port from the bot's Callback line before polling /health.
   writeFileSync(join(ws, ".env"), [
     "WECHAT_TOKEN=wechat-test-token",
     "WECHAT_CORP_ID=corp-test",
     `WECHAT_ENCODING_AES_KEY=${AES_KEY_STR}`,
-    `WECHAT_PORT=${port}`,
+    "WECHAT_PORT=0",
     "WECHAT_AGENT_ID=1000002",
     "",
   ].join("\n"), "utf-8");
@@ -93,25 +86,27 @@ test("wechat-bot entry boots the read-only shared runtime and serves /health", {
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
   try {
     let healthy = false;
+    let actualPort = 0;
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline && child.exitCode === null) {
-      try {
-        const r = await fetch(`http://127.0.0.1:${port}/health`);
-        if (r.status === 200 && (await r.text()) === "OK") { healthy = true; break; }
-      } catch { /* not listening yet */ }
-      await sleep(150);
+      const m = stdout.match(/Callback:\s*http:\/\/localhost:(\d+)\/wechat/);
+      if (m) actualPort = Number(m[1]);
+      if (actualPort > 0) {
+        try {
+          const r = await fetch(`http://127.0.0.1:${actualPort}/health`);
+          if (r.status === 200 && (await r.text()) === "OK") { healthy = true; break; }
+        } catch { /* not listening yet */ }
+      }
+      await sleep(100);
     }
+    assert.ok(actualPort > 0, `wechat-bot did not print a callback port (exit=${child.exitCode})\nSTDOUT:\n${stdout.slice(-2000)}\nSTDERR:\n${stderr.slice(-3000)}`);
     assert.equal(healthy, true, `wechat-bot did not become healthy (exit=${child.exitCode})\nSTDOUT:\n${stdout.slice(-2000)}\nSTDERR:\n${stderr.slice(-3000)}`);
     assert.match(stdout, /read-only/i);
     assert.match(stdout, /Orbloop WeChat Bot/);
     assert.match(stdout, /Tunnel:\s+disabled/);
   } finally {
-    await new Promise<void>((resolve) => {
-      if (child.exitCode !== null) return resolve();
-      child.once("exit", () => resolve());
-      try { child.kill(); } catch { resolve(); }
-    });
-    rmSync(root, { recursive: true, force: true });
+    await stopChild(child);
+    cleanupTempDir(root, "wechat-entrypoint");
   }
 });
 
@@ -135,14 +130,15 @@ test("wechat-bot fails closed when WECHAT_* credentials are missing", { timeout:
   child.stderr?.on("data", (d) => { stderr += String(d); });
   try {
     const code = await new Promise<number | null>((resolve) => {
-      child.once("exit", (c) => resolve(c));
-      setTimeout(() => { try { child.kill(); } catch { /* already gone */ } }, 60_000);
+      let timer: NodeJS.Timeout | undefined;
+      child.once("exit", (c) => { if (timer) clearTimeout(timer); resolve(c); });
+      timer = setTimeout(() => { try { child.kill(); } catch { /* already gone */ } }, 60_000);
     });
     assert.notEqual(code, 0, "missing WeChat credentials must not start the server");
     assert.match(stderr, /WeChat config missing/);
     assert.match(stderr, /WECHAT_ENCODING_AES_KEY/);
   } finally {
-    try { child.kill(); } catch { /* already gone */ }
-    rmSync(root, { recursive: true, force: true });
+    await stopChild(child);
+    cleanupTempDir(root, "wechat-entrypoint-nocreds");
   }
 });

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { dataPath } from "../../data-home.js";
 import { forkSession } from "../../session/fork.js";
 import { rewindTo } from "../../session/rewind.js";
+import { sessionBelongsToWorkspace } from "../../session/workspace-scope.js";
 import { detectCapabilities } from "../../terminal/detector.js";
 import type { SlashContext } from "./context.js";
 
@@ -56,7 +57,7 @@ export async function handleSessions(parsed: any, ctx: SlashContext): Promise<bo
   if (parsed.command === "/sessions") {
     const dir = dataPath("sessions");
     if (fexists(dir)) {
-      const items = readdirSync(dir).filter((d: any) => fexists(join(dir, d, "meta.json"))).slice(-10).reverse();
+      const items = readdirSync(dir).filter((d: any) => fexists(join(dir, d, "meta.json")) && sessionBelongsToWorkspace(join(dir, d))).slice(-10).reverse();
       ln(`  ${A.D}Recent sessions:${A.R}`);
       for (const s of items) {
         try {
@@ -78,7 +79,7 @@ export async function handleSessions(parsed: any, ctx: SlashContext): Promise<bo
       ln(`  ${A.D}Open its history in a NEW session: exit, then run  orbloop resume ${target}${A.R}`);
       return true;
     }
-    const items = readdirSync(dir).filter((d: any) => fexists(join(dir, d, "session-state.json"))).slice(-10).reverse();
+    const items = readdirSync(dir).filter((d: any) => fexists(join(dir, d, "session-state.json")) && sessionBelongsToWorkspace(join(dir, d))).slice(-10).reverse();
     ln(`  ${A.D}Sessions (continue with: orbloop continue <id> after exit):${A.R}`);
     for (const s of items) {
       try {

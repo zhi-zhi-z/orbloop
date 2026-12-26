@@ -5,12 +5,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { buildTsxLaunch, buildSpawnOptions, tsxCliPath, replEntryPath } from "../bin/launch.js";
 import { REPO_ROOT } from "./helpers/tsx-spawn.js";
 import { isolatedProcessEnv } from "./helpers/isolated-env.js";
+import { cleanupTempDir } from "./helpers/test-cleanup.js";
 
 test("bin launch spec passes every argument verbatim to node + local tsx", () => {
   const tsx = tsxCliPath(REPO_ROOT);
@@ -60,13 +61,13 @@ test("bin/orbloop.js runs a non-interactive CLI command without shell/DEP0190", 
     const code = await new Promise<number | null>((resolve, reject) => {
       const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } reject(new Error(`bin smoke timeout\nSTDERR:\n${stderr.slice(-2000)}`)); }, 60_000);
       child.on("error", (e) => { clearTimeout(timer); reject(e); });
-      child.on("exit", (c) => { clearTimeout(timer); resolve(c); });
+      child.on("close", (c) => { clearTimeout(timer); resolve(c); });
     });
     assert.equal(code, 0, `bin smoke failed\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`);
     assert.match(stdout, /No sessions found/);
     assert.doesNotMatch(stdout, /DECOY_REPL_RAN/, "the package entry point must be used, not the caller's relative path");
     assert.doesNotMatch(stderr, /DEP0190|DeprecationWarning/);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    cleanupTempDir(root, "bin-launch");
   }
 });

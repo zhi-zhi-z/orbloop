@@ -34,6 +34,7 @@ const server = createWechatServer({
   },
 }, PORT, (p) => {
   console.log(`   Callback: http://localhost:${p}/wechat (AgentID: ${process.env["WECHAT_AGENT_ID"] || "?"})`);
+  console.log(`   Health:   http://localhost:${p}/health\n`);
   // Best-effort public callback URL. The read-only latch stays in force whether
   // or not a tunnel is used. Set ORBLOOP_WECHAT_TUNNEL=0 to skip cloudflared.
   if (process.env["ORBLOOP_WECHAT_TUNNEL"] === "0") {
@@ -62,5 +63,3 @@ for (const sig of ["SIGINT", "SIGTERM"] as const) {
     process.exit(0);
   });
 }
-
-console.log(`   Health:   http://localhost:${PORT}/health\n`);

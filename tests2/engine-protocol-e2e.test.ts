@@ -4,11 +4,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createInterface } from "node:readline";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import { spawnTsx, REPO_ROOT } from "./helpers/tsx-spawn.js";
 import { isolatedEngineEnv } from "./helpers/isolated-env.js";
+import { cleanupTempDir, stopChild } from "./helpers/test-cleanup.js";
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -63,17 +64,35 @@ test("engine protocol: major commands over JSONL, query/translate, clean exit", 
     const config = await cmdWait({ cmd: "config_get" }, (e) => e.type === "config", "config_get");
     assert.ok(config.config && typeof config.config === "object");
 
+    // Session list is scoped to the engine's workspace (meta.workDir).
+    const fixture = (id: string, wd: string): void => {
+      const d = join(home, "sessions", id);
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, "meta.json"), JSON.stringify({ sessionId: id, createdAt: new Date().toISOString(), workDir: wd }), "utf-8");
+      writeFileSync(join(d, "transcript.jsonl"), JSON.stringify({ type: "USER_INPUT", payload: { text: `fixture ${id}` } }) + "\n", "utf-8");
+    };
+    mkdirSync(join(root, "other-work"), { recursive: true });
+    fixture("same-ws-session", work);
+    fixture("other-ws-session", join(root, "other-work"));
     const sessions = await cmdWait({ cmd: "session_list" }, (e) => e.type === "session_list", "session_list");
     assert.ok(Array.isArray(sessions.sessions));
+    assert.ok(sessions.sessions.some((s: any) => s.id === "same-ws-session"), "same-workspace session must be listed");
+    assert.equal(sessions.sessions.some((s: any) => s.id === "other-ws-session"), false, "other-workspace session must be hidden");
 
     const ws0 = await cmdWait({ cmd: "workspace_get" }, (e) => e.type === "workspace", "workspace_get");
     assert.equal(ws0.root, work);
-    const wsBad = await cmdWait({ cmd: "workspace_set", dir: join(work, "nope") }, (e) => e.type === "workspace" && e.ok === false, "workspace_set invalid");
+    const wsCheck = await cmdWait({ cmd: "workspace_check", dir: work, id: "ws-check-ok" }, (e) => e.type === "workspace_check" && e.id === "ws-check-ok", "workspace_check ok");
+    assert.equal(wsCheck.ok, true);
+    assert.equal(wsCheck.root, work);
+    const wsBad = await cmdWait({ cmd: "workspace_check", dir: join(work, "nope"), id: "ws-check-bad" }, (e) => e.type === "workspace_check" && e.id === "ws-check-bad", "workspace_check invalid");
+    assert.equal(wsBad.ok, false);
     assert.ok(wsBad.error);
-    const wsSet = await cmdWait({ cmd: "workspace_set", dir: work }, (e) => e.type === "workspace" && e.ok === true, "workspace_set");
-    assert.equal(wsSet.root, work);
-    const wsEmpty = await cmdWait({ cmd: "workspace_set", dir: "" }, (e) => e.type === "workspace" && e.ok === false, "workspace_set empty");
+    const wsEmpty = await cmdWait({ cmd: "workspace_check", dir: "", id: "ws-check-empty" }, (e) => e.type === "workspace_check" && e.id === "ws-check-empty", "workspace_check empty");
+    assert.equal(wsEmpty.ok, false);
     assert.match(wsEmpty.error, /empty path/);
+    const wsRoot = await cmdWait({ cmd: "workspace_check", dir: parse(work).root, id: "ws-check-root" }, (e) => e.type === "workspace_check" && e.id === "ws-check-root", "workspace_check root");
+    assert.equal(wsRoot.ok, false);
+    assert.match(wsRoot.error || "", /filesystem root/i);
 
     const preview = await cmdWait({ cmd: "file_preview", path: join(work, "hello-engine.txt") }, (e) => e.type === "file_preview", "file_preview");
     assert.equal(preview.kind, "text");
@@ -185,6 +204,9 @@ test("engine protocol: major commands over JSONL, query/translate, clean exit", 
     const delMissing = await cmdWait({ cmd: "session_delete", id: "no-such-session" }, (e) => e.type === "session_deleted", "session_delete missing");
     assert.equal(delMissing.ok, true);
     assert.equal(delMissing.already, true);
+    const delTraversal = await cmdWait({ cmd: "session_delete", id: "..\\..\\evil" }, (e) => e.type === "session_deleted" && e.id === "..\\..\\evil", "session_delete traversal");
+    assert.equal(delTraversal.ok, false);
+    assert.match(delTraversal.error || "", /invalid session id/i);
 
     const clear = await cmdWait({ cmd: "clear_history" }, (e) => e.type === "session_cleared", "clear_history");
     assert.equal(clear.sessionId, sid);
@@ -207,9 +229,7 @@ test("engine protocol: major commands over JSONL, query/translate, clean exit", 
     await Promise.race([exited, sleep(10_000)]);
     assert.notEqual(child.exitCode, null, "engine should exit on `exit` command");
   } finally {
-    if (child.exitCode === null) {
-      try { child.kill("SIGKILL"); } catch { /* already gone */ }
-    }
-    try { rmSync(root, { recursive: true, force: true }); } catch { /* best-effort */ }
+    if (child.exitCode === null) await stopChild(child);
+    cleanupTempDir(root, "engine-protocol-e2e");
   }
 });

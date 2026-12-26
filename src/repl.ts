@@ -74,6 +74,8 @@ import { convertTools } from "./llm/tool-converter.js";
 import { autoVerify } from "./verify/auto-verify.js";
 import { resumeSession } from "./session/resume.js";
 import { resolveContinueTarget } from "./session/continue-target.js";
+import { sessionBelongsToWorkspace } from "./session/workspace-scope.js";
+import { isValidSessionId } from "../bin/session-id.js";
 import { sanitizeMessages } from "./session/message-sanitize.js";
 import { prepareTurnPrompt } from "./runtime/prompt.js";
 import { runPostTurn } from "./runtime/post-turn.js";
@@ -1048,7 +1050,7 @@ async function main():Promise<void>{
   const cliArg=process.argv[2];
   if(cliArg==="sessions"){
     const dir=dataPath("sessions");
-    if(fexists(dir)){const{readdirSync:ls}=await import("node:fs");const items=ls(dir).filter((d:any)=>fexists(join(dir,d,"meta.json"))).sort().reverse().slice(0,20);
+    if(fexists(dir)){const{readdirSync:ls}=await import("node:fs");const items=ls(dir).filter((d:any)=>fexists(join(dir,d,"meta.json")) && sessionBelongsToWorkspace(join(dir,d))).sort().reverse().slice(0,20);
       console.log(`\n  Recent sessions (${items.length}):\n`);
       for(const s of items){try{const m=JSON.parse(readFileSync(join(dir,s,"meta.json"),"utf-8"));const hasState=fexists(join(dir,s,"session-state.json"));console.log(`  ${s}  │  ${m.createdAt?.slice(0,19)||"?"}  │  ${hasState?"💾 resumable":"📄 transcript"}`);}catch{console.log(`  ${s}`);}}
       console.log(`\n  Continue: orbloop continue <session-id>   (same session: transcript + memory + goal)`);
@@ -1089,6 +1091,7 @@ async function main():Promise<void>{
   if(cliArg==="continue"){
     const r=resolveContinueTarget(process.argv[3]??"",dataPath("sessions"),dataPath("instances"));
     if(!r.ok||!r.id){console.error(`  ✕ ${r.error||"Cannot continue session"}`);process.exit(1);}
+    if(!sessionBelongsToWorkspace(join(dataPath("sessions"),r.id))){console.error(`  ✕ Session ${r.id} belongs to another workspace. Run from its workspace, or use 'orbloop resume ${r.id}' to open its history in a new session.`);process.exit(1);}
     process.env.ORBLOOP_SESSION_ID=r.id;
     console.log(`  Continuing session ${r.id} (same id/transcript/memory/plan)`);
   }
@@ -1116,13 +1119,20 @@ export async function bootstrap(): Promise<EngineHandle> {
   }
 
   runtimeState.services.config=loadConfig();
+  // Desktop selection is the engine child's cwd (desktop/bridge.mjs sets this
+  // flag). A project/user `security.workspaceRoot` must not silently redirect
+  // reads, writes, bash or session metadata away from that picked workspace.
+  const desktopWorkspaceFromCwd = process.env.ORBLOOP_DESKTOP_WORKSPACE_CWD === "1";
+  if (desktopWorkspaceFromCwd) {
+    runtimeState.services.config.security = { ...(runtimeState.services.config.security ?? {}), workspaceRoot: process.cwd() };
+  }
   runtimeState.permissionMode = normalizePermissionMode(runtimeState.services.config.permissions?.defaultMode);
   // P1-D: wire security config into the tool-level guards (workspace root, injection mode)
   setSecurityPathsConfig(runtimeState.services.config.security ?? {});
   // The CLI's default workspace IS its project root — select it explicitly so
   // the new "no selection → writes denied" default never silently breaks the
-  // normal flow. Desktop can override later via workspace_set.
-  setSelectedWorkspace(runtimeState.services.config.security?.workspaceRoot ?? getWorkspaceRoot());
+  // normal flow. Desktop always uses its cwd; there is no runtime workspace_set.
+  setSelectedWorkspace(desktopWorkspaceFromCwd ? process.cwd() : (runtimeState.services.config.security?.workspaceRoot ?? getWorkspaceRoot()));
   setInjectionMode(runtimeState.services.config.security?.promptInjection ?? "tag");
   // P2: auto-learn recipes after complex tasks (default on)
   runtimeState.autoLearnEnabled = runtimeState.services.config.recipes?.autoLearn ?? true;
@@ -1449,7 +1459,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   runtimeState.services.taskRegistry = new TaskRegistry();
   // 4. Prompt History — arrow-key navigation
   runtimeState.services.promptHistory = new PromptHistory();
-  // 5. Bash Sandbox — safe command execution (workspace-aware; rebuilt on workspace_set)
+  // 5. Bash Sandbox — safe command execution (workspace-aware; a workspace change restarts the engine)
   runtimeState.services.bashSandbox = createBashSandbox();
   setBashClassifier((cmd, cwd) => runtimeState.services.bashSandbox.classifyCommand(cmd, cwd));
   configureBashRuntime({
@@ -1541,8 +1551,9 @@ export async function bootstrap(): Promise<EngineHandle> {
   // Resume mode — supports partial ID matching
   const cliArgs = process.argv.slice(2);
   const isContinue = cliArgs[0] === "continue";
-  if ((cliArgs[0] === "resume" || isContinue) && cliArgs[1]) {
-    let rid = isContinue ? (process.env.ORBLOOP_SESSION_ID || cliArgs[1]) : cliArgs[1];
+  const resumeIdArg = isContinue ? (process.env.ORBLOOP_SESSION_ID || cliArgs[1]) : cliArgs[1];
+  if ((cliArgs[0] === "resume" || isContinue) && cliArgs[1] && isValidSessionId(resumeIdArg || "")) {
+    let rid = String(resumeIdArg ?? "");
     const sessionsDir = dataPath("sessions");
     // If partial ID, find full match
     if (!fexists(join(sessionsDir, rid, "meta.json"))) {
@@ -1591,6 +1602,8 @@ export async function bootstrap(): Promise<EngineHandle> {
         } catch { ln(`${A.y}⚠ Could not restore${A.R}`); }
       } else { ln(`${A.y}⚠ Session not found${A.R}`); }
     }
+  } else if ((cliArgs[0] === "resume" || isContinue) && cliArgs[1]) {
+    ln(`${A.y}⚠ Invalid session id: ${resumeIdArg || ""}${A.R}`);
   }
   // After a resume/restore, estimate occupancy over the restored conversation so
   // the CLI status bar (and the boot context event the desktop emits) reflect the

@@ -15,7 +15,7 @@ let stopping = false;
 function workspaceArg() {
   const args = process.argv.slice(1);
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--workspace" && args[i + 1]) return args[i + 1];
+    if (args[i] === "--workspace") return args[i + 1] ?? "";
     if (String(args[i]).startsWith("--workspace=")) return String(args[i]).slice("--workspace=".length);
   }
   return process.env.ORBLOOP_DESKTOP_WORKSPACE || process.cwd();
@@ -86,6 +86,7 @@ function registerWorkspaceIpc() {
   ipcMain.handle("orbloop:pick-workspace", async () => {
     if (!desktop) return { ok: false, error: "desktop server is not ready" };
     if (desktop.bridge.busy) return { ok: false, error: "A query is running. Cancel it before switching workspaces." };
+    if (desktop.bridge.switching) return { ok: false, error: "Workspace switching is in progress." };
     const options = { title: "选择工作区", properties: ["openDirectory"], defaultPath: desktop.bridge.workspace };
     let picked;
     try {

@@ -17,6 +17,8 @@ const state = {
   liveAssistant: null,
   toolById: new Map(),
   busy: false,
+  switching: false,
+  viewEpoch: 0,
   queryId: null,
   queryStartedAt: 0,
   status: null,
@@ -223,10 +225,10 @@ function finishLiveAssistant(text) {
 }
 
 function updateComposer() {
-  const busy = !!state.busy;
-  $("send-btn").disabled = busy || !$("input").value.trim();
-  $("cancel-btn").hidden = !busy;
-  $("composer-hint").textContent = busy ? "运行中… 可在右侧查看文件改动，权限请求会弹窗" : "Enter 发送 · Shift+Enter 换行";
+  const locked = !!state.busy || !!state.switching;
+  $("send-btn").disabled = locked || !$("input").value.trim();
+  $("cancel-btn").hidden = !state.busy;
+  $("composer-hint").textContent = state.switching ? "正在切换工作区…" : state.busy ? "运行中… 可在右侧查看文件改动，权限请求会弹窗" : "Enter 发送 · Shift+Enter 换行";
 }
 
 // ---- sessions / status / files ---------------------------------------------
@@ -240,6 +242,7 @@ function renderSidebar() {
   renderWorkspace();
   const list = $("session-list");
   list.replaceChildren();
+  const locked = !!(state.busy || state.switching);
   if (!state.sessions.length) {
     list.append(h("div", { class: "note-row", text: "暂无历史会话" }));
   }
@@ -248,7 +251,7 @@ function renderSidebar() {
     const active = s.id === state.sessionId;
     const item = h("button", {
       class: `session-item${active ? " active" : ""}`,
-      disabled: state.busy && !active,
+      disabled: locked && !active,
       title: title,
       onclick: () => switchSession(s.id),
     },
@@ -260,15 +263,15 @@ function renderSidebar() {
       class: "icon-btn danger",
       title: active ? "当前会话不可删除；请先切换或新建会话" : "永久删除此会话（需确认）",
       "aria-label": `删除会话 ${title}`,
-      disabled: state.busy || active,
+      disabled: locked || active,
       text: "删除",
       onclick: () => askDeleteSession(s.id),
     });
     list.append(h("div", { class: "session-row" }, item, h("div", { class: "session-actions" }, del)));
   }
-  $("new-session").disabled = !!state.busy;
-  $("fork-session").disabled = !!state.busy || !state.sessionId;
-  $("refresh-sessions").disabled = !!state.busy;
+  $("new-session").disabled = locked;
+  $("fork-session").disabled = locked || !state.sessionId;
+  $("refresh-sessions").disabled = locked;
   const active = state.sessions.find((s) => s.id === state.sessionId);
   const title = active?.title || active?.preview || (state.sessionId ? `会话 ${state.sessionId.slice(0, 12)}` : "新会话");
   $("session-title").textContent = shorten(title, 60);
@@ -404,6 +407,7 @@ function viewerFromPreview(p, note = "") {
 
 async function openFile(f) {
   if (!f || !f.path) return;
+  const epoch = state.viewEpoch;
   state.activeFile = f;
   state.activeView = "viewer";
   state.viewer = { path: f.path, name: f.name, op: f.op, loading: true, source: "加载中" };
@@ -439,14 +443,16 @@ async function openFile(f) {
       result = { kind: "error", error: String(e?.message || e), source: "预览" };
     }
   }
-  if (state.activeFile?.path !== wantedPath) return;
+  if (state.viewEpoch !== epoch || state.activeFile?.path !== wantedPath) return;
   state.viewer = { path: wantedPath, name: f.name, op: f.op, ...result };
   renderViewer();
 }
 
 async function refreshFilesNow() {
+  const epoch = state.viewEpoch;
   try {
     const r = await api("/api/files");
+    if (state.viewEpoch !== epoch) return;
     state.files = Array.isArray(r.files) ? r.files : [];
     renderFiles();
     if (state.activeFile && !state.files.some((f) => f.path === state.activeFile.path)) {
@@ -463,6 +469,7 @@ function scheduleRefreshFiles() {
 
 async function switchSession(id) {
   if (!id || id === state.sessionId) return;
+  if (state.switching) { toast("正在切换工作区…"); return; }
   if (state.busy) { toast("当前有任务在运行，先停止后再切换会话"); return; }
   setConn("切换中…");
   try {
@@ -475,6 +482,7 @@ async function switchSession(id) {
 }
 
 async function newSession() {
+  if (state.switching) { toast("正在切换工作区…"); return; }
   if (state.busy) { toast("当前有任务在运行，先停止后再新建会话"); return; }
   setConn("新建会话…");
   try {
@@ -486,6 +494,7 @@ async function newSession() {
 }
 
 async function forkSession() {
+  if (state.switching) { toast("正在切换工作区…"); return; }
   if (state.busy) { toast("当前有任务在运行，先停止后再分叉"); return; }
   if (!state.sessionId) { toast("当前没有可分叉的会话"); return; }
   setConn("分叉中…");
@@ -507,6 +516,7 @@ async function forkSession() {
 
 function askDeleteSession(id) {
   if (!id) return;
+  if (state.switching) { toast("正在切换工作区…"); return; }
   if (state.busy) { toast("当前有任务在运行，先停止后再删除会话"); return; }
   if (id === state.sessionId) { toast("当前会话不可删除；请先切换或新建会话"); return; }
   const sess = state.sessions.find((x) => x.id === id);
@@ -894,21 +904,36 @@ function setupWorkspaceSwitch() {
   if (!isElectron || typeof pick !== "function") { btn.hidden = true; btn.onclick = null; return; }
   btn.hidden = false;
   btn.onclick = async () => {
+    if (state.switching) { toast("正在切换工作区…"); return; }
     if (state.busy) { toast("运行中，先停止再切换工作区"); return; }
+    state.switching = true;
     btn.disabled = true;
+    updateComposer(); renderSidebar();
     try {
       const r = await pick();
       if (!r || r.canceled) return;
       if (!r.ok) { toast(`切换失败：${r.error || "这个目录不能作为工作区"}`); return; }
       state.pendingPermissions = [];
       state.pendingAsks = [];
+      // Old-workspace file view/diff and any pending file refresh timer must not
+      // leak into the new workspace; bump the epoch so in-flight fetches drop.
+      state.activeFile = null;
+      state.viewer = null;
+      state.usage = null;
+      state.context = null;
+      clearTimeout(state.filesTimer);
+      state.filesTimer = null;
+      state.viewEpoch = (state.viewEpoch || 0) + 1;
+      switchInspectorTab("files");
       if (r.snapshot) applySnapshot(r.snapshot, { replaceChat: true });
       clearBanner();
       toast(`工作区已切换：${r.workspace || workspaceRoot()}`);
     } catch (e) {
       toast(`切换失败：${e.message}`);
     } finally {
+      state.switching = false;
       btn.disabled = false;
+      updateComposer(); renderSidebar();
     }
   };
 }
@@ -917,9 +942,10 @@ function setupWorkspaceSwitch() {
 async function sendMessage() {
   const input = $("input");
   const text = input.value.trim();
-  if (!text || state.busy) return;
+  if (!text || state.busy || state.switching) return;
+  const key = nextKey();
   const id = `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  state.chat.push({ kind: "user", key: nextKey(), text });
+  state.chat.push({ kind: "user", key, text });
   state.busy = true; state.queryId = id; state.queryStartedAt = Date.now();
   state.liveAssistant = null;
   input.value = "";
@@ -930,8 +956,14 @@ async function sendMessage() {
     if (r.id) state.queryId = r.id;
   } catch (e) {
     state.busy = false; state.queryId = null;
+    // A rejected send (e.g. a workspace switch started first) must not silently
+    // lose the prompt: drop the optimistic bubble and put the text back.
+    const idx = state.chat.findIndex((m) => m.kind === "user" && m.key === key);
+    if (idx >= 0) state.chat.splice(idx, 1);
+    if (!input.value.trim()) input.value = text;
+    renderChat();
     showBanner(`发送失败：${e.message}`);
-    updateComposer(); renderStatus();
+    updateComposer(); renderStatus(); renderSidebar();
   }
 }
 

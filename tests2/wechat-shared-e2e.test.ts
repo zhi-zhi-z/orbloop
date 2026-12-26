@@ -5,12 +5,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import yaml from "js-yaml";
 import { spawnTsx, REPO_ROOT } from "./helpers/tsx-spawn.js";
 import { isolatedProcessEnv } from "./helpers/isolated-env.js";
+import { cleanupTempDir } from "./helpers/test-cleanup.js";
 
 const CHILD = join(REPO_ROOT, "tests2", "helpers", "wechat-shared-e2e-child.ts");
 
@@ -80,9 +81,17 @@ function runChild(ws: string, home: string, query: string): Promise<{ code: numb
     let stdout = ""; let stderr = "";
     child.stdout?.on("data", (d) => { stdout += String(d); });
     child.stderr?.on("data", (d) => { stderr += String(d); });
-    const timer = setTimeout(() => { try { child.kill(); } catch {} reject(new Error(`WeChat E2E child timeout\nSTDERR:\n${stderr.slice(-3000)}`)); }, 45_000);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill(); } catch { /* already gone */ }
+    }, 45_000);
     child.on("error", (e) => { clearTimeout(timer); reject(e); });
-    child.on("exit", (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) reject(new Error(`WeChat E2E child timeout\nSTDERR:\n${stderr.slice(-3000)}`));
+      else resolve({ code, stdout, stderr });
+    });
   });
 }
 
@@ -133,8 +142,8 @@ test("E2E: real bootstrap + WeChat query blocks model-requested bash and exclude
     assert.match(readFileSync(tPath, "utf-8"), /USER_INPUT/);
   } finally {
     await stub.close();
-    try { rmSync(home, { recursive: true, force: true }); } catch {}
-    try { rmSync(ws, { recursive: true, force: true }); } catch {}
+    cleanupTempDir(home, "wechat-shared-e2e-home");
+    cleanupTempDir(ws, "wechat-shared-e2e-ws");
   }
 });
 
@@ -158,7 +167,7 @@ test("E2E: real bootstrap allows read-only tool execution through shared ToolBat
     assert.ok(JSON.stringify(second.messages).includes("hello-e2e-file-body"), "read result should flow back through shared ToolBatch");
   } finally {
     await stub.close();
-    try { rmSync(home, { recursive: true, force: true }); } catch {}
-    try { rmSync(ws, { recursive: true, force: true }); } catch {}
+    cleanupTempDir(home, "wechat-shared-e2e-home");
+    cleanupTempDir(ws, "wechat-shared-e2e-ws");
   }
 });

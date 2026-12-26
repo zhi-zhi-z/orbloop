@@ -29,6 +29,7 @@ import { resumeSession } from "../src/session/resume.js";
 import { forkSession } from "../src/session/fork.js";
 import { rewindTo } from "../src/session/rewind.js";
 import { CheckpointManager } from "../src/session/checkpoint.js";
+import { sessionBelongsToWorkspace } from "../src/session/workspace-scope.js";
 import {
   finalizeSession,
   generateSessionId,
@@ -524,6 +525,53 @@ test("lifecycle: pinned 重入（同一个 sessionId 重启）保留 createdAt/o
       assert.deepStrictEqual(relaunched.meta.usage, durable.usage);
       assert.strictEqual(relaunched.meta.title, durable.title);
       assert.strictEqual(relaunched.meta.role, durable.role);
+    } finally {
+      if (prev === undefined) delete process.env.ORBLOOP_SESSION_ID;
+      else process.env.ORBLOOP_SESSION_ID = prev;
+    }
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("lifecycle: pinned continue refuses another workspace and leaves original meta intact", async () => {
+  const root = tempDir();
+  try {
+    const sessionsDir = join(root, "sessions");
+    const cfg = configWithSessionsDir(sessionsDir);
+    const dirA = join(root, "work-a");
+    const dirB = join(root, "work-b");
+    mkdirSync(dirA, { recursive: true });
+    mkdirSync(dirB, { recursive: true });
+    let sid = "";
+    await withoutPinnedSession(() => {
+      sid = initSession(cfg, detectCapabilities(), dirA).meta.sessionId;
+    });
+    const sessionDir = join(sessionsDir, sid);
+    assert.strictEqual(sessionBelongsToWorkspace(sessionDir, dirA), true);
+    assert.strictEqual(sessionBelongsToWorkspace(sessionDir, dirB), false);
+    const metaPath = join(sessionsDir, sid, "meta.json");
+    const prev = process.env.ORBLOOP_SESSION_ID;
+    try {
+      process.env.ORBLOOP_SESSION_ID = sid;
+      assert.throws(
+        () => initSession(cfg, detectCapabilities(), dirB),
+        /belongs to another workspace/i,
+        "continue must not cross workspaces",
+      );
+      assert.strictEqual(
+        JSON.parse(readFileSync(metaPath, "utf-8")).workDir,
+        dirA,
+        "refused continue must not rewrite meta.workDir",
+      );
+      // The same workspace still re-opens the pinned session.
+      assert.strictEqual(initSession(cfg, detectCapabilities(), dirA).meta.sessionId, sid);
+
+      // A pinned id that is path syntax is rejected before any directory is touched.
+      const escape = `orbloop-escape-${randomUUID()}`;
+      process.env.ORBLOOP_SESSION_ID = `..\\..\\${escape}`;
+      assert.throws(() => initSession(cfg, detectCapabilities(), dirA), /invalid session id/i);
+      assert.strictEqual(existsSync(join(tmpdir(), escape)), false, "invalid pinned id must not create dirs");
     } finally {
       if (prev === undefined) delete process.env.ORBLOOP_SESSION_ID;
       else process.env.ORBLOOP_SESSION_ID = prev;
