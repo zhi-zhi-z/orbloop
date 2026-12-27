@@ -255,7 +255,7 @@ if ($keyFromUserEnv) {
   $typed = $typed.Trim('"').Trim("'").Trim()
 
   if (-not $typed) {
-    Write-Warn "这次先跳过配置 key。没有 key 时 orbloop 启动会提示 DEEPSEEK_API_KEY not set 并以退出码 1 结束。"
+    Write-Warn "这次先跳过配置 key。没有 key 时 orbloop 启动会提示「还没设置访问密钥（API key），启动停在这里」并以退出码 1 结束。"
     Write-Note "之后随时可以自己补上，二选一（在 PowerShell 里输入、回车，然后重开窗口）："
     Write-Host '         setx DEEPSEEK_API_KEY "sk-你的key"' -ForegroundColor White
     Write-Note "或者在你打算让 orbloop 干活的文件夹里建一个 .env 文件，写一行："
@@ -289,7 +289,7 @@ if ($keyFromUserEnv) {
 if ($keyWritten) {
   Write-Ok "key 已就绪，orbloop 应该能直接启动。"
 } else {
-  Write-Warn "key 还没配。orbloop 能启动到界面，但会打印 DEEPSEEK_API_KEY not set 然后以退出码 1 退出。"
+  Write-Warn "key 还没配。orbloop 能启动到界面，但会打印「还没设置访问密钥（API key），启动停在这里」然后以退出码 1 退出。"
 }
 
 Finish 0

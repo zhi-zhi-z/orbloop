@@ -125,6 +125,8 @@ orbloop
 
 **前置条件：** Node.js >= 22.0.0（TypeScript / tsx 由依赖提供，无需单独安装）。
 
+**Windows 完全新手**：见 [docs/getting-started-windows.md](docs/getting-started-windows.md)（从装 Node 到第一次对话的逐步图文说明；含双击安装脚本 [`scripts/install-windows.cmd`](scripts/install-windows.cmd)）。
+
 ---
 
 ## Desktop MVP

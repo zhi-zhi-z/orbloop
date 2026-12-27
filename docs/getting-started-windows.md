@@ -107,7 +107,7 @@ node -v
          ...（这里是 npm 的原始输出，行数不一定一样）
 
   >> 第 3 步 / 4：检查 orbloop 是不是真的装好了
-  [成功] 已安装 orbloop v1.25.8
+  [成功] 已安装 orbloop v1.25.10
   [成功] 命令 orbloop 可用：...
 
   >> 第 4 步 / 4：配置 DeepSeek API key（模型调用要用它）
@@ -260,10 +260,13 @@ DEEPSEEK_API_KEY=sk-你的key
 
 ### 怎么确认 key 真的配好了
 
-不用猜，直接看第 6 步启动时还会不会打印下面这行红字：
+不用猜，直接看第 6 步启动时会不会打印下面的红字提示：
 
 ```
-  ✕ DEEPSEEK_API_KEY not set
+  ✕ 还没设置访问密钥（API key），启动停在这里
+  · 原因：模型调用要靠它确认身份，环境变量和 .env 里都没有
+  · 下一步：四选一，先把 sk-你的密钥 换成你自己的密钥，设好后重新运行
+  → PowerShell：$env:DEEPSEEK_API_KEY="sk-你的密钥"
 ```
 
 打印了就是没读到 key（回第 5 步）；没打印、直接出现界面就是配好了。
@@ -298,7 +301,7 @@ orbloop
 
 **没出现怎么办**：
 - `'orbloop' 不是内部或外部命令` → 见第 9 步第 1 条。
-- 出现红字 `✕ DEEPSEEK_API_KEY not set` 然后窗口退出 → key 没配好，回第 5 步。
+- 出现红字 `✕ 还没设置访问密钥（API key），启动停在这里` 然后窗口退出 → key 没配好，回第 5 步。
 - 没有任何反应、卡住 → 关掉窗口重开，再输一次 `orbloop`；仍是卡住就把输出复制下来对照第 9 步。
 
 **第一次运行后，这个文件夹里会多出两个隐藏文件夹**（资源管理器里默认看不见，`Get-ChildItem -Force` 能看到）：
@@ -327,8 +330,13 @@ orbloop
  | |__| | | \ \| |_) | |___| |__| | |__| | |
   \____/|_|  \_\____/|______\____/ \____/|_|
   ═══════════════════════════════════════════════════════════════
-  Orbloop v1.25.8 — a local-first coding agent for your terminal
+  Orbloop v1.25.10 — a local-first coding agent for your terminal
 
+当前工作区：C:\Users\<你的用户名>\orbloop-test
+  · 这个目录还没有项目文件，可以直接照着问：
+    "做一个记账网页，双击就能打开，不用装任何东西"
+    "帮我用 Node.js 写一个 hello world，并运行它"
+    "初始化一个 git 仓库，加一个 README 文件"
 Coordinator: deepseek/deepseek-v4-pro | Worker: deepseek/deepseek-v4-flash
 Tools: 38 built-in | Skills: 0 installed | Project: 0 files
                                                   ◎ [idle] ░░░░░░░░░░
@@ -339,11 +347,13 @@ Tools: 38 built-in | Skills: 0 installed | Project: 0 files
 
 1. **紫/蓝色大字 `ORBLOOP`**：logo，纯装饰。
 2. **`═══════` 分隔线**：也是装饰。
-3. **`Orbloop v1.25.8 — a local-first coding agent for your terminal`**：你的版本号。以后升级了这里会变。
-4. **`Coordinator: deepseek/deepseek-v4-pro | Worker: deepseek/deepseek-v4-flash`**：它内部有两个角色，以及各自用的模型。Coordinator 负责听你的要求、拆成步骤、调度；Worker 负责具体动手（读文件、改文件、跑命令）。两者都由你配置的那一个 provider 提供。
-5. **`Tools: 38 built-in | Skills: 0 installed | Project: 0 files`**：可用内置工具数量 / 已安装技能数量 / 当前文件夹扫描到的文件数（空文件夹所以是 0）。
-6. **右边 `◎ [idle] ░░░░░░░░░░`**：状态条。`idle` = 空闲等指令；它在思考或干活时会变成别的状态。后面那排格子是**上下文用量**，越满说明这次对话塞进去的内容越接近上限（快满时它会自动压缩历史）。
-7. **`◇ You >`**：提示符。要它干什么，就在这后面输入，回车发送。
+3. **`Orbloop v1.25.10 — a local-first coding agent for your terminal`**：你的版本号。以后升级了这里会变。
+4. **`当前工作区：C:\Users\...\orbloop-test`**：它把你的启动文件夹当成工作区（读写都在这里）。所以启动前先 `cd` 到项目目录；如果这里是磁盘根目录、用户目录或系统目录，它会在上面多打几行警告。
+5. **`· 这个目录还没有项目文件…` + 三条例句**：只会在这个文件夹第一次启动、而且里面没有文件时出现；照着改一句就能试。有项目文件后不会再显示。
+6. **`Coordinator: deepseek/deepseek-v4-pro | Worker: deepseek/deepseek-v4-flash`**：它内部有两个角色，以及各自用的模型。Coordinator 负责听你的要求、拆成步骤、调度；Worker 负责具体动手（读文件、改文件、跑命令）。两者都由你配置的那一个 provider 提供。
+7. **`Tools: 38 built-in | Skills: 0 installed | Project: 0 files`**：可用内置工具数量 / 已安装技能数量 / 当前文件夹扫描到的文件数（空文件夹所以是 0）。
+8. **右边 `◎ [idle] ░░░░░░░░░░`**：状态条。`idle` = 空闲等指令；它在思考或干活时会变成别的状态。后面那排格子是**上下文用量**，越满说明这次对话塞进去的内容越接近上限（快满时它会自动压缩历史）。
+9. **`◇ You >`**：提示符。要它干什么，就在这后面输入，回车发送。
 
 ---
 
@@ -411,7 +421,9 @@ Tools: 38 built-in | Skills: 0 installed | Project: 0 files
 | 你在屏幕上看到 | 原因 | 怎么修 |
 | --- | --- | --- |
 | `'orbloop' 不是内部或外部命令，也不是可运行的程序或批处理文件。` | 还没装成功；或装成功了但这个窗口是装之前开的；或 npm 的全局目录不在 PATH 里 | 先关掉窗口重开一个再试。仍然报错就执行 `where orbloop`：<br>· 有路径 → 直接重开窗口即可；<br>· 没路径 → 重跑第 3 步脚本，或执行 `npm i -g orbloop`；<br>· 装完仍没路径 → 执行 `npm config get prefix` 看全局目录在哪，手动把它加进 PATH 后重开窗口 |
-| `✕ DEEPSEEK_API_KEY not set`，然后窗口自己关掉（退出码 1） | 没配置 key；或配了但当前窗口没刷新；或 `.env` 不在启动时所在的文件夹里 | `setx` 之后必须**重开窗口**；用 `.env` 的话确认它就在你 `cd` 进去的那个文件夹里；用 `$env:DEEPSEEK_API_KEY`（PowerShell）或 `echo %DEEPSEEK_API_KEY%`（CMD）验证是否读到 |
+| `✕ 还没设置访问密钥（API key），启动停在这里`，然后窗口自己关掉（退出码 1） | 没配置 key；或配了但当前窗口没刷新；或 `.env` 不在启动时所在的文件夹里 | `setx` 之后必须**重开窗口**；用 `.env` 的话确认它就在你 `cd` 进去的那个文件夹里；用 `$env:DEEPSEEK_API_KEY`（PowerShell）或 `echo %DEEPSEEK_API_KEY%`（CMD）验证是否读到 |
+| `✕ 还没有可用的模型服务商，启动停在这里` | providers 为空，或其中没有一项的 key 能解析出来 | 按屏幕提示在 `.orbloop\config.yaml` 的 `providers` 里补一项；如果用 OpenAI/硅基流动等其他服务商，`apiKey` 写 `${OPENAI_API_KEY}` 等并设置对应环境变量即可（不要求 `DEEPSEEK_API_KEY`） |
+| `⚠ 输入不会回显，也没有提示符，看起来像卡住了` | 通过管道、后台或部分编辑器面板启动，stdin 不是真终端 | 换一个 PowerShell 窗口重新运行 `orbloop`；管道输入仍会逐行读取，只是没有回显和提示符 |
 | `✕ Authentication failed: 401 Authentication Fails, Your api key: ****xxxx is invalid` | key 不对：复制漏了字符、key 已被删除、或者粘到了引号/空格 | 去 <https://platform.deepseek.com/api_keys> 重新创建一把，用 `setx DEEPSEEK_API_KEY "sk-新的key"` 覆盖，**重开窗口**再启动 |
 | `402`、`Insufficient Balance`（余额不足） | DeepSeek 账户没钱了 | 去 <https://platform.deepseek.com/top_up> 充值。这个错误它**不会**重试，充完值重开一次对话即可 |
 | 中文显示成乱码、方块、问号 | 老式控制台的代码页/字体不支持 UTF-8 | 优先用 **Windows Terminal**（开始菜单搜 Terminal）。或在启动前执行 `chcp 65001`；PowerShell 里也可以先执行 `[Console]::OutputEncoding=[Text.Encoding]::UTF8`。字体换成 `Cascadia Mono` 或 `Consolas` |
