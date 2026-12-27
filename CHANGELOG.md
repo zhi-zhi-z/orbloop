@@ -36,6 +36,27 @@ All notable changes to Orbloop Agent. Dates are local (Asia/Shanghai).
 
 > **v1.25.11 — clean npm release of the v1.25.10 startup-gate fixes**: same runtime code as v1.25.10 (reachable missing-provider gate, non-DeepSeek providers no longer blocked by `DEEPSEEK_API_KEY`, provider-specific missing-key hints), re-released because the v1.25.10 tag included the Windows getting-started guide/installer (#28, later reverted by #33). v1.25.10 tag/release stays as a withdrawn, npm-unpublished prerelease; v1.25.11 is the clean npm release. The Windows trial kit stays outside the repo and npm.
 
+> **v1.25.12 — 上下文计量看得见 tool_call 参数 / context metering sees tool-call arguments**: `estimateTokenCount()` counted only `content` and ignored `msg.toolCalls[].function.arguments`, so a 700KB write/edit call was estimated at ~1–22 tokens while the same text in `content` was ~200k. Both the pre-call compression gate and the end-of-turn history trim therefore stayed silent while the real prompt grew past the model window (a `⧗ turn: 266768` turn with `prompt 266399 / completion 369` reported by the provider). Tool-call arguments are now counted (disjoint field from `content`, so nothing is double-counted), the gate anchors on `max(estimate, last provider-reported promptTokens)`, and `usage.promptTokens > window` now logs a one-shot `CONTEXT_PROMPT_OVER_WINDOW` event plus a visible warning instead of being clamped to 1 in silence. No new tools, protocol or provider surface; nothing that already fit its window behaves differently.
+
+## [1.25.12] — 2026-12-28
+
+### 修复 / Fixed
+
+- **`estimateTokenCount()` 计入 tool_call 参数**（`src/llm/token-counter.ts`）：原先遍历 message 时只累加 `content`／内容块，`assistant` 行上的 `toolCalls[].function.arguments` 完全没算。而 provider 收到的就是这段 JSON 文本，于是同一份 700KB 内容放进 `content` 估 **203683** token，塞进 tool_call 参数只估 **1** token（同一算法的量级差 ~200000×，与外部复现的 22 token 同因）。`content` 与 `toolCalls` 是互斥字段（带 tool call 的 assistant 行 `content` 为空串），加算不会重复计数；新增用例同时钉住「同量级」与「不重复计数」。
+- **压缩闸门以真实 usage 为准**（`src/repl.ts` pre-call 闸门）：`onUsage` 把 provider 上报的 `promptTokens` 记进 `runtimeState.lastPromptTokens`，闸门判断改用 `max(本地估算, 上次真实 promptTokens)`。本地估算不再是唯一依据；压缩生效后清空锚点，避免同一轮剩余步骤反复触发。轮末历史裁剪仍走估算（它评估的是"下一轮要带多少历史"，不是"这次请求实际多大"）。
+- **超窗口不再静默**（`src/repl.ts` `onUsage`）：`usage.promptTokens` 超过模型窗口时，旧代码只是把占比夹到 1（看起来永远是最多 100%，没有别的信号）。现在记一次 `CONTEXT_PROMPT_OVER_WINDOW` 事件（含 `promptTokens` / `ctxWin` / `totalTokens` / `model`）并打印一行警告，每会话只发一次。
+
+### 验证 / Verification
+
+- 新增 `tests2/context-metering.test.ts`（5 条）：700KB 参数与同内容放 `content` 同量级；`content` + `toolCalls` 不重复计数；700KB tool_call 回合触发压缩；上一轮真实 `promptTokens` 大于估算时闸门按真实值触发；超窗口只警告一次且事件字段正确。
+- 反向验证（真跑，改完再还原）：去掉 `toolCalls` 统计 → 3 条红；`max(估算, 真实)` 退回纯估算 → 1 条红；还原后 5/5 绿。
+- 门禁：`tests2` **652 / 652 pass / 0 skip**；legacy **15 / 15**；desktop **10 / 10**；coverage **85.5% lines / 76.48% branches / 86.18% functions**（67 gates 全过；`repl.ts` 72.66/76.17/90.47，floor 60/65/70）；typecheck、`audit:imports`(0)、`dead:check`、`audit:catches`(1)、`audit:any`(463/61)、`audit:prod`(0) 全绿。既有压缩/裁剪用例的期望值**未作任何放宽**：估算变大只让压缩更早发生，行为正确性用例仍全部原样通过。
+
+### 不做 / Out of scope
+
+- 不调整触发比例（仍是窗口 85%）、不改 L1–L5 分层阈值、不改 provider usage 的记账方式。
+- 不打 tag、不建 GitHub release、不 `npm publish`：本版只提交代码与版本号。
+
 ## [1.25.11] — 2026-12-27
 
 ### 变更 / Changed

@@ -39,6 +39,9 @@ function countCjk(text: string): number {
 
 /**
  * Estimate token count for a list of messages.
+ * Counts message content (string or content blocks), assistant tool-call
+ * arguments, the system prompt and the tool schemas — everything the provider
+ * actually receives as prompt text.
  * CJK characters count as ~1 token each; all other text uses the Latin
  * character-based heuristic (1 token ≈ 3.5 chars / ≈ 4 chars for English).
  *
@@ -74,6 +77,18 @@ export function estimateTokenCount(
         } else if (block.type === "tool_use") {
           add(JSON.stringify(block.input));
         }
+      }
+    }
+    // Tool-call arguments are prompt text too: the provider receives
+    // `function.arguments` verbatim. Ignoring them made a 700KB write/edit
+    // call look like ~1-22 tokens, so the pre-call gate and the history trim
+    // stayed silent while the real prompt reached hundreds of thousands of
+    // tokens. `content` and `toolCalls` are disjoint fields (assistant rows
+    // with tool calls carry "" content), so this cannot double-count.
+    if (Array.isArray(msg.toolCalls)) {
+      for (const call of msg.toolCalls) {
+        const args = call?.function?.arguments;
+        if (typeof args === "string") add(args);
       }
     }
   }

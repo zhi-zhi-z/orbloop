@@ -713,17 +713,24 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       const ctxWin = effectiveCoordCtxWin();
       try {
         const estTokens = estimateTokenCount(messages, systemPrompt, tools);
+        // The provider's own `usage.prompt_tokens` from the previous call is a
+        // hard floor for this decision: the heuristic only sees what we can
+        // serialize, while the provider bills what it actually received. Taking
+        // the larger of the two means a blind spot in the estimator can no
+        // longer postpone compaction (2026-12-28: a 700KB tool call estimated
+        // as 1 token while the real prompt was ~266k).
+        const gateTokens = Math.max(estTokens, runtimeState.lastPromptTokens);
         // Broadcast the CURRENT estimated occupancy at the start of every turn —
         // a resumed conversation shows its true (possibly high) usage the moment
         // the user sends a message, instead of the ring leaping gray → full. Skip
         // sub-0.5% estimates so a brand-new one-line chat stays gray (no paint dot).
-        const preCtx = estTokens / ctxWin;
+        const preCtx = gateTokens / ctxWin;
         if (preCtx >= 0.005) {
           runtimeState.ctxUsage = Math.min(1, preCtx);
           emitEngine({ type: "context", ctxUsage: runtimeState.ctxUsage, ctxWin });
         }
         runtimeState.lastCompressionEvents = [];
-        if (runtimeState.compressionEnabled && shouldCompress(estTokens, ctxWin, 0.85)) {
+        if (runtimeState.compressionEnabled && shouldCompress(gateTokens, ctxWin, 0.85)) {
           if (runtimeState.services.compactionCache) {
             runtimeState.services.compactionCache.mark(0, "system_prompt");
             for (let i = Math.max(0, messages.length - 6); i < messages.length; i++) runtimeState.services.compactionCache.mark(i, "recent_messages");
@@ -733,12 +740,15 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
           // the previous ones leave the context above its own threshold.
           const res = await compressContextPipeline(messages as any, {
             ctxWin,
-            estimatedTokens: estTokens,
+            estimatedTokens: gateTokens,
             taskDescription: input,
             provider: runtimeState.services.provider,
           });
           runtimeState.lastCompressionEvents = res.events;
           if (res.compressed) {
+            // The anchor described the context we just shrank; keeping it would
+            // re-trigger the gate on every remaining step of this turn.
+            runtimeState.lastPromptTokens = 0;
             messages.splice(0, messages.length, ...res.messages as any[]);
             telemetry.recordCompression(res.events.length);
             for (const ev of res.events) ln(`  ${A.dim}⧗ pre-call compressed [${ev.layer}]: ${ev.detail}${A.R}`);
@@ -776,7 +786,21 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
           onToolUseStop: (id, name, args) => { emitEngine({ type: "tool_use_stop", id, name, args }); },
           onUsage: (u) => {
             const ctxWin = effectiveCoordCtxWin();
+            // Remember what the provider actually charged for this prompt: the
+            // next pre-call gate anchors on it (see gateTokens above), so local
+            // estimation is never the only input to the compaction decision.
+            if (u.promptTokens > 0) runtimeState.lastPromptTokens = u.promptTokens;
             runtimeState.ctxUsage = Math.min(1, u.totalTokens / ctxWin);
+            // Over-window prompts used to be clamped to 1 and nothing else: the
+            // turn kept growing while every surface showed a comfortable 100%.
+            // Report it once, with both numbers, so the cause is visible.
+            if (u.promptTokens > ctxWin && !runtimeState.promptOverflowWarned) {
+              runtimeState.promptOverflowWarned = true;
+              logEvent("CONTEXT_PROMPT_OVER_WINDOW", {
+                promptTokens: u.promptTokens, ctxWin, totalTokens: u.totalTokens, model: runtimeState.model,
+              });
+              ln(`  ${A.y}⚠ prompt usage ${u.promptTokens} tokens exceeds the ${ctxWin}-token window (${runtimeState.model || "unknown model"}) — compaction cannot shrink a prompt the estimator never saw; check provider usage accounting.${A.R}`);
+            }
             emitEngine({ type: "usage", totalTokens: u.totalTokens, promptTokens: u.promptTokens, completionTokens: u.completionTokens, ...(u.cacheHitTokens > 0 ? { cacheHitTokens: u.cacheHitTokens } : {}), ...(u.cacheMissTokens > 0 ? { cacheMissTokens: u.cacheMissTokens } : {}), ctxUsage: runtimeState.ctxUsage, ctxWin });
           },
           onTokenSummary: (tokens) => ln(`  ${A.dim}⧗ turn: ${tokens} tokens${A.R}`),
@@ -1949,7 +1973,7 @@ if (process.env.ORBLOOP_TEST === "1") {
       if (d.checkpointManager !== undefined) runtimeState.services.checkpointManager = d.checkpointManager;
       if (d.bus !== undefined) runtimeState.services.bus = d.bus;
     },
-    resetHistory() { runtimeState.conversationHistory.length = 0; runtimeState.userInputs.length = 0; runtimeState.ctxUsage = 0; runtimeState.tokenRate = 0; runtimeState.globalLoopAborted = false; runtimeState.coordCtxWin = 0; runtimeState.lastCompressionEvents = []; runtimeState.activeGoal = ""; runtimeState.activeGoalSession = ""; runtimeState.goalRow = null; runtimeState.lastPrefixHash = ""; },
+    resetHistory() { runtimeState.conversationHistory.length = 0; runtimeState.userInputs.length = 0; runtimeState.ctxUsage = 0; runtimeState.tokenRate = 0; runtimeState.globalLoopAborted = false; runtimeState.coordCtxWin = 0; runtimeState.lastCompressionEvents = []; runtimeState.lastPromptTokens = 0; runtimeState.promptOverflowWarned = false; runtimeState.activeGoal = ""; runtimeState.activeGoalSession = ""; runtimeState.goalRow = null; runtimeState.lastPrefixHash = ""; },
     history() { return runtimeState.conversationHistory; },
     lastPrefixHash() { return runtimeState.lastPrefixHash; },
     lastCompressionEvents() { return runtimeState.lastCompressionEvents; },

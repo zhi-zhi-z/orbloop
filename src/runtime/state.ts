@@ -127,6 +127,13 @@ interface AccountingState {
   coordThinking: string;
   coordCtxWin: number;
   lastCompressionEvents: CompressionEvent[];
+  /** Provider-reported `usage.prompt_tokens` from the most recent completed LLM
+   *  call (0 = none yet). Used as a floor for the pre-call compression gate so
+   *  local estimation is never the only input. Cleared after a compression
+   *  pass, because the anchor then describes the pre-compression context. */
+  lastPromptTokens: number;
+  /** One-shot latch for the "prompt usage exceeds the model window" warning. */
+  promptOverflowWarned: boolean;
   compressionEnabled: boolean;
   autoLearnEnabled: boolean;
   sessionAutoLearnEnabled: boolean;
@@ -315,6 +322,8 @@ export function createRuntimeState(): RuntimeState {
     coordThinking: "auto",
     coordCtxWin: 0,
     lastCompressionEvents: [],
+    lastPromptTokens: 0,
+    promptOverflowWarned: false,
     compressionEnabled: true,
     autoLearnEnabled: true,
     sessionAutoLearnEnabled: true,
