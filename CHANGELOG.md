@@ -34,6 +34,27 @@ All notable changes to Orbloop Agent. Dates are local (Asia/Shanghai).
 
 > **v1.25.10 — 缺服务商启动门可达 / the missing-provider gate is finally reachable**: 1.25.9 wrote the Chinese three-part hint for "no usable provider", but no CLI user could see it — `createProviders()` fabricated a provider from the legacy `model` block whenever `providers` was empty, and when that fabricated key was empty the OpenAI client threw `Missing credentials` (English) from its constructor before the gate. An entry whose key does not resolve is no longer a usable provider (legacy fallback included), so `resolveModel()` owns that failure; the REPL catches exactly it (`isNoProviderError()`), prints the Chinese hint and exits `1`, keeping the exception as the fallback. Nothing that boots today changes. Two copy fixes from 1.25.9 ride along: 「三选一」 counted four listed forms, and the provider hint opened `.orbloop/config.yaml` even when missing (notepad would create an empty file and wipe the working defaults) — it now only opens an existing file and otherwise prints a pasteable minimal entry.
 
+> **v1.25.11 — clean npm release of the v1.25.10 startup-gate fixes**: same runtime code as v1.25.10 (reachable missing-provider gate, non-DeepSeek providers no longer blocked by `DEEPSEEK_API_KEY`, provider-specific missing-key hints), re-released because the v1.25.10 tag included the Windows getting-started guide/installer (#28, later reverted by #33). v1.25.10 tag/release stays as a withdrawn, npm-unpublished prerelease; v1.25.11 is the clean npm release. The Windows trial kit stays outside the repo and npm.
+
+## [1.25.11] — 2026-12-27
+
+### 变更 / Changed
+
+- **干净重发 v1.25.10 的启动门修复（首个包含这些修复的 npm 正式版）**：运行时行为与 v1.25.10 相同，无新增功能：缺服务商门可达；非 DeepSeek provider 不再被早期 `DEEPSEEK_API_KEY` 门误拦；缺 key 提示指向配置里实际使用的环境变量（如 `OPENAI_API_KEY`）。`providers: []` + `DEEPSEEK_API_KEY` 的 legacy 启动、`providers: []` 无 key 的缺 key 提示保持原行为。
+- **撤下 Windows 新手指南与一键安装脚本**（#28，revert #33）：它们不作为公共文档/npm 包内容；后续改为独立 `.bat` 试用包（`Start-Orbloop.bat` + `orbloop-trial.ps1` + 一页 `先读我.txt`），不进仓库/npm、不进 README。旧 469 行指南保留在本地 `wip/windows-tester-kit` 分支与归档中。
+- **v1.25.10 tag/release 保留为 withdrawn（未发布到 npm）**：该 tag 含被撤下的 #28 内容且受保护不可移动/删除；GitHub release 已标记 prerelease + withdrawn，`/releases/latest` 与 npm 均指向 v1.25.11。npm 上一次发布为 v1.25.8。
+
+### 验证 / Verification
+
+- `tests2` **647 / 647 pass / 0 skip**；legacy **15 / 15**；desktop **10 / 10**；coverage **85.48% lines / 76.44% branches / 86.18% functions**；67 gates；`repl.ts` 72.34/76.41/90.47；`engine.ts` 81.41/48.46/76.47；typecheck、`audit:imports`、`dead:check`、`audit:catches`(1)、`audit:any`(463/61)、`audit:prod`(0) 全绿（与 v1.25.10 同代码，仅版本与文档变化）。
+- npm 发布校验：`npm publish --dry-run` → `orbloop@1.25.11`；发布后 `npm view orbloop@1.25.11` 的 `bin` / tarball 校验；tarball 里**没有** `docs/getting-started-windows.md` 与 `scripts/install-windows.*`；干净前缀安装 smoke。
+- 试用 `.bat` 对 npm `1.25.11` 的端到端：系统 Node 与便携 Node 两条环境路径、key 粘贴/读取、中文/空格路径、缺 key、重跑；详见发布后验证记录。
+
+### 不做 / Out of scope
+
+- 不把 Windows 试用包放进 npm、README 或公开 release；它只作为独立试用材料发放。
+- 不改运行时提示（单一路径）：无 `ORBLOOP_TRIAL` 模式、无第二套文案；`.bat` 只负责启动前准备并原样启动 CLI。
+
 ## [1.25.10] — 2026-12-27
 
 ### 变更 / Changed
@@ -82,7 +103,7 @@ All notable changes to Orbloop Agent. Dates are local (Asia/Shanghai).
 ### 不做 / Out of scope
 
 - 不处理 `type: ollama`：工厂没有对应分支，本版仍回落 legacy（改了会动到「今天能用」的用户）。
-- PR #31 已合并；本 gate 修复随 PR 再合入后，`v1.25.10` tag / npm publish 由维护者确认后执行（本次仍未执行 `npm publish`）。
+- PR #31、#32 已合并；v1.25.10 tag 曾创建但未发布到 npm（其 release 含随后被 #33 撤下的 #28），现标记为 withdrawn；首个包含 gate 修复的 npm 发布为 v1.25.11。
 
 ## [1.25.9] — 2026-12-27
 

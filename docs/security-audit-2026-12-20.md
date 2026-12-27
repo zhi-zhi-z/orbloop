@@ -590,3 +590,11 @@ third-party penetration test.
 - `tests2` 647/647; desktop 10/10; coverage 85.47/76.41/86.18; 67 gates; typecheck/imports/dead/catches(1)/any(463/61)/audit:prod(0) green.
 - Repro: OpenAI-only `providers` + `OPENAI_API_KEY` set + `DEEPSEEK_API_KEY` unset → exit 0, `Coordinator: openai/…`, `Saved · orbloop continue`; missing `OPENAI_API_KEY` → exit 1, hint names `OPENAI_API_KEY` (no DeepSeek instructions).
 - Not changed: `type: ollama` still has no factory branch and falls through legacy; `providers: []` with no keys keeps the missing-key hint; `resume`/workspace semantics from Batch 30 unchanged.
+
+## Batch 32 (v1.25.11) — clean npm release; Windows trial kit outside repo/npm
+
+| Item | Resolution |
+|---|---|
+| v1.25.10 tag/release accidentally contained the Windows getting-started guide + installer (#28), which the maintainer decided should be a separate tester kit rather than public docs/npm content. | Reverted #28 via #33 (guide, installer, README link removed from main). v1.25.10 tag is protected from move/delete; its GitHub release was marked prerelease/withdrawn and npm was never published for it. v1.25.11 is the clean replacement tag/release and first npm release containing the startup-gate fixes. npm previous release was v1.25.8. |
+| Tester onboarding should be one path, with no separate trial runtime mode. | Standalone local kit: `Start-Orbloop.bat` → `orbloop-trial.ps1` + one-page `先读我.txt`, outside repo/npm. It bootstraps portable Node when needed (no admin), installs orbloop into an isolated prefix, stores the DeepSeek key only in the trial workspace `.env`, and launches the normal CLI. No runtime prompts/modes were branched; no `ORBLOOP_TRIAL` user mode. |
+| Verification | 647/647 tests, desktop 10/10, coverage 85.48/76.44/86.18, 67 gates; npm tarball excludes `docs/getting-started-windows.md` and `scripts/install-windows.*`; clean-prefix registry install smoke; trial .bat validated with system and portable Node, key paste/read, missing key, rerun, and Chinese/space paths. |
