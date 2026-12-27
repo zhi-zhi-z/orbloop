@@ -111,17 +111,18 @@ export function emptyProjectHint(): string[] {
  * "still broken". The count in 下一步 matches the number of forms listed below
  * (PowerShell / CMD / setx / .env = four); a test pins the two together.
  */
-export function missingApiKeyHint(): string[] {
+export function missingApiKeyHint(keyEnv: string = "DEEPSEEK_API_KEY"): string[] {
+  const env = keyEnv || "DEEPSEEK_API_KEY";
   const key = "sk-你的密钥";
   return [
     "  ✕ 还没设置访问密钥（API key），启动停在这里",
     "  · 原因：模型调用要靠它确认身份，环境变量和 .env 里都没有",
     "  · 下一步：四选一，先把 sk-你的密钥 换成你自己的密钥，设好后重新运行",
-    `  → PowerShell：$env:DEEPSEEK_API_KEY="${key}"`,
-    `  → CMD：set DEEPSEEK_API_KEY=${key}`,
+    `  → PowerShell：$env:${env}="${key}"`,
+    `  → CMD：set ${env}=${key}`,
     "  · 这两条只对当前窗口有效，关掉窗口就没了",
-    `  → 长期生效：setx DEEPSEEK_API_KEY "${key}"，然后重开窗口`,
-    `  → 建 .env 写一行：DEEPSEEK_API_KEY=${key}`,
+    `  → 长期生效：setx ${env} "${key}"，然后重开窗口`,
+    `  → 建 .env 写一行：${env}=${key}`,
     "  · .env 只对当前目录生效，别提交进 git（把 .env 写进 .gitignore）",
   ];
 }

@@ -93,6 +93,26 @@ export function createProviders(config: OrbloopConfig): Map<string, LlmProvider>
 }
 
 /**
+ * Env vars referenced by configured providers whose key does not resolve.
+ *
+ * Used only to choose the right startup hint after resolveModel() finds no
+ * usable provider: a configured `${OPENAI_API_KEY}`-style entry that is unset
+ * is a missing-key case (and the hint should name that env var), while an
+ * explicit `providers: []` with legacy keys present is a missing-provider
+ * case. Empty/missing legacy fallback is classified by the caller.
+ */
+export function missingProviderKeyEnvs(config: OrbloopConfig): string[] {
+  const missing = new Set<string>();
+  for (const pc of config.providers) {
+    if (resolveEnvVar(pc.apiKey)) continue;
+    for (const m of String(pc.apiKey).matchAll(/\$\{(\w+)\}/g)) {
+      if (!process.env[m[1]]) missing.add(m[1]);
+    }
+  }
+  return [...missing];
+}
+
+/**
  * Resolve which model to use for a specific agent.
  * Checks modelOverrides first, falls back to defaults.
  */

@@ -38,9 +38,10 @@ All notable changes to Orbloop Agent. Dates are local (Asia/Shanghai).
 
 ### 变更 / Changed
 
-- **「没有可用模型服务商」这道启动门现在真的到得了**（`src/llm/factory.ts` 的 `createProviders()` / `resolveModel()`、`src/repl.ts` 的 `bootstrap()`）。1.25.9 写的三段中文提示在 CLI 里永远看不到，原因有两层：①`createProviders()` 在 providers 为空时会用 legacy `model` 段补一个 provider，`services.provider` 恒为真，门本身不可达；②补出来的 provider 如果密钥为空，OpenAI 客户端在**构造时**就抛英文 `Missing credentials`，异常发生在门之前。现在两处一起改：密钥解析不出来的 providers 项不再当成可用（legacy 兜底同理），于是「没有可用服务商」变成 `resolveModel()` 自己抛的那一个错误；`bootstrap()` 只捕获这一个错误（`isNoProviderError()`），打印中文三段提示并 `exit 1`，异常本身保留作兜底、其它错误照旧抛栈。**今天能启动的用户一个都没变**：`providers: []` 且 `DEEPSEEK_API_KEY` 有值仍走 legacy 分支正常启动；`type: ollama` 这类工厂没有分支的项也仍按 legacy 兜底（本版不动）。
+- **「没有可用模型服务商」这道启动门现在真的到得了**（`src/llm/factory.ts` 的 `createProviders()` / `resolveModel()`、`src/repl.ts` 的 `bootstrap()`）。1.25.9 写的三段中文提示在 CLI 里永远看不到，原因有两层：①`createProviders()` 在 providers 为空时会用 legacy `model` 段补一个 provider，`services.provider` 恒为真，门本身不可达；②补出来的 provider 如果密钥为空，OpenAI 客户端在**构造时**就抛英文 `Missing credentials`，异常发生在门之前。现在两处一起改：密钥解析不出来的 providers 项不再当成可用（legacy 兜底同理），于是「没有可用服务商」变成 `resolveModel()` 自己抛的那一个错误；`bootstrap()` 只捕获这一个错误（`isNoProviderError()`），打印中文三段提示并 `exit 1`，异常本身保留作兜底、其它错误照旧抛栈。**原本能启动的配置仍照旧**：`providers: []` 且 `DEEPSEEK_API_KEY` 有值仍走 legacy 分支正常启动；`type: ollama` 这类工厂没有分支的项也仍按 legacy 兜底（本版不动）。
 - **缺服务商提示不再造出空配置文件**（`missingProviderHint()`）：原先固定给 `notepad .orbloop\config.yaml`，文件不存在时记事本会提示新建，用户保存后得到一个空配置文件，反而覆盖掉本来能用的默认值。现在先看文件是否存在：存在才给打开命令；不存在就打印一段可直接粘贴的最小 `providers` 项（含 name / baseUrl / models）并写明存到 `.orbloop\config.yaml`。模板里的 `baseUrl` 与 `src/config/defaults.ts` 的 `model.apiEndpoint` 是同一个值 `https://api.deepseek.com`（不带 `/v1`：README 的 provider 表用的是这个，余额接口也是 `{baseUrl}/user/balance`），并由测试钉住两者相等；模型名不写具体型号，改成占位「填服务商文档里的模型名」并加一句说明，避免照抄即错。
 - **缺密钥提示的计数与项数对齐**（`missingApiKeyHint()`）：`· 下一步：三选一` 改 `四选一`，与随后列出的 PowerShell / CMD / setx / .env 四项一致；临时两种（`$env:` / `set`）的时效说明保持不变。
+- **非 DeepSeek provider 不再被 `DEEPSEEK_API_KEY` 提前拦截**：此前 `bootstrap()` 在 `resolveModel()` 之前无条件检查 `DEEPSEEK_API_KEY`，一份合法的 OpenAI/Anthropic 配置（`apiKey: "${OPENAI_API_KEY}"` 且该 key 已设置）也会被 exit 1 拦住，并被错误要求设置 DeepSeek 变量。现在删掉这个早期门，先让 `resolveModel()` 判断可用 provider；失败时由 `missingProviderKeyEnvs()` 从配置的 `${ENV}` 找出未设置的 key：命中则 `missingApiKeyHint(env)` 指向实际变量（例如 `OPENAI_API_KEY`），否则走 `missingProviderHint()`。`providers: []` + `DEEPSEEK_API_KEY` 已设置的 legacy 启动保持不变；`providers: []` 且没有任何 key 仍提示缺 key。
 
 ### 新文案 / New wording
 
@@ -74,13 +75,14 @@ All notable changes to Orbloop Agent. Dates are local (Asia/Shanghai).
 
 - 真实触发（`providers: []` + `model.apiKeyEnv: OPENAI_API_KEY` 未设置 + `DEEPSEEK_API_KEY` 已设置）：启动停在中文提示、退出码 `1`，输出里没有 `Missing credentials`、也没有 `No LLM providers configured`。
 - 回归：同一份 `providers: []` 配 `DEEPSEEK_API_KEY` 时照旧启动到 `Saved · orbloop continue`（退出码 `0`），`Coordinator: deepseek/…`。
-- 新增测试：`tests2/provider-factory.test.ts`（可用性判定 5 例）、`tests2/startup-guidance.test.ts` 的「缺服务商门真实触发」「无项目配置文件时给模板」「legacy 兜底仍启动」「四选一计数」。
-- 门槛：`npm run typecheck`、`npm test`、`npm run test:desktop`、`npm run test:coverage`、`audit:imports`、`dead:check`、`audit:catches`、`audit:any`、`audit:prod` 全绿。
+- 新增测试：`tests2/provider-factory.test.ts`（可用性判定与缺 env 识别 7 例）、`tests2/startup-guidance.test.ts` 的「缺服务商门真实触发」「无项目配置文件时给模板」「legacy 兜底仍启动」「四选一计数」「OpenAI-only 配置无需 DEEPSEEK_API_KEY 即可启动」「缺 OPENAI_API_KEY 时提示指向 OPENAI_API_KEY」。
+- **验证（门修复后）**：`tests2` **647 / 647 pass / 0 skip**；desktop **10 / 10**；coverage **85.47% lines / 76.41% branches / 86.18% functions**；67 gates；`repl.ts` 72.34/76.13/90.47；`engine.ts` 81.41/48.46/76.47；`startup-guidance.ts` 100/96.66/100；`llm/factory.ts` 92.5/81.25/100；typecheck、`npm test`、`test:coverage`、`audit:imports`、`dead:check`、`audit:catches`(1)、`audit:any`(463/61)、`audit:prod`(0) 全绿。
+- 复现：OpenAI-only 配置（`providers: openai`、`OPENAI_API_KEY` 已设、`DEEPSEEK_API_KEY` 未设）启动到 `Saved · orbloop continue`（退出码 0）；缺 `OPENAI_API_KEY` 时提示 `$env:OPENAI_API_KEY="sk-你的密钥"`，不再让用户设 DeepSeek key。
 
 ### 不做 / Out of scope
 
 - 不处理 `type: ollama`：工厂没有对应分支，本版仍回落 legacy（改了会动到「今天能用」的用户）。
-- 不打 tag、不 `npm publish`、不合并：由维护者确认后执行。
+- PR #31 已合并；本 gate 修复随 PR 再合入后，`v1.25.10` tag / npm publish 由维护者确认后执行（本次仍未执行 `npm publish`）。
 
 ## [1.25.9] — 2026-12-27
 

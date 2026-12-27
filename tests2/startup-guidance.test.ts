@@ -61,13 +61,19 @@ interface ReplRun {
 }
 
 /** Run the human REPL with stdin already closed (piped, i.e. not a TTY). */
-async function runReplOnce(workspace: string, dataHome: string, timeoutMs = 120_000): Promise<ReplRun> {
+async function runReplOnce(
+  workspace: string,
+  dataHome: string,
+  timeoutMs = 120_000,
+  envOverrides: Record<string, string | undefined> = {},
+): Promise<ReplRun> {
   const child: ChildProcess = spawnTsx([join(REPO_ROOT, "src", "repl.ts")], {
     cwd: workspace,
     env: isolatedProcessEnv({
       ORBLOOP_DATA_HOME: dataHome,
       DEEPSEEK_API_KEY: "sk-test-startup-guidance-not-a-real-key",
       NO_COLOR: "1",
+      ...envOverrides,
     }),
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -374,6 +380,95 @@ test("missing key: the count in 下一步 matches the forms that are actually li
   assert.ok(step, "a next step is given");
   assert.match(step, /四选一/, "the count matches the four listed forms");
   assertFitsTerminal(lines, "missing key");
+});
+
+test("missing key hint follows the configured provider's env var, not a hard-coded DEEPSEEK_API_KEY", () => {
+  const lines = missingApiKeyHint("OPENAI_API_KEY");
+  assert.ok(lines.includes('  → PowerShell：$env:OPENAI_API_KEY="sk-你的密钥"'));
+  assert.ok(lines.includes("  → CMD：set OPENAI_API_KEY=sk-你的密钥"));
+  assert.ok(lines.includes("  → 长期生效：setx OPENAI_API_KEY \"sk-你的密钥\"，然后重开窗口"));
+  assert.ok(lines.includes("  → 建 .env 写一行：OPENAI_API_KEY=sk-你的密钥"));
+  assert.equal(lines.some((l) => l.includes("DEEPSEEK_API_KEY")), false, "no DeepSeek instructions for an OpenAI-only config");
+  assertFitsTerminal(lines, "missing key (custom env)");
+});
+
+test("an OpenAI-only provider config boots without DEEPSEEK_API_KEY", { timeout: 180_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "orbloop-openai-only-"));
+  try {
+    const ws = join(root, "openai-only");
+    mkdirSync(join(ws, ".orbloop"), { recursive: true });
+    writeFileSync(
+      join(ws, ".orbloop", "config.yaml"),
+      [
+        "version: 1",
+        "providers:",
+        "  - name: openai",
+        "    type: openai",
+        '    apiKey: "${OPENAI_API_KEY}"',
+        '    baseUrl: "https://api.openai.com/v1"',
+        '    models: ["gpt-4o-mini"]',
+        "model:",
+        "  provider: openai",
+        "  model: gpt-4o-mini",
+        "recipes:",
+        "  autoLearn: false",
+        "  sessionAutoLearn: false",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    // The blocker this regression test pins: DEEPSEEK_API_KEY is absent while
+    // a configured OpenAI provider has its own usable key. The old early gate
+    // exited 1 before resolveModel() ever looked at providers.
+    const r = await runReplOnce(ws, join(root, "data"), 120_000, {
+      DEEPSEEK_API_KEY: undefined,
+      OPENAI_API_KEY: "sk-test-openai-only-not-a-real-key",
+    });
+    const text = stripAnsi(r.stdout + r.stderr);
+    assert.equal(r.code, 0, `an OpenAI-only config must boot\n${text}`);
+    assert.doesNotMatch(text, /还没设置访问密钥|还没有可用的模型服务商/);
+    assert.match(text, /Coordinator: openai\//, "the configured OpenAI provider is the one in use");
+    assert.match(text, /Saved · orbloop continue/, "startup continued all the way to the session save");
+  } finally {
+    cleanupTempDir(root, "startup-guidance-openai-only");
+  }
+});
+
+test("an OpenAI-only config with a missing key names OPENAI_API_KEY in the hint", { timeout: 180_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "orbloop-openai-nokey-"));
+  try {
+    const ws = join(root, "openai-nokey");
+    mkdirSync(join(ws, ".orbloop"), { recursive: true });
+    writeFileSync(
+      join(ws, ".orbloop", "config.yaml"),
+      [
+        "version: 1",
+        "providers:",
+        "  - name: openai",
+        "    type: openai",
+        '    apiKey: "${OPENAI_API_KEY}"',
+        '    baseUrl: "https://api.openai.com/v1"',
+        '    models: ["gpt-4o-mini"]',
+        "model:",
+        "  provider: openai",
+        "  model: gpt-4o-mini",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    const r = await runReplOnce(ws, join(root, "data"), 120_000, {
+      DEEPSEEK_API_KEY: undefined,
+      OPENAI_API_KEY: undefined,
+    });
+    const text = stripAnsi(r.stdout + r.stderr);
+    assert.equal(r.code, 1, `a truly keyless provider still exits 1\n${text}`);
+    assert.match(text, /还没设置访问密钥/, "missing-key hint, not the provider-config hint");
+    assert.ok(text.includes('$env:OPENAI_API_KEY="sk-你的密钥"'), "names the provider's own env var");
+    assert.equal(text.includes("$env:DEEPSEEK_API_KEY="), false, "does not tell an OpenAI-only user to set DeepSeek's key");
+    assert.doesNotMatch(text, /Missing credentials|No LLM providers configured/);
+  } finally {
+    cleanupTempDir(root, "startup-guidance-openai-nokey");
+  }
 });
 
 test("no usable provider: the real CLI prints the Chinese gate, not the English exception", { timeout: 180_000 }, async () => {

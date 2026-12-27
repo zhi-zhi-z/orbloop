@@ -20,6 +20,7 @@ import {
   NO_PROVIDER_MESSAGE,
   createProviders,
   isNoProviderError,
+  missingProviderKeyEnvs,
   resolveModel,
 } from "../src/llm/factory.js";
 
@@ -84,6 +85,25 @@ test("a provider with a resolved key is created and resolved as before", () => {
     const resolved = resolveModel(cfg, "builtin:coordinator", "Coordinator");
     assert.equal(resolved.provider.name, "test-provider");
     assert.equal(resolved.model, cfg.model.model);
+  });
+});
+
+test("missingProviderKeyEnvs names unset provider key envs, and only those", () => {
+  withoutKeyEnv(() => {
+    assert.deepEqual(missingProviderKeyEnvs(configWithOneEntry(`\${${KEY_ENV}}`)), [KEY_ENV]);
+    assert.deepEqual(
+      missingProviderKeyEnvs({ ...configWithOneEntry(`\${${KEY_ENV}}`), providers: [] }),
+      [],
+      "explicit providers: [] is a provider-config case, not a missing-key case",
+    );
+    assert.deepEqual(
+      missingProviderKeyEnvs(configWithOneEntry("sk-literal-not-from-env")),
+      [],
+      "a literal key is not a missing env var",
+    );
+  });
+  withKeyEnv(() => {
+    assert.deepEqual(missingProviderKeyEnvs(configWithOneEntry(`\${${KEY_ENV}}`)), []);
   });
 });
 

@@ -13,7 +13,7 @@ import { hostname } from "node:os";
 import { dataPath } from "./data-home.js";
 import { randomUUID } from "node:crypto";
 import { loadConfig } from "./config/loader.js";
-import { isNoProviderError, resolveModel } from "./llm/factory.js";
+import { isNoProviderError, missingProviderKeyEnvs, resolveModel } from "./llm/factory.js";
 import { initSession } from "./session/lifecycle.js";
 import { detectCapabilities } from "./terminal/detector.js";
 import { SkillRegistry } from "./skills/registry.js";
@@ -1223,18 +1223,8 @@ export async function bootstrap(): Promise<EngineHandle> {
   // P2: auto-learn recipes after complex tasks (default on)
   runtimeState.autoLearnEnabled = runtimeState.services.config.recipes?.autoLearn ?? true;
   runtimeState.sessionAutoLearnEnabled = runtimeState.services.config.recipes?.sessionAutoLearn ?? true;
-  // Read API key from environment — never hardcoded
-  const apiKey = process.env["DEEPSEEK_API_KEY"];
   // Load .env — all variables (not just API key)
   try { const dotenv = readFileSync(".env", "utf-8"); for (const l of dotenv.split("\n")) { const m = l.match(/^\s*(\w+)\s*=\s*(.+)/); if (m && !process.env[m[1]]) process.env[m[1]] = m[2].trim(); } } catch  (e){ reportError("repl", e); }
-  const apiKey2 = process.env["DEEPSEEK_API_KEY"];
-  if(!apiKey2){
-    const keyHint = missingApiKeyHint();
-    ln(`\x1b[31;1m${keyHint[0]}\x1b[0m`);
-    for (const line of keyHint.slice(1)) ln(`\x1b[2m${line}\x1b[0m`);
-    ln("");
-    process.exit(1);
-  }
   // Resolve model per agent type: Coordinator → pro, Worker → flash.
   // "No usable provider" (nothing in providers survived + no key for the legacy
   // model block) is the one failure this gate claims: resolveModel() throws
@@ -1248,9 +1238,20 @@ export async function bootstrap(): Promise<EngineHandle> {
     workerModel = resolveModel(runtimeState.services.config, "worker", "Worker");
   } catch (err) {
     if (!isNoProviderError(err)) throw err;
-    const providerHint = missingProviderHint();
-    ln(`\x1b[31;1m${providerHint[0]}\x1b[0m`);
-    for (const line of providerHint.slice(1)) ln(`\x1b[2m${line}\x1b[0m`);
+    // No usable provider can mean either "a configured provider's key env is
+    // unset" or "providers are missing/empty". The old unconditional
+    // DEEPSEEK_API_KEY gate wrongly blocked valid OpenAI/Anthropic/etc configs
+    // (and told OpenAI users to set the DeepSeek var); pick the hint from what
+    // is actually missing, and let resolveModel() decide whether a provider is
+    // usable.
+    const missingEnvs = missingProviderKeyEnvs(runtimeState.services.config);
+    const legacyKeyMissing =
+      runtimeState.services.config.providers.length === 0 && !process.env["DEEPSEEK_API_KEY"];
+    const hint = missingEnvs.length > 0 || legacyKeyMissing
+      ? missingApiKeyHint(missingEnvs[0] ?? "DEEPSEEK_API_KEY")
+      : missingProviderHint();
+    ln(`\x1b[31;1m${hint[0]}\x1b[0m`);
+    for (const line of hint.slice(1)) ln(`\x1b[2m${line}\x1b[0m`);
     ln("");
     process.exit(1);
   }
