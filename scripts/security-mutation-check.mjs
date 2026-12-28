@@ -55,10 +55,13 @@ const MUTATIONS = [
     test: "tests2/file-tool-limits.test.ts",
   },
   {
+    // The golden fixture locks the assembled system prompt byte-for-byte, so any
+    // edit to a static guidance line must fail it. Anchored on the full line: the
+    // read-only branch carries a near-identical twin ("… right read-only tool.").
     name: "prompt golden drift",
     file: "src/runtime/prompt.ts",
-    from: "- THINK before acting:",
-    to: "- THINK after acting:",
+    from: "- THINK first: understand what the user wants, then pick the right tool.",
+    to: "- THINK after acting: understand what the user wants, then pick the right tool.",
     test: "tests2/prompt-golden.test.ts",
   },
   {
@@ -104,6 +107,13 @@ for (const m of MUTATIONS) {
   const original = readFileSync(path, "utf-8");
   if (!original.includes(m.from)) {
     process.stdout.write(`${m.name}: MUTATION-APPLY-FAILED (pattern not found)\n`);
+    failed++;
+    continue;
+  }
+  // `replace` hits the first match only, so a non-unique anchor silently mutates
+  // some other site and the check no longer proves what its name claims.
+  if (original.split(m.from).length > 2) {
+    process.stdout.write(`${m.name}: MUTATION-APPLY-FAILED (pattern is not unique)\n`);
     failed++;
     continue;
   }
