@@ -350,7 +350,6 @@ function buildPrompt(scenario: Scenario, config: ReturnType<typeof loadConfig>):
     input: scenario.input,
     isAutonomous: scenario.mode === "autonomous",
     sessionId: "live-eval",
-    instanceName: "Live Eval Agent",
     envRole: "",
     persistentRole: "",
     config,

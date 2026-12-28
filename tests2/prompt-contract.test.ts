@@ -23,7 +23,6 @@ function baseInput(overrides: Record<string, any> = {}): any {
     input: "hello",
     isAutonomous: false,
     sessionId: "contract-sess",
-    instanceName: "Agent One",
     envRole: "",
     persistentRole: "",
     config: {},

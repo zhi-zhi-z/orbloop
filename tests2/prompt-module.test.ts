@@ -17,7 +17,6 @@ function baseInput(overrides: Record<string, any> = {}): any {
     input: "hello world",
     isAutonomous: false,
     sessionId: "sess-1",
-    instanceName: "Agent One",
     envRole: "",
     persistentRole: "",
     config: {},
@@ -64,7 +63,8 @@ test("plain turn: stable prefix, goal anchor, dynamic time, message order, prefi
   assert.ok(res.systemPrompt.includes("by default (configurable)"));
   assert.ok(res.systemPrompt.includes("CURRENT GOAL"));
   assert.ok(res.systemPrompt.includes("hello world"));
-  assert.ok(res.systemPrompt.includes('You are "Agent One" (id: sess-1).'));
+  assert.ok(!res.systemPrompt.includes("ROLE (角色定位)"), "a single-instance turn has no ROLE identity line");
+  assert.ok(!res.systemPrompt.includes("(id: sess-1)"), "no name+id line without a group roster");
   assert.ok(!res.systemPrompt.includes("Current time:"));
   assert.equal(res.activeGoal, "hello world");
   assert.equal(res.activeGoalSession, "sess-1");
@@ -82,6 +82,29 @@ test("plain turn: stable prefix, goal anchor, dynamic time, message order, prefi
   assert.equal(res.prefixLength, res.systemPrompt.length);
   assert.equal(res.dynamicLength, res.messages[0].content.length);
 });
+
+test("a single instance is never told it IS its session id (the date), while a configured role still applies", () => {
+  // Session ids are `YYYYMMDD-HHmmss-xxxx`, so the old instance-name default put
+  // "You are 20261228" under "This defines WHO you are" on every fresh session.
+  const dated = prepareTurnPrompt(baseInput({ sessionId: "20261228-101010-abcd" }));
+  assert.ok(!dated.systemPrompt.includes("20261228"), "the session date must never become the agent's identity");
+  assert.ok(!dated.systemPrompt.includes("ROLE (角色定位)"));
+
+  // The role layer itself is intact: env / persisted role still defines identity.
+  const role = prepareTurnPrompt(baseInput({ envRole: "你是创业顾问" }));
+  assert.match(role.systemPrompt, /ROLE \(角色定位\)/);
+  assert.match(role.systemPrompt, /- 你是创业顾问/);
+});
+
+test("a dangling group membership injects no name+id (only a real roster does)", () => {
+  const res = prepareTurnPrompt(baseInput({
+    myGroupContext: { groupId: "gone", role: "member", name: "Ghost" },
+    groups: { getGroup: () => null, groupPurpose: () => "" },
+  }));
+  assert.ok(!res.systemPrompt.includes("ROLE (角色定位)"), "a group that no longer exists is not an identity");
+  assert.ok(!res.systemPrompt.includes('You are "Ghost"'));
+});
+
 
 test("continuation keeps the active goal and does not re-pin the input", () => {
   const priorGoal = { role: "user", content: "old goal", pin: true };

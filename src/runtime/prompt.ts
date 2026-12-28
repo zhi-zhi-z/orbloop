@@ -42,7 +42,6 @@ export interface TurnPromptInput {
   input: string;
   isAutonomous: boolean;
   sessionId: string;
-  instanceName: string;
   envRole: string;
   persistentRole: string;
   config: any;
@@ -91,7 +90,6 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
     input: userInput,
     isAutonomous,
     sessionId,
-    instanceName,
     envRole,
     persistentRole,
     config,
@@ -281,7 +279,7 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
   let roleSection = "";
   try {
     const roleLines: string[] = [];
-    const persona = envRole || persistentRole || config?.prompt?.role || "";
+    const persona = envRole || persistentRole || "";
     if (persona) roleLines.push(`- ${persona}`);
     if (myGroupContext) {
       const g = groups.getGroup(myGroupContext.groupId);
@@ -289,6 +287,12 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
         // The roster name is this agent's canonical identity — give it to itself
         // explicitly so it never guesses its own name or conflates a member with
         // itself (the "我可调用的成员是 Agent 2" self-call confusion).
+        // A name+id line is ONLY justified by a real group/multi-instance
+        // roster: this section says "This defines WHO you are", and a
+        // single-instance session has no name to be — its old auto default was
+        // the session date (sessionId.slice(0, 8) of YYYYMMDD-…), so the one
+        // definition of "who am I" became "20261228". Ungrouped sessions get no
+        // name line at all; the product identity is the WHAT YOU ARE section.
         roleLines.push(`- You are "${myGroupContext.name}" (id: ${sessionId}).`);
         if (myGroupContext.role === "lead") {
           roleLines.push(`- You are the LEAD of agent group "${g.name}" (id: ${g.id}).\n  Group purpose: ${slicePairSafe(groups.groupPurpose(g), 0, 600)}`);
@@ -297,12 +301,6 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
           roleLines.push(`- You are a MEMBER of agent group "${g.name}" (id: ${g.id}). Your lead: ${lead ? `${lead.name} (id: ${lead.sessionId})` : "(none)"}.`);
         }
       }
-    }
-    // Ungrouped agents need their own name in the prompt too — otherwise the model
-    // only ever sees "Agent N" in conversation history and keeps calling itself
-    // that after a rename (no roster exists to adopt a new name from).
-    if (!myGroupContext || !groups.getGroup(myGroupContext.groupId)) {
-      if (instanceName) roleLines.push(`- You are "${instanceName}" (id: ${sessionId}).`);
     }
     if (roleLines.length > 0) {
       roleSection =
