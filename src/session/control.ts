@@ -8,6 +8,7 @@ import type { TelemetryCollector } from "../observability/telemetry.js";
 import type { ReadyRuntimeState } from "../runtime/state.js";
 import { A } from "../tui/render.js";
 import { reportError } from "../util/error-report.js";
+import { DEFAULT_INSTANCE_NAME } from "../instance-name.js";
 
 export interface SessionControlDeps {
   state: ReadyRuntimeState;
@@ -49,7 +50,7 @@ export function createSessionControl(deps: SessionControlDeps): SessionControl {
       const me = state.services.blackboard?.me();
       writeMetricsSnapshot(dataPath("instances"), makeMetricsSnapshot({
         sessionId: state.sessionId,
-        name: state.instanceName || me?.name || state.sessionId.slice(0, 8),
+        name: state.instanceName || me?.name || DEFAULT_INSTANCE_NAME,
         device: me?.device || "",
         state: stateOverride ?? me?.state ?? "idle",
         metrics: deps.telemetry.getMetrics(),

@@ -54,6 +54,7 @@ import { sanitizeToolOutput } from "./tools/output.js";
 import { createPermissionAsker, type PermissionDecision } from "./security/permission-ask.js";
 import { createToolHandlers } from "./runtime/tool-handlers.js";
 import { createSessionControl } from "./session/control.js";
+import { resolveInstanceName } from "./instance-name.js";
 export type { PermissionDecision };
 import { writeForkTranscript, stampOwnerMeta as persistStampOwnerMeta, loadPersistentRole as loadPersistentRoleFrom, stampRoleMeta as persistStampRoleMeta, loadPersistentUsage as loadPersistentUsageFrom, persistUsageMeta as persistUsageMetaToDisk, saveSessionState as persistSessionState, applyRunState as applyRunStatePersist } from "./session/persist.js";
 import { TaskRegistry } from "./orchestration/task-registry.js";
@@ -607,7 +608,6 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     input,
     isAutonomous,
     sessionId: runtimeState.sessionId,
-    instanceName: runtimeState.instanceName,
     envRole: process.env["ORBLOOP_ROLE"] || "",
     persistentRole: runtimeState.persistentRole ?? "",
     config: runtimeState.services.config,
@@ -1313,7 +1313,8 @@ export async function bootstrap(): Promise<EngineHandle> {
   runtimeState.coordCtxWin = coordModel.contextWindow && coordModel.contextWindow > 0 ? coordModel.contextWindow : 0;
   const caps=detectCapabilities();const sess=initSession(runtimeState.services.config,caps,process.cwd());runtimeState.sessionId=sess.meta.sessionId;
   // ---- Multi-instance coordination (blackboard + inbox) ----
-  runtimeState.instanceName = process.env["ORBLOOP_INSTANCE_NAME"] || (runtimeState.services.config as any).coordination?.name || runtimeState.sessionId.slice(0, 8);
+  // Never derive the name from the session id: its first 8 chars are the DATE.
+  runtimeState.instanceName = resolveInstanceName(process.env["ORBLOOP_INSTANCE_NAME"], (runtimeState.services.config as any).coordination?.name);
   // Owner identity: persist which desktop agent owns this session (agentId + its
   // display name) into meta.json — see stampOwnerMeta().
   stampOwnerMeta();

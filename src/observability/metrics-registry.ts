@@ -15,6 +15,7 @@ import { reportError } from "../util/error-report.js";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { percentile, type TelemetryMetrics } from "./telemetry.js";
+import { DEFAULT_INSTANCE_NAME } from "../instance-name.js";
 
 const METRICS_SNAPSHOT_SCHEMA = 1;
 /** Same heartbeat staleness threshold as Blackboard (90s). */
@@ -111,7 +112,7 @@ export function makeMetricsSnapshot(input: MakeSnapshotInput): InstanceMetricsSn
   return {
     schema: METRICS_SNAPSHOT_SCHEMA,
     sessionId: input.sessionId,
-    name: input.name || input.sessionId.slice(0, 8),
+    name: input.name || DEFAULT_INSTANCE_NAME,
     device: input.device || "",
     pid: input.pid ?? process.pid,
     state: input.state ?? "idle",
