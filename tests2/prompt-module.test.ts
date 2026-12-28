@@ -47,7 +47,7 @@ function baseInput(overrides: Record<string, any> = {}): any {
 
 test("plain turn: stable prefix, goal anchor, dynamic time, message order, prefix hash", () => {
   const res = prepareTurnPrompt(baseInput());
-  assert.ok(res.systemPrompt.startsWith("You are Orbloop"));
+  assert.ok(res.systemPrompt.startsWith("You are OrbLoop"));
   assert.ok(res.systemPrompt.includes("## Available Tools"));
   assert.ok(res.systemPrompt.includes("- orbloop:read: Read a text file"));
   assert.ok(res.systemPrompt.includes("CURRENT GOAL"));

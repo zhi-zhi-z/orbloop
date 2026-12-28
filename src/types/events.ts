@@ -1,5 +1,5 @@
 // =============================================================================
-// Orbloop Event System — The nervous system contract (Phase 2 extended)
+// OrbLoop Event System — The nervous system contract (Phase 2 extended)
 // =============================================================================
 
 /** All event type literals used on the bus */

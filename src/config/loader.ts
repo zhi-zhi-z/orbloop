@@ -1,5 +1,5 @@
 // =============================================================================
-// Orbloop Config Loader — 4-level resolution & merging
+// OrbLoop Config Loader — 4-level resolution & merging
 // Hierarchy (low to high): system → user → project → env
 // =============================================================================
 

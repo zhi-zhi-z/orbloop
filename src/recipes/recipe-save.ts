@@ -254,7 +254,7 @@ export function writeRecipeTemplate(): string {
     i++;
   }
 
-  const template = `# Orbloop Recipe template
+  const template = `# OrbLoop Recipe template
 # A recipe is a reusable multi-step workflow. Trigger it with /<trigger>, or let
 # the agent auto-run it via orbloop_run_recipe when the task matches.
 id: my-recipe

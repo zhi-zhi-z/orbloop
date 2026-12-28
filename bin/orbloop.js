@@ -10,7 +10,7 @@ const projectRoot = resolve(__dirname, "..");
 const spec = buildTsxLaunch({ projectRoot, args: process.argv.slice(2) });
 
 if (!existsSync(spec.args[0])) {
-  console.error("Orbloop dependencies are missing (tsx not installed). Run `npm install` in the project root and retry.");
+  console.error("OrbLoop dependencies are missing (tsx not installed). Run `npm install` in the project root and retry.");
   process.exit(1);
 }
 
@@ -27,7 +27,7 @@ const spawnOptions = buildSpawnOptions({ projectRoot, baseEnv: process.env });
 const child = spawn(spec.command, spec.args, spawnOptions);
 
 child.on("error", (err) => {
-  console.error(`Failed to start Orbloop: ${err?.message ?? err}`);
+  console.error(`Failed to start OrbLoop: ${err?.message ?? err}`);
   process.exit(1);
 });
 child.on("exit", (code) => { process.exit(code ?? 0); });

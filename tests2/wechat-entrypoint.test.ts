@@ -102,7 +102,7 @@ test("wechat-bot entry boots the read-only shared runtime and serves /health", {
     assert.ok(actualPort > 0, `wechat-bot did not print a callback port (exit=${child.exitCode})\nSTDOUT:\n${stdout.slice(-2000)}\nSTDERR:\n${stderr.slice(-3000)}`);
     assert.equal(healthy, true, `wechat-bot did not become healthy (exit=${child.exitCode})\nSTDOUT:\n${stdout.slice(-2000)}\nSTDERR:\n${stderr.slice(-3000)}`);
     assert.match(stdout, /read-only/i);
-    assert.match(stdout, /Orbloop WeChat Bot/);
+    assert.match(stdout, /OrbLoop WeChat Bot/);
     assert.match(stdout, /Tunnel:\s+disabled/);
   } finally {
     await stopChild(child);

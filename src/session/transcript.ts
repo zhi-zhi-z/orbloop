@@ -1,7 +1,7 @@
 import { reportError } from "../util/error-report.js";
 
 // =============================================================================
-// Orbloop Transcript Writer — Append-only JSONL with fsync guarantee
+// OrbLoop Transcript Writer — Append-only JSONL with fsync guarantee
 // Physical foundation for resume, fork, and compaction.
 // =============================================================================
 

@@ -67,7 +67,7 @@ test("desktop server: auth, snapshot, chat stream via bridge, status, preview, s
     assert.equal((await fetch(`${base}/`)).status, 403);
     const page = await fetch(desktop.url);
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /Orbloop/);
+    assert.match(await page.text(), /OrbLoop/);
     assert.equal((await fetch(`${base}/app.js`)).status, 200, "static assets are public so the page can load before JS reads the token");
 
     const snap = await api(desktop, "/api/snapshot");

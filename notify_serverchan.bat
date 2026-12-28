@@ -15,7 +15,7 @@ if "%SENDKEY%"=="" (
 set TITLE=%~1
 set CONTENT=%~2
 
-if "%TITLE%"=="" set TITLE=Orbloop 通知
+if "%TITLE%"=="" set TITLE=OrbLoop 通知
 if "%CONTENT%"=="" set CONTENT=任务已完成
 
 echo 发送 Server酱 通知...

@@ -1,5 +1,5 @@
 // =============================================================================
-// Orbloop Budget Types — Resource limits & enforcement
+// OrbLoop Budget Types — Resource limits & enforcement
 // =============================================================================
 
 // ---- Budget Specification ---------------------------------------------------

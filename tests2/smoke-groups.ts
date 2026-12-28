@@ -15,7 +15,7 @@
 //      its injected ## Group Context (group name + members), not from thin air
 //   ④ /exit marks the instance exited
 //
-// NOTE: close other live Orbloop instances first so the instance count is
+// NOTE: close other live OrbLoop instances first so the instance count is
 // clean. Intentionally NOT part of the unit suite — it makes a real LLM call.
 // =============================================================================
 

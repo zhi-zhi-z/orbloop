@@ -1,5 +1,5 @@
 // =============================================================================
-// Orbloop WeChat Work (企业微信) Bot — headless read-only entry
+// OrbLoop WeChat Work (企业微信) Bot — headless read-only entry
 // =============================================================================
 // The ONLY supported WeChat entrypoint (run with `npm run wechat`). The CLI no
 // longer starts WeChat inline on its writable queryLoop.
@@ -19,7 +19,7 @@ const runtime = await createWechatSharedRuntime();
 // Read after bootstrap so WECHAT_PORT from .env is honored (the old inline path
 // also computed it after env loading).
 const PORT = parseInt(process.env["WECHAT_PORT"] || "9878");
-console.log(`🤖 Orbloop WeChat Bot (shared runtime, read-only) :${PORT} session=${runtime.sessionId}`);
+console.log(`🤖 OrbLoop WeChat Bot (shared runtime, read-only) :${PORT} session=${runtime.sessionId}`);
 console.log("   Write/bash tools are disabled by a one-way read-only latch.");
 
 // Load the HTTP server only AFTER bootstrap: it reads WECHAT_TOKEN /

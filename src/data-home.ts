@@ -1,5 +1,5 @@
 // =============================================================================
-// src/data-home.ts — canonical location for all Orbloop user state.
+// src/data-home.ts — canonical location for all OrbLoop user state.
 //
 // Default:  ~/.orbloop  (OS-standard user data dir, portable across machines
 //           and drive letters — never hardcode a specific disk).

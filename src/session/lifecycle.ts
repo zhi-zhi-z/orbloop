@@ -1,7 +1,7 @@
 import { reportError } from "../util/error-report.js";
 
 // =============================================================================
-// Orbloop Session Lifecycle — Session ID generation, directory creation
+// OrbLoop Session Lifecycle — Session ID generation, directory creation
 // =============================================================================
 
 import { mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";

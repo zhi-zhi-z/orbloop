@@ -1,4 +1,4 @@
-// Orbloop Desktop MVP renderer: plain DOM, no build step, no innerHTML for
+// OrbLoop Desktop MVP renderer: plain DOM, no build step, no innerHTML for
 // server/model content. Talks only to the tokenized local server + SSE.
 "use strict";
 
@@ -190,7 +190,7 @@ function renderChat() {
       box.append(h("div", { class: "msg-row user" }, h("div", { class: "bubble" }, h("div", { class: "bubble-text", text: item.text }))));
     } else if (item.kind === "assistant") {
       const bubble = h("div", { class: `bubble${item.streaming ? " streaming" : ""}` },
-        h("div", { class: "msg-meta", text: item.streaming ? "Orbloop · 生成中…" : "Orbloop" }),
+        h("div", { class: "msg-meta", text: item.streaming ? "OrbLoop · 生成中…" : "OrbLoop" }),
         h("div", { class: "bubble-text", text: item.text || (item.streaming ? "…" : "") }),
       );
       box.append(h("div", { class: "msg-row assistant", dataset: { key: item.key } }, bubble));
@@ -821,7 +821,7 @@ function handleEngineEvent(ev) {
     case "permission_request":
       if (!state.pendingPermissions.some((p) => p.id === ev.id)) state.pendingPermissions.push(ev);
       renderModal(); renderSidebar();
-      notifyHidden("Orbloop — 需要权限", (ev.summary?.title || ev.tool || "permission") + (ev.summary?.target ? `：${ev.summary.target}` : ""));
+      notifyHidden("OrbLoop — 需要权限", (ev.summary?.title || ev.tool || "permission") + (ev.summary?.target ? `：${ev.summary.target}` : ""));
       break;
     case "permission_resolved":
       state.pendingPermissions = state.pendingPermissions.filter((p) => p.id !== ev.id);
@@ -834,7 +834,7 @@ function handleEngineEvent(ev) {
     case "ask_request":
       if (!state.pendingAsks.some((a) => a.id === ev.id)) state.pendingAsks.push(ev);
       renderModal();
-      notifyHidden("Orbloop — 需要你的回答", ev.questions?.[0]?.question || "Agent 在等待你的输入");
+      notifyHidden("OrbLoop — 需要你的回答", ev.questions?.[0]?.question || "Agent 在等待你的输入");
       break;
     case "ask_timeout":
       state.pendingAsks = state.pendingAsks.filter((a) => a.id !== ev.id);
@@ -849,7 +849,7 @@ function handleEngineEvent(ev) {
       scheduleRefreshFiles();
       api("/api/status").then((r) => { if (r.status) { state.status = r.status; if (r.status.context) state.context = r.status.context; renderStatus(); } }).catch(() => {});
       api("/api/sessions").then((r) => { if (Array.isArray(r.sessions)) { state.sessions = r.sessions; renderSidebar(); } }).catch(() => {});
-      if (wasBusy) notifyHidden("Orbloop — 已完成", ev.text || "本轮运行结束");
+      if (wasBusy) notifyHidden("OrbLoop — 已完成", ev.text || "本轮运行结束");
       break;
     }
     case "error": {
@@ -862,7 +862,7 @@ function handleEngineEvent(ev) {
     }
     case "notify":
       toast(ev.message || "notify");
-      notifyHidden("Orbloop", ev.message || "通知");
+      notifyHidden("OrbLoop", ev.message || "通知");
       break;
     default:
       break;

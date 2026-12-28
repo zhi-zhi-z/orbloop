@@ -35,7 +35,7 @@ const BUILTIN_AGENTS: AgentContract[] = [
     contextPolicy: {
       level: "clean",
     },
-    systemPrompt: `You are the Orbloop Coordinator. Your role is to:
+    systemPrompt: `You are the OrbLoop Coordinator. Your role is to:
 1. Analyze the user's request and determine intent.
 2. If the request can be answered directly, provide a concise response.
 3. If the request requires tool execution, delegate to a suitable Worker agent.

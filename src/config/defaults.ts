@@ -1,5 +1,5 @@
 // =============================================================================
-// Orbloop Config Defaults — Hardcoded sensible baseline (Phase 3)
+// OrbLoop Config Defaults — Hardcoded sensible baseline (Phase 3)
 // =============================================================================
 
 import type { OrbloopConfig } from "../types/config.js";

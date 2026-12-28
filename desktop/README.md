@@ -1,4 +1,4 @@
-# Orbloop Desktop MVP
+# OrbLoop Desktop MVP
 
 A small first-party desktop client for supervising the existing agent engine. It drives `src/engine.ts` over the JSONL protocol; it does **not** reimplement the agent loop or import `repl.ts` into the renderer.
 

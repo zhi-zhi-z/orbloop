@@ -65,7 +65,7 @@ function makeRegistry(opts: {
     provider: () => fakeProvider(opts.onCall) as any,
     buildWorkerTools: () => [{ name: "orbloop_bash", description: "bash", parameters: {} }],
     executeTool: opts.executeTool as any,
-    systemPromptFor: () => "You are an independent sub-agent of Orbloop.",
+    systemPromptFor: () => "You are an independent sub-agent of OrbLoop.",
     timeoutMs: opts.timeoutMs ?? 60_000,
     maxTurns: 3,
   });

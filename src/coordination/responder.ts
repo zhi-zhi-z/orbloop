@@ -2,7 +2,7 @@ import { reportError } from "../util/error-report.js";
 
 // =============================================================================
 // Responder — background auto-reply to cross-instance questions
-// Every idle Orbloop instance runs one Responder. When another instance sends
+// Every idle OrbLoop instance runs one Responder. When another instance sends
 // an `ask` message to our inbox, the Responder answers it with a bounded mini
 // ReAct loop (read-only tools only) and writes a `reply` back to the asker.
 //
@@ -186,7 +186,7 @@ export class Responder {
       ? `我最近正在做的事：${me.lastTask ? `"${me.lastTask.slice(0, 120)}"` : "（无）"}${me.lastResult ? `，结果：${me.lastResult.slice(0, 200)}` : ""}`
       : "（无自身状态可参考）";
     const lines = [
-      "你是运行在 Orbloop 多实例协作网络中的一个 Agent。",
+      "你是运行在 OrbLoop 多实例协作网络中的一个 Agent。",
       `你的身份：${this.deps.name}@${this.deps.device}。`,
       `对方身份：${ask.from.name}@${ask.from.device}。`,
     ];

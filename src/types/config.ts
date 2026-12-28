@@ -1,5 +1,5 @@
 // =============================================================================
-// Orbloop Config — The constitution (Phase 5 extended)
+// OrbLoop Config — The constitution (Phase 5 extended)
 // =============================================================================
 
 import type { SkillImport } from "./skills.js";

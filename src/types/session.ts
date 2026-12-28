@@ -1,5 +1,5 @@
 // =============================================================================
-// Orbloop Session — Lifecycle & transcript types
+// OrbLoop Session — Lifecycle & transcript types
 // =============================================================================
 
 export interface SessionMeta {

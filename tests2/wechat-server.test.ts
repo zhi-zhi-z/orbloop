@@ -181,7 +181,7 @@ test("WeChat server: enter_agent event replies without invoking the query depend
     assert.equal(res.status, 200);
     const enc = (await res.text()).match(/<Encrypt><!\[CDATA\[(.*?)\]\]><\/Encrypt>/)?.[1];
     assert.ok(enc);
-    assert.match(decryptWechat(enc!), /Orbloop/);
+    assert.match(decryptWechat(enc!), /OrbLoop/);
     assert.equal(calls, 0, "event must not enqueue a query");
   });
 });

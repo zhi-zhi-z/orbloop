@@ -33,7 +33,7 @@ import { reportError } from "../util/error-report.js";
 //    header says so explicitly.
 //  - Every read/write is wrapped in try/catch: a corrupt archive must never break
 //    the engine.
-//  - Pruning only removes Orbloop-generated folders (marked with .orbloop-archive)
+//  - Pruning only removes OrbLoop-generated folders (marked with .orbloop-archive)
 //    whose target vanished; user-placed files are never touched.
 // =============================================================================
 
@@ -195,7 +195,7 @@ function writeReadme(dir: string, sessionId: string, ctx: MemberCtx): void {
   const lines = [`# ${rows[0][1]} 归档`];
   for (const [k, v] of rows) lines.push(`| ${k} | ${v} |`);
   lines.push("");
-  lines.push(`> 归档文件由 Orbloop 自动生成（\`archive_rebuild\`），源数据见 \`sessions/<sessionId>/\` 等。`);
+  lines.push(`> 归档文件由 OrbLoop 自动生成（\`archive_rebuild\`），源数据见 \`sessions/<sessionId>/\` 等。`);
   try {
     writeFileSync(join(dir, "README.md"), lines.join("\n") + "\n", "utf-8");
   } catch  (__orbloopErr) { reportError("archive", __orbloopErr); 
@@ -433,7 +433,7 @@ function writeGroupReadme(g: AgentGroup, groupDir: string, memberFolders: Record
 // ---- pruning ---------------------------------------------------------------------
 
 /**
- * Remove Orbloop-generated folders whose target vanished. Only touches dirs
+ * Remove OrbLoop-generated folders whose target vanished. Only touches dirs
  * containing the .orbloop-archive marker. Keeps: current group dirs (and their
  * member subdirs) + current ungrouped dirs.
  */

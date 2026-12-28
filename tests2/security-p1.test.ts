@@ -146,7 +146,7 @@ test("notify message is never embedded in PowerShell/AppleScript args", () => {
   assert.equal(mac.args[1].includes("\n"), false);
 
   const linux = buildNotifyPlan("linux", payload);
-  assert.deepEqual(linux.args, ["Orbloop", payload]);
+  assert.deepEqual(linux.args, ["OrbLoop", payload]);
 });
 
 test("ReDoS guard rejects nested quantifiers and oversized search patterns", async () => {

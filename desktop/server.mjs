@@ -241,7 +241,7 @@ const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(imp
 if (isMain) {
   const cli = parseCli(process.argv.slice(2));
   createDesktopServer({ workspace: cli.workspace, port: cli.port }).then(async (desktop) => {
-    process.stdout.write(`\nOrbloop desktop (local only)\n  ${desktop.url}\n  workspace: ${desktop.bridge.workspace}\n\n`);
+    process.stdout.write(`\nOrbLoop desktop (local only)\n  ${desktop.url}\n  workspace: ${desktop.bridge.workspace}\n\n`);
     if (cli.open) desktop.openUrl(desktop.url);
     const stop = async () => { try { await desktop.close(); } catch { /* closing */ } process.exit(0); };
     process.on("SIGINT", stop);

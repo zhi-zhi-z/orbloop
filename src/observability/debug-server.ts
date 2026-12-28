@@ -190,7 +190,7 @@ export class DebugServer {
     const tasks = this.getTasks();
 
     const html = `<!DOCTYPE html>
-<html><head><title>Orbloop Debug</title>
+<html><head><title>OrbLoop Debug</title>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
   body{font-family:monospace;background:#1a1a2e;color:#e0e0e0;padding:20px;margin:0}
@@ -205,7 +205,7 @@ export class DebugServer {
   th{color:#00d4ff}
   .refresh{color:#aaa;font-size:12px;float:right}
 </style></head><body>
-<h1>Orbloop Debug Dashboard <span class="refresh">v${esc(VERSION)}</span></h1>
+<h1>OrbLoop Debug Dashboard <span class="refresh">v${esc(VERSION)}</span></h1>
 
 <h2>Overview (live instances: ${view.aggregate.liveInstances}, stale: ${view.aggregate.staleInstances})</h2>
 <div>

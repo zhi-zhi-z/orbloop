@@ -1,5 +1,5 @@
 // =============================================================================
-// Orbloop Event Bus — The nervous system (Phase 2 extended)
+// OrbLoop Event Bus — The nervous system (Phase 2 extended)
 //
 // Consumption modes:
 //   - Sync subscribers: `bus.on(type, handler)` — for TUI state updates

@@ -1,5 +1,5 @@
 // =============================================================================
-// Orbloop Tool Registry Types — FQN, ToolDefinition, Visibility
+// OrbLoop Tool Registry Types — FQN, ToolDefinition, Visibility
 // =============================================================================
 
 // ---- Tool FQN ---------------------------------------------------------------

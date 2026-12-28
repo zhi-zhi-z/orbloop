@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Orbloop Agent. Dates are local (Asia/Shanghai).
+All notable changes to OrbLoop Agent. Dates are local (Asia/Shanghai).
 
 > **How to read / 怎么读**: start with **Highlights** and **Upgrade / 升级注意** in each release. Internal refactors, coverage baselines and test counts are in the indented "内部实现 / Verification" details. For current security boundaries read [README 安全边界](README.md#安全边界先读--security-boundary--read-first).
 
@@ -39,6 +39,14 @@ All notable changes to Orbloop Agent. Dates are local (Asia/Shanghai).
 > **v1.25.12 — 上下文计量看得见 tool_call 参数 / context metering sees tool-call arguments**: `estimateTokenCount()` counted only `content` and ignored `msg.toolCalls[].function.arguments`, so a 700KB write/edit call was estimated at ~1–22 tokens while the same text in `content` was ~200k. Both the pre-call compression gate and the end-of-turn history trim therefore stayed silent while the real prompt grew past the model window (a `⧗ turn: 266768` turn with `prompt 266399 / completion 369` reported by the provider). Tool-call arguments are now counted (disjoint field from `content`, so nothing is double-counted), the gate anchors on `max(estimate, last provider-reported promptTokens)`, and `usage.promptTokens > window` now logs a one-shot `CONTEXT_PROMPT_OVER_WINDOW` event plus a visible warning instead of being clamped to 1 in silence. No new tools, protocol or provider surface; nothing that already fit its window behaves differently.
 
 ## [1.25.12] — 2026-12-28
+
+### 变更 / Changed
+
+- **对外品牌统一为 `OrbLoop`（驼峰）**：README、CHANGELOG、CONTRIBUTING、`.env.example` 注释、`docs/`、`notify_*.bat` 的 `echo`/`REM` 文案、`install.bat`、桌面窗口标题与界面文案、Web 配置页、调试面板、`/switch` 页面、WeChat 自动回复与通知标题、归档生成文件头、工具描述里的自称，以及 `src/runtime/prompt.ts` 的 `You are OrbLoop`，全部由 `Orbloop` 改为 `OrbLoop`。
+- **机器读的标识一律不动**：npm 包名 `orbloop`、CLI 命令、`~/.orbloop` 数据目录、`ORBLOOP_*` 环境变量、`orbloop:*` 工具 FQN、`OrbloopEvent`/`OrbloopConfig`/`PartialOrbloopConfig` 类型名、文件名，以及出网请求的 `User-Agent` 值——这些不参与展示，改动只会放大 diff 或改变线上身份。
+- banner 版本行与 README 同步改为 `OrbLoop v1.25.12 — a local-first coding agent for your terminal`（`tests2/readme-banner.test.ts` 仍逐字节比较，未放宽）；本分支基于 #37 之后的主干，`tests2/fixtures/turn-prompt-golden.json` 在 `<environment_context>` 新格式上按 `UPDATE_PROMPT_FIXTURE=1` 重录，逐字段核对后**只有大小写变化**，`<REPO>`/`<HOME>` 两个路径占位符不变。
+- 版本号维持 main 上的 **1.25.12**（该版本尚未打 tag；npm 上最新为 **1.25.11**，1.25.12 未发布），不递增、不新增版本段。
+- 门禁（本 PR，基于 #37 之后的 main）：`tests2` **661 / 661 pass / 0 skip**；legacy **15 / 15**；desktop **10 / 10**；coverage **85.61% lines / 76.59% branches / 86.28% functions**（模块 gate 全过）；typecheck、`audit:imports`(0)、`dead:check`、`audit:catches`(1)、`audit:any` 全绿。旧项目名前缀在 `git grep -i` 下 **0 命中**（小写 `orbloop`、`ORBLOOP_*`、`orbloop:*` 等标识保留，不在该模式内）。
 
 ### 修复 / Fixed
 
@@ -182,7 +190,7 @@ All notable changes to Orbloop Agent. Dates are local (Asia/Shanghai).
 
 ### 变更 / Changed
 
-- **banner 标语**：版本行由 `Orbloop v<VERSION> — The Agent OS` 改为 `Orbloop v<VERSION> — a local-first coding agent for your terminal`（`src/repl.ts`）。figlet 美术字与 `═` 分隔线**不需要**跟着调宽：美术字仍是 6 行 × 50 列（含 1 列前导空格），分隔线仍是「2 空格 + 63 个 `═` + 2 空格」= 67 列，新版本行 64 列，仍在分隔线之内；行数不变（6 行美术字 + 分隔线 + 版本行 = 8 行）。
+- **banner 标语**：版本行由 `OrbLoop v<VERSION> — The Agent OS` 改为 `OrbLoop v<VERSION> — a local-first coding agent for your terminal`（`src/repl.ts`）。figlet 美术字与 `═` 分隔线**不需要**跟着调宽：美术字仍是 6 行 × 50 列（含 1 列前导空格），分隔线仍是「2 空格 + 63 个 `═` + 2 空格」= 67 列，新版本行 64 列，仍在分隔线之内；行数不变（6 行美术字 + 分隔线 + 版本行 = 8 行）。
 - **README 隐私段开头新增对照表**：`## Privacy & data flow` 现在先给一份「什么只留本机 / 什么一定出网」的清单（agent 进程与工具执行、会话/索引缓存、无账号无设备 ID；模型推理到你自己配置的 provider、按需的余额查询、每次非 engine 启动一次 GitHub Releases GET、启用后的微信通道、模型调用时的 `websearch`/`webfetch`），每行都标了代码位置；另加两段说明：模型推理没有本地回退，以及更新检查**不带** token / 设备 ID / 自定义 header（只有 Node 默认 `user-agent: node` 与标准 HTTP 头）。
 - **遥测结论给出证据**：README 的遥测条目补上生产依赖清单（`figlet` / `js-yaml` / `openai` / `tsx`）与 `package-lock.json` 171 个依赖条目的检索结果（posthog / sentry / segment / amplitude / datadog / opentelemetry 均 0 命中）。
 - **历史条目保持原样**：1.25.7 及更早的 CHANGELOG 仍引用当时的 `The Agent OS` 文案 —— 它们记录的是当时 banner 实际打印的内容，不改写。
@@ -202,8 +210,8 @@ All notable changes to Orbloop Agent. Dates are local (Asia/Shanghai).
 - `npm test`：legacy **15 / 15**；`tests2` **607 / 607 pass / 0 skip / 0 fail**。
 - `npm run test:desktop`：**10 / 10**。
 - 真实管道实测（`echo "" | node node_modules/tsx/dist/cli.mjs src/repl.ts`，即 `orbloop` 的实际链路）：修复后连跑 3 次，**exit=0 / 无 assertion / 均打印 `Saved`**；`/exit` 连跑 3 次同样 **exit=0**。修复前同一命令 exit=**-1073740791**（0xC0000409）。
-- `npm pack` → 临时目录 `npm i orbloop-1.25.8.tgz` 实测：banner 打印 `Orbloop v1.25.8 — a local-first coding agent for your terminal`；`echo "" | orbloop` 打印 `Saved · orbloop continue <id>` 后以退出码 0 结束。
-- `tests2/readme-banner.test.ts` 仍做逐字节相等比较，并额外把版本行钉成 `Orbloop v<VERSION> — <tagline>`（标语改动必须同时改 README 与运行时）。
+- `npm pack` → 临时目录 `npm i orbloop-1.25.8.tgz` 实测：banner 打印 `OrbLoop v1.25.8 — a local-first coding agent for your terminal`；`echo "" | orbloop` 打印 `Saved · orbloop continue <id>` 后以退出码 0 结束。
+- `tests2/readme-banner.test.ts` 仍做逐字节相等比较，并额外把版本行钉成 `OrbLoop v<VERSION> — <tagline>`（标语改动必须同时改 README 与运行时）。
 
 ## [1.25.7] — 2026-12-26
 
@@ -228,7 +236,7 @@ All notable changes to Orbloop Agent. Dates are local (Asia/Shanghai).
 - 新增 `tests2/repl-eof.test.ts`（5 条）：EOF guard 空闲退出 / 在飞回合等待、`src/version.ts` 与 `package.json` 版本一致、真实 REPL 管道 EOF（退出码 0 + banner 打印真实版本）、交互式提示符处 EOF（退出码 0 且 `session-state.json` 落盘）。
 - 本地门禁：`npm run typecheck` 绿；`npm test` legacy **15/15** + `tests2` **605 / 605 pass / 0 skip / 0 fail**；`npm run test:desktop` **10 / 10**。
 - tarball 实测（`npm pack` → 临时目录 `npm i orbloop-1.25.7.tgz`）：
-  - 无 key：banner 打印 `Orbloop v1.25.7 — The Agent OS`，退出码 **1**（与既有约定一致）。
+  - 无 key：banner 打印 `OrbLoop v1.25.7 — The Agent OS`，退出码 **1**（与既有约定一致）。
   - `echo "" | orbloop`（哨兵 key 通过启动检查）：**4.3s** 打印 `Saved · orbloop continue <id>` 后退出，退出码 **0**（`npx orbloop` 路径含 npx 与 5s 更新检查约 **13.4s**；修复前该命令 20s 仍挂住）。
   - 单条管道输入 + 本地 OpenAI 兼容 stub provider：打印答复后退出码 **0**（**4.5s**，含会话总结的第二次调用）；`/help` 后 EOF 同样退出码 0。本机环境没有真实 `DEEPSEEK_API_KEY`，因此「有 key」的管道实测用本地 stub，真实 key 的运行留给维护者。
 
@@ -484,7 +492,7 @@ All notable changes to Orbloop Agent. Dates are local (Asia/Shanghai).
 ### Highlights（用户可见）
 
 - **安全边界写在 README 最顶部**：这是可信本地工具，**不是沙箱**；`permissionMode=bypass` 等于把本机交给模型/工具链。无人值守或接收外部输入时，明确两条硬路径：
-  1. **容器 / VM**：把 Orbloop、shell、工作区放进一次性容器/VM（不挂 Docker socket/凭据/完整 home，限制网络），OS 边界由容器/VM 提供；
+  1. **容器 / VM**：把 OrbLoop、shell、工作区放进一次性容器/VM（不挂 Docker socket/凭据/完整 home，限制网络），OS 边界由容器/VM 提供；
   2. **只读工具集**：新增 `ORBLOOP_READ_ONLY=1` —— 模型 schema + `ToolExecutor` 双重 allowlist，只允许 read/ls/search/grep/find/view/time/memory/load_skill/webfetch/websearch；bash/write/edit/rm/mkdir/delegate 等不可见也不可执行，`bypass` 也不能放行。
 - **非生产推荐 / Experimental 清单**：README 明示 WeChat 全链路、第三方 MCP server、Skills 适配器、Recipes 自动学习适合容器 + 只读模式、仅接可信来源；并给这些模块加了**低基线覆盖率门禁**（总门禁 **49 → 64**），同时新增 MCP stdio 真实子进程接线测试（`mcp/client.ts` 27.77% → **93.43%** lines）。
 - **诚实的默认值**：README 不再写 "No hard step limit"；实际默认 **40 steps / 15 分钟 / 300k tokens / 180s LLM timeout**，对应 `ORBLOOP_MAX_STEPS` / `ORBLOOP_TURN_TIMEOUT_MS` / `ORBLOOP_TURN_MAX_TOKENS` / `ORBLOOP_LLM_TIMEOUT_MS`，设为 `0` 即关闭该项。

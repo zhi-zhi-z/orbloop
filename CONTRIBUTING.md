@@ -1,6 +1,6 @@
 # Contributing / 参与贡献
 
-感谢愿意改进 Orbloop。这个仓库是**本地可信工具，不是沙箱**；参与前请先读 [SECURITY.md](SECURITY.md) 与 [README 安全边界](README.md#安全边界先读--security-boundary--read-first)。
+感谢愿意改进 OrbLoop。这个仓库是**本地可信工具，不是沙箱**；参与前请先读 [SECURITY.md](SECURITY.md) 与 [README 安全边界](README.md#安全边界先读--security-boundary--read-first)。
 
 ## 当前范围（v1.25.x）
 

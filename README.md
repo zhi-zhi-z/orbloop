@@ -1,4 +1,4 @@
-# Orbloop
+# OrbLoop
 
 一个跑在终端里的 AI agent，附带一个本地监督窗口：读代码、跑命令、改文件，每一步都可审、可停、可回滚。
 
@@ -7,11 +7,11 @@ CLI-native AI agent with full terminal integration. Built with TypeScript, runs 
 ## 安全边界（先读） / Security boundary — read first
 
 > [!WARNING]
-> **这是可信本地工具，不是沙箱。This is a trusted local tool, not a sandbox.** Orbloop 以你的用户权限运行在真实终端、真实文件系统和真实网络上；它能读写工作区外文件（经询问）、执行 shell、访问网络。只读/写路径检查、危险命令分类、提示注入标记与审批都是**提示与护栏，不是操作系统级边界**。
+> **这是可信本地工具，不是沙箱。This is a trusted local tool, not a sandbox.** OrbLoop 以你的用户权限运行在真实终端、真实文件系统和真实网络上；它能读写工作区外文件（经询问）、执行 shell、访问网络。只读/写路径检查、危险命令分类、提示注入标记与审批都是**提示与护栏，不是操作系统级边界**。
 
 - **`permissionMode=bypass` 等于把本机交出去。** 它自动放行所有危险工具询问；虽然系统路径保护、危险命令分类、组/自治门禁仍在，但这些不是安全沙箱，无法阻止有权限的 shell/写入/网络操作。只在你完全信任输入、模型、工具链与 MCP server 时使用 bypass。
 - **无人值守 / 外部输入**（WeChat、群聊 peer、第三方 MCP server、网页/外部文件、不可信仓库、其他模型）**必须**使用下面至少一条硬隔离路径，不能只依赖 permission mode 或 `sanitizeExternal`：
-  1. **容器 / VM 运行（真正的 OS 边界）**：把整个 Orbloop 进程、它启动的 shell、工作区一起放进一次性容器或 VM；只挂载预期的工作目录，不挂宿主 Docker socket、SSH key、浏览器配置、完整 home 目录；API key 用环境变量注入；限制网络与资源；用完销毁。边界由容器/VM 提供，Orbloop 自身**不**提供 OS sandbox。示例（在 Linux/WSL2 或支持 Docker 的 host 上）：
+  1. **容器 / VM 运行（真正的 OS 边界）**：把整个 OrbLoop 进程、它启动的 shell、工作区一起放进一次性容器或 VM；只挂载预期的工作目录，不挂宿主 Docker socket、SSH key、浏览器配置、完整 home 目录；API key 用环境变量注入；限制网络与资源；用完销毁。边界由容器/VM 提供，OrbLoop 自身**不**提供 OS sandbox。示例（在 Linux/WSL2 或支持 Docker 的 host 上）：
      ```bash
      docker run --rm -it --network bridge \
        -v "$PWD:/app" -v "$PWD/workspace:/workspace" -w /app \
@@ -53,7 +53,7 @@ CLI-native AI agent with full terminal integration. Built with TypeScript, runs 
 | 微信通道 | `qyapi.weixin.qq.com` | 默认**否**，显式启用后是 | [api-client.ts](src/wechat/api-client.ts#L5) |
 | `websearch` / `webfetch` | DuckDuckGo / Bing / Google / 目标 URL | 仅模型调用该工具时 | [builtin-tools.ts](src/tools/builtin-tools.ts#L831) |
 
-**必然出网的那一条路，没有本地替代**：CLI 找不到 API key 会直接以退出码 1 结束。请求发往**你自己配置**的 OpenAI 兼容端点（DeepSeek / OpenAI / Moonshot / 硅基流动 / 智谱 / 百炼等，见 `.env.example` 与 `.orbloop/config.yaml` 的 `providers`），请求体里是 prompt、system prompt、对话历史和**工具执行结果**（读到的文件内容、命令输出）—— 模型看不到这些就无法完成任务。没有 Orbloop 账号体系，也没有 Orbloop 自己的中转服务器：请求从你的机器直接到 provider。
+**必然出网的那一条路，没有本地替代**：CLI 找不到 API key 会直接以退出码 1 结束。请求发往**你自己配置**的 OpenAI 兼容端点（DeepSeek / OpenAI / Moonshot / 硅基流动 / 智谱 / 百炼等，见 `.env.example` 与 `.orbloop/config.yaml` 的 `providers`），请求体里是 prompt、system prompt、对话历史和**工具执行结果**（读到的文件内容、命令输出）—— 模型看不到这些就无法完成任务。没有 OrbLoop 账号体系，也没有 OrbLoop 自己的中转服务器：请求从你的机器直接到 provider。
 
 **更新检查带什么**：该请求不带 token、不带设备 ID、不带自定义 header，只有 Node 默认的 `user-agent: node` 和标准 HTTP 头；GitHub 能看到你的 IP，与任何 HTTP 请求相同。engine 模式（桌面的 engine 子进程）完全跳过这一步。
 
@@ -79,7 +79,7 @@ CLI-native AI agent with full terminal integration. Built with TypeScript, runs 
   | |__| | | \ \| |_) | |___| |__| | |__| | |     
    \____/|_|  \_\____/|______\____/ \____/|_|     
   ═══════════════════════════════════════════════════════════════  
-  Orbloop v1.25.12 — a local-first coding agent for your terminal
+  OrbLoop v1.25.12 — a local-first coding agent for your terminal
 ```
 
 ---
@@ -169,7 +169,7 @@ npm run desktop:electron -- --workspace "D:/path/to/project"
 | `/diff` | Show git working tree diff |
 | `/metrics` | Show live telemetry (tokens, cache hit, tools, latency, compression) |
 | `/debug` | Show debug server status |
-| `/instances` | List other running Orbloop instances (multi-open) |
+| `/instances` | List other running OrbLoop instances (multi-open) |
 | `/send <id> <msg>` | Send a message to another instance's inbox |
 | `/clear` | Clear screen |
 | `/exit` | Save and exit (or `/quit`) |
@@ -317,7 +317,7 @@ User Input → Reason (LLM streaming) → Act (Tool execution) → Review → Re
 
 ### Step 1: Get an API Key
 
-Orbloop 使用 OpenAI 兼容 API，支持几乎所有大模型供应商。选一个：
+OrbLoop 使用 OpenAI 兼容 API，支持几乎所有大模型供应商。选一个：
 
 | 供应商 | 获取 API Key | 价格 | 推荐模型 |
 |---|---|---|---|
@@ -462,7 +462,7 @@ Precedence: `modelOverrides[agent].thinking` → `model.thinking` → `auto`. Th
 | `accept-edits` | Auto-allow file edit tools (`write`, `edit`, `mkdir`); outside-workspace writes, `bash` and other dangerous tools still prompt. |
 | `bypass` | Auto-allow all permission prompts. Hard guards still apply: system-path write blocking, dangerous-command classification, group/autonomy gates. ⚠️ **Not a sandbox** — bypass hands the machine to the model/toolchain; see 安全边界 above. |
 
-`defaultMode` is read at startup; restart Orbloop after changing `config.yaml` or `ORBLOOP_PERMISSION_MODE`. `/switch` saves config but does not hot-reload permission mode or providers.
+`defaultMode` is read at startup; restart OrbLoop after changing `config.yaml` or `ORBLOOP_PERMISSION_MODE`. `/switch` saves config but does not hot-reload permission mode or providers.
 
 `/switch` starts a **loopback-only** (`127.0.0.1`) config server with a per-launch random token in the URL; root/API require Bearer/cookie/query token, Host/Origin allowlists block DNS rebinding/CSRF, request bodies are capped at 64KB, `/api/env` returns only key presence (never secret values), and config writes are atomic (0600). The server auto-closes after **30 min idle** (`ORBLOOP_SWITCH_TTL_MS`, min 1000ms). `/api/config` does **not** modify `.env`: edit `.env` manually and restart to change API keys.
 

@@ -1,5 +1,5 @@
 // =============================================================================
-// Orbloop Orchestration Types — Coordinator-Worker delegation & task tracking
+// OrbLoop Orchestration Types — Coordinator-Worker delegation & task tracking
 // =============================================================================
 
 import type { ToolFQN } from "./tools.js";

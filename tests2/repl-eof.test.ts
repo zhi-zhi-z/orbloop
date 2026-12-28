@@ -149,7 +149,7 @@ test("管道输入 EOF：REPL 以退出码 0 结束，且 banner 显示真实版
     assert.ok(elapsed < EOF_EXIT_BUDGET_MS, `退出耗时 ${elapsed}ms 超出预算`);
     assert.match(
       out,
-      new RegExp(`Orbloop\\s+v${VERSION.replace(/\./g, "\\.")}\\s+—\\s+a local-first coding agent for your terminal`),
+      new RegExp(`OrbLoop\\s+v${VERSION.replace(/\./g, "\\.")}\\s+—\\s+a local-first coding agent for your terminal`),
       `banner 必须打印 src/version.ts 的版本，实际输出：\n${out.slice(0, 800)}`,
     );
     assert.doesNotMatch(out + io.err(), /Fatal/, "不得以未捕获异常退出");

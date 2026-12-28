@@ -99,14 +99,14 @@ test("debug server: root and APIs are authenticated, no wildcard CORS, dashboard
     assert.equal(rootUnauth.status, 401);
     assert.equal(rootUnauth.headers.get("access-control-allow-origin"), null, "no wildcard CORS");
     const rootUnauthBody = await rootUnauth.text();
-    assert.ok(!rootUnauthBody.includes("Orbloop Debug Dashboard"), "unauthenticated root must not leak dashboard data");
+    assert.ok(!rootUnauthBody.includes("OrbLoop Debug Dashboard"), "unauthenticated root must not leak dashboard data");
 
     const urlWithToken = `${base}/?token=${server.getAuthToken()}`;
     const root = await fetch(urlWithToken);
     assert.equal(root.status, 200);
     assert.equal(root.headers.get("access-control-allow-origin"), null);
     const html = await root.text();
-    assert.ok(html.includes("Orbloop Debug Dashboard"));
+    assert.ok(html.includes("OrbLoop Debug Dashboard"));
     assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), "task description must be HTML-escaped");
     assert.ok(!html.includes("<script>alert(1)</script>"), "raw script must not reach the dashboard");
 

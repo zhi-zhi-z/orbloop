@@ -264,7 +264,7 @@ export function createWechatServer(deps: WechatServerDeps, port?: number, onPort
             console.log(`[WeChat] Event: ${eventType}`);
             if (eventType === "enter_agent") {
               const replyXml = encryptXmlReply(msg.fromUser, msg.toUser,
-                `<MsgType><![CDATA[text]]></MsgType><Content><![CDATA[你好！我是 Orbloop，你的 AI 助手。有什么可以帮你的？]]></Content>`);
+                `<MsgType><![CDATA[text]]></MsgType><Content><![CDATA[你好！我是 OrbLoop，你的 AI 助手。有什么可以帮你的？]]></Content>`);
               res.writeHead(200, { "Content-Type": "application/xml" }); res.end(replyXml); return;
             }
             res.end("success"); return;
@@ -296,7 +296,7 @@ export function createWechatServer(deps: WechatServerDeps, port?: number, onPort
           const newFiles = findNewFiles(beforeSnap);
           const allFiles = [...new Set([...result.files, ...newFiles])];
 
-          console.log(`[Orbloop] → ${result.text.slice(0, 100)}${allFiles.length > 0 ? ` + ${allFiles.length} files` : ""}`);
+          console.log(`[OrbLoop] → ${result.text.slice(0, 100)}${allFiles.length > 0 ? ` + ${allFiles.length} files` : ""}`);
 
           // Build passive reply (first message via encrypted response)
           const { replyXml, extraFiles } = buildPassiveReply(msg.fromUser, msg.toUser, {

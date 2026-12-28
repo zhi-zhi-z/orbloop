@@ -2,7 +2,7 @@ import { reportError } from "../util/error-report.js";
 import { redactSecrets as redact } from "../security/redact.js";
 
 // =============================================================================
-// Orbloop Built-in Tools — Claude Code-compatible toolset (~20 tools)
+// OrbLoop Built-in Tools — Claude Code-compatible toolset (~20 tools)
 // Each tool has: fqn, description, parameters, risk, permissions, result budget
 // =============================================================================
 
@@ -309,22 +309,22 @@ export interface NotifyPlan {
 /** Pure command-plan builder, exported for tests: message never enters argv/script. */
 export function buildNotifyPlan(platform: NodeJS.Platform, message: string): NotifyPlan {
   if (platform === "win32") {
-    const script = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); $template.GetElementsByTagName('text')[0].AppendChild($template.CreateTextNode('Orbloop')) | Out-Null; $template.GetElementsByTagName('text')[1].AppendChild($template.CreateTextNode($env:ORBLOOP_NOTIFY_MSG)) | Out-Null; $toast = New-Object Windows.UI.Notifications.ToastNotification($template); [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Orbloop').Show($toast)";
+    const script = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); $template.GetElementsByTagName('text')[0].AppendChild($template.CreateTextNode('OrbLoop')) | Out-Null; $template.GetElementsByTagName('text')[1].AppendChild($template.CreateTextNode($env:ORBLOOP_NOTIFY_MSG)) | Out-Null; $toast = New-Object Windows.UI.Notifications.ToastNotification($template); [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('OrbLoop').Show($toast)";
     return {
       command: "powershell",
       args: ["-NoProfile", "-NonInteractive", "-Command", script],
       env: { ORBLOOP_NOTIFY_MSG: message },
       fallback: {
         command: "powershell",
-        args: ["-NoProfile", "-NonInteractive", "-Command", "Write-Host ('Orbloop: ' + $env:ORBLOOP_NOTIFY_MSG) -ForegroundColor Green"],
+        args: ["-NoProfile", "-NonInteractive", "-Command", "Write-Host ('OrbLoop: ' + $env:ORBLOOP_NOTIFY_MSG) -ForegroundColor Green"],
       },
     };
   }
   if (platform === "darwin") {
     const escaped = message.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-    return { command: "osascript", args: ["-e", `display notification "${escaped}" with title "Orbloop"`] };
+    return { command: "osascript", args: ["-e", `display notification "${escaped}" with title "OrbLoop"`] };
   }
-  return { command: "notify-send", args: ["Orbloop", message] };
+  return { command: "notify-send", args: ["OrbLoop", message] };
 }
 
 export const builtinTools: any[] = [
@@ -931,14 +931,14 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
     } },
 
   // ---- orbloop:ask (placeholder — execute set by repl.ts) ----
-  { fqn: "orbloop:ask", description: "Ask another running Orbloop instance a question and BLOCK until it replies (up to 120s). Get session ids from orbloop:instances. Use when another agent likely already has the data or answer you need — ask instead of re-doing the work. On timeout, continue with what you have or ask the user; do NOT retry the same instance in a loop.", parameters: [
+  { fqn: "orbloop:ask", description: "Ask another running OrbLoop instance a question and BLOCK until it replies (up to 120s). Get session ids from orbloop:instances. Use when another agent likely already has the data or answer you need — ask instead of re-doing the work. On timeout, continue with what you have or ask the user; do NOT retry the same instance in a loop.", parameters: [
     { name: "target", type: T, required: true, description: "Target instance session id (from orbloop:instances)" },
     { name: "question", type: T, required: true, description: "The question to ask" },
   ], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Coordination system not initialized." }) },
 
   // ---- orbloop:send_message (placeholder — execute set by repl.ts) ----
-  { fqn: "orbloop:send_message", description: "Send a message to another running Orbloop instance by session id. kind: task (assign work, wakes), result (delivered work, wakes), question (wakes), status (progress, does NOT wake), chat (social, does NOT wake). Default task. Get ids from orbloop:instances.", parameters: [
+  { fqn: "orbloop:send_message", description: "Send a message to another running OrbLoop instance by session id. kind: task (assign work, wakes), result (delivered work, wakes), question (wakes), status (progress, does NOT wake), chat (social, does NOT wake). Default task. Get ids from orbloop:instances.", parameters: [
     { name: "target", type: T, required: true, description: "Target instance session id (from orbloop:instances)" },
     { name: "message", type: T, required: true, description: "Message text" },
     { name: "kind", type: T, required: false, description: "task (default), result, question, status, or chat" },
@@ -959,7 +959,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
     execute: async () => ({ success: false, output: "", error: "Group system not initialized." }) },
 
   // ---- orbloop:instances (placeholder — execute set by repl.ts) ----
-  { fqn: "orbloop:instances", description: "List other running Orbloop instances (name, session id, state, current task, device).", parameters: [], defaultVisibility: "all", dangerous: false, source: "builtin",
+  { fqn: "orbloop:instances", description: "List other running OrbLoop instances (name, session id, state, current task, device).", parameters: [], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Coordination system not initialized." }) },
 
   // ---- orbloop:load_skill (placeholder — execute set by repl.ts) ----

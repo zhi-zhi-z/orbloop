@@ -1,7 +1,7 @@
 import { reportError } from "./util/error-report.js";
 
 // =============================================================================
-// Orbloop REPL — ReAct Engine (Reason → Act → Review)
+// OrbLoop REPL — ReAct Engine (Reason → Act → Review)
 // Claude Code-style queryLoop with 5 gates + step tracing
 // =============================================================================
 
@@ -439,7 +439,7 @@ function workerToolDefs(): any[] {
 }
 
 function workerSystemPrompt(task: string): string {
-  return `You are an independent sub-agent of Orbloop. Complete this task autonomously and return a concise summary.
+  return `You are an independent sub-agent of OrbLoop. Complete this task autonomously and return a concise summary.
 TASK:
 ${task}
 
@@ -1239,7 +1239,7 @@ export async function bootstrap(): Promise<EngineHandle> {
     const D = "\x1b[2m";
     for (let i = 0; i < lines.length; i++) ln(" " + colors[i % colors.length] + lines[i] + "\x1b[0m");
     ln(`${D}  ═══════════════════════════════════════════════════════════════  \x1b[0m`);
-    ln(`\x1b[35;1m  Orbloop\x1b[0m ${D}v${VERSION} — a local-first coding agent for your terminal\x1b[0m\n`);
+    ln(`\x1b[35;1m  OrbLoop\x1b[0m ${D}v${VERSION} — a local-first coding agent for your terminal\x1b[0m\n`);
   }
 
   runtimeState.services.config=loadConfig();

@@ -17,7 +17,7 @@ import type { ToolDefinition } from "../types/tools.js";
  *  not truncate the paging footer/result id a second time. */
 export const MCP_RESULT_MAX_CHARS = TOOL_OUTPUT_MAX_CHARS;
 export const MCP_READ_RESULT_FQN = "orbloop:mcp_read_result";
-export const MCP_READ_RESULT_DESCRIPTION = "Read the next page of a truncated MCP tool result. Use the result_id and offset shown in the [Orbloop MCP paging] footer; this reads from cache and does not call the MCP server again.";
+export const MCP_READ_RESULT_DESCRIPTION = "Read the next page of a truncated MCP tool result. Use the result_id and offset shown in the [OrbLoop MCP paging] footer; this reads from cache and does not call the MCP server again.";
 export const MCP_READ_RESULT_PARAMETERS: ToolDefinition["parameters"] = [
   { name: "result_id", type: "string", description: "result_id from the MCP paging footer", required: true },
   { name: "offset", type: "number", description: "0-based character offset to continue from", required: false },
@@ -140,12 +140,12 @@ function pagingFooter(entry: McpResultEntry, start: number, end: number): string
   const total = entry.totalLength;
   if (start === 0 && end >= total) return "";
   if (start >= total) {
-    return `\n[Orbloop MCP paging: offset ${start} is at/after the end of this result (${total} chars).]`;
+    return `\n[OrbLoop MCP paging: offset ${start} is at/after the end of this result (${total} chars).]`;
   }
   if (end >= total) {
-    return `\n[Orbloop MCP paging: chars ${start}-${end} of ${total} — end of result.]`;
+    return `\n[OrbLoop MCP paging: chars ${start}-${end} of ${total} — end of result.]`;
   }
-  return `\n[Orbloop MCP paging: chars ${start}-${end} of ${total}. Continue with tool ${MCP_READ_RESULT_FQN} result_id="${entry.id}" offset=${end}.]`;
+  return `\n[OrbLoop MCP paging: chars ${start}-${end} of ${total}. Continue with tool ${MCP_READ_RESULT_FQN} result_id="${entry.id}" offset=${end}.]`;
 }
 
 /** Render a bounded page; total output (wrapper + footer) stays <= maxOutputChars. */

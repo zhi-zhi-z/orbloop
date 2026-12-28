@@ -20,11 +20,11 @@ import { VERSION } from "../src/version.js";
 
 const README_PATH = join(REPO_ROOT, "README.md");
 const BANNER_START = "____"; // figlet 第一行
-const BANNER_END = "Orbloop v"; // 版本行
+const BANNER_END = "OrbLoop v"; // 版本行
 const EXPECTED_HEIGHT = 8; // 6 行形变字 + 分隔线 + 版本行
 /** 版本行基准：标语是产品定位的一部分，改动必须同时改 README 与运行时。 */
 const TAGLINE = "a local-first coding agent for your terminal";
-const VERSION_LINE = `  Orbloop v${VERSION} — ${TAGLINE}`;
+const VERSION_LINE = `  OrbLoop v${VERSION} — ${TAGLINE}`;
 
 const stripAnsi = (s: string): string => s.replace(/\x1b\[[0-9;]*m/g, "");
 

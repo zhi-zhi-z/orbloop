@@ -1,6 +1,6 @@
 @echo off
 echo ============================================
-echo   Orbloop Agent — Installation
+echo   OrbLoop Agent — Installation
 echo ============================================
 echo.
 
@@ -26,7 +26,7 @@ echo.
 echo ============================================
 echo   Installation complete!
 echo.
-echo   Start Orbloop:  npx tsx src/repl.ts
+echo   Start OrbLoop:  npx tsx src/repl.ts
 echo   Or link globally:  npm link
 echo                      orbloop
 echo ============================================

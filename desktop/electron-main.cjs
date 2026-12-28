@@ -1,4 +1,4 @@
-// Minimal Electron shell for the Orbloop Desktop MVP. It starts the same
+// Minimal Electron shell for the OrbLoop Desktop MVP. It starts the same
 // local-only server used by `npm run desktop` and loads it in a sandboxed
 // BrowserWindow. Closing the window hides to tray so a background run can
 // finish and notify; tray menu -> Quit actually stops the engine child.
@@ -45,16 +45,16 @@ function attachNotifications(bridge) {
     if (!ev || typeof ev !== "object") return;
     const focused = !!win && win.isFocused() && !win.isMinimized();
     if (ev.type === "done" && !focused) {
-      notify("Orbloop — 已完成", ev.text || "本轮运行结束");
+      notify("OrbLoop — 已完成", ev.text || "本轮运行结束");
     } else if (ev.type === "error" && !focused) {
-      notify("Orbloop — 出错", ev.message || "engine error");
+      notify("OrbLoop — 出错", ev.message || "engine error");
     } else if (ev.type === "permission_request" && !focused) {
       const s = ev.summary || {};
-      notify("Orbloop — 需要权限", `${s.title || ev.tool || "permission"}${s.target ? `：${s.target}` : ""}`);
+      notify("OrbLoop — 需要权限", `${s.title || ev.tool || "permission"}${s.target ? `：${s.target}` : ""}`);
     } else if (ev.type === "ask_request" && !focused) {
-      notify("Orbloop — 需要你的回答", ev.questions?.[0]?.question || "Agent 在等待你的输入");
+      notify("OrbLoop — 需要你的回答", ev.questions?.[0]?.question || "Agent 在等待你的输入");
     } else if (ev.type === "notify") {
-      notify("Orbloop", ev.message || "通知");
+      notify("OrbLoop", ev.message || "通知");
     }
   });
 }
@@ -63,9 +63,9 @@ function createTray() {
   try {
     const icon = nativeImage.createFromPath(path.join(__dirname, "assets", "icon.png"));
     tray = new Tray(icon);
-    tray.setToolTip("Orbloop — Desktop");
+    tray.setToolTip("OrbLoop — Desktop");
     tray.setContextMenu(Menu.buildFromTemplate([
-      { label: "显示 Orbloop", click: focusWindow },
+      { label: "显示 OrbLoop", click: focusWindow },
       { type: "separator" },
       { label: "退出", click: () => { isQuitting = true; app.quit(); } },
     ]));
@@ -114,7 +114,7 @@ async function createWindow() {
     height: 900,
     minWidth: 980,
     minHeight: 640,
-    title: "Orbloop — Desktop",
+    title: "OrbLoop — Desktop",
     backgroundColor: "#0f1115",
     icon: path.join(__dirname, "assets", "icon.png"),
     webPreferences: {
@@ -153,7 +153,7 @@ if (!gotLock) {
     registerWorkspaceIpc();
     try { await createWindow(); }
     catch (err) {
-      try { dialog.showErrorBox("Orbloop desktop failed to start", String(err?.stack || err)); } catch { /* no GUI */ }
+      try { dialog.showErrorBox("OrbLoop desktop failed to start", String(err?.stack || err)); } catch { /* no GUI */ }
       app.exit(1);
     }
   });

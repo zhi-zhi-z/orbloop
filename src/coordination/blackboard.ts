@@ -2,7 +2,7 @@ import { reportError } from "../util/error-report.js";
 
 // =============================================================================
 // Blackboard — cross-instance status sharing via the filesystem
-// Every running Orbloop writes ~/.orbloop/instances/<sessionId>.json so
+// Every running OrbLoop writes ~/.orbloop/instances/<sessionId>.json so
 // other instances know who is alive, what they're working on, and where they
 // are (device field keeps the format forward-compatible with the Jarvis-style
 // star topology: phones / glasses / hub agents all register the same shape).

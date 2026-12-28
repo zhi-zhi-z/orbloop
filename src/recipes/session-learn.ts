@@ -69,7 +69,7 @@ export function buildSessionTranscript(conversationHistory: any[], maxChars = 12
 
 // ---- LLM system prompt -----------------------------------------------------
 
-export const SESSION_SUMMARY_SYSTEM = `You are Orbloop's recipe-extraction engine. Given a session transcript,
+export const SESSION_SUMMARY_SYSTEM = `You are OrbLoop's recipe-extraction engine. Given a session transcript,
 extract the reusable multi-step workflows the user might repeat, and output them as JSON.
 
 RULES:
