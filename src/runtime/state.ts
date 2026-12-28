@@ -98,6 +98,9 @@ interface ConversationState {
   activeGoalSession: string;
   goalRow: FormattedMessage | null;
   lastPrefixHash: string;
+  /** Content hash of the environment-context message currently in history, so an
+   *  unchanged permission boundary is not re-sent every turn. */
+  lastEnvironmentHash: string;
   activeAgentList: ActiveAgent[];
 }
 
@@ -299,6 +302,7 @@ export function createRuntimeState(): RuntimeState {
     activeGoalSession: "",
     goalRow: null,
     lastPrefixHash: "",
+    lastEnvironmentHash: "",
     activeAgentList: [],
 
     pendingWakePeers: [],

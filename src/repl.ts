@@ -79,6 +79,7 @@ import { sessionBelongsToWorkspace } from "./session/workspace-scope.js";
 import { isValidSessionId } from "../bin/session-id.js";
 import { sanitizeMessages } from "./session/message-sanitize.js";
 import { prepareTurnPrompt } from "./runtime/prompt.js";
+import { buildEnvironmentContext, ENVIRONMENT_CONTEXT_OPEN } from "./runtime/environment-context.js";
 import { runPostTurn } from "./runtime/post-turn.js";
 import { runModelCall } from "./runtime/model-call.js";
 import { recoverFromModelError } from "./runtime/model-recovery.js";
@@ -578,6 +579,20 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   // Prompt/context preparation (Phase 2 extraction): pure-ish builder in
   // src/runtime/prompt.ts; side effects (inbox stamps, peer events, history
   // sanitization) and goal-anchor state are preserved.
+  // Environment context: the live permission boundary, generated from the same
+  // functions the guards use. It is its own history message (NOT part of the
+  // system prompt — that is the cached prefix) and is replaced only when the
+  // rendered facts change, so an unchanged boundary costs nothing per turn.
+  const envContext = buildEnvironmentContext(runtimeState.permissionMode);
+  const envIdx = runtimeState.conversationHistory.findIndex(
+    (m) => m.role === "system" && typeof m.content === "string" && m.content.startsWith(ENVIRONMENT_CONTEXT_OPEN),
+  );
+  if (envIdx < 0) {
+    runtimeState.conversationHistory.push({ role: "system", content: envContext.text });
+  } else if (envContext.hash !== runtimeState.lastEnvironmentHash) {
+    runtimeState.conversationHistory[envIdx] = { ...runtimeState.conversationHistory[envIdx], content: envContext.text };
+  }
+  runtimeState.lastEnvironmentHash = envContext.hash;
   const prepared = prepareTurnPrompt({
     input,
     isAutonomous,
@@ -1973,7 +1988,7 @@ if (process.env.ORBLOOP_TEST === "1") {
       if (d.checkpointManager !== undefined) runtimeState.services.checkpointManager = d.checkpointManager;
       if (d.bus !== undefined) runtimeState.services.bus = d.bus;
     },
-    resetHistory() { runtimeState.conversationHistory.length = 0; runtimeState.userInputs.length = 0; runtimeState.ctxUsage = 0; runtimeState.tokenRate = 0; runtimeState.globalLoopAborted = false; runtimeState.coordCtxWin = 0; runtimeState.lastCompressionEvents = []; runtimeState.lastPromptTokens = 0; runtimeState.promptOverflowWarned = false; runtimeState.activeGoal = ""; runtimeState.activeGoalSession = ""; runtimeState.goalRow = null; runtimeState.lastPrefixHash = ""; },
+    resetHistory() { runtimeState.conversationHistory.length = 0; runtimeState.userInputs.length = 0; runtimeState.ctxUsage = 0; runtimeState.tokenRate = 0; runtimeState.globalLoopAborted = false; runtimeState.coordCtxWin = 0; runtimeState.lastCompressionEvents = []; runtimeState.lastPromptTokens = 0; runtimeState.promptOverflowWarned = false; runtimeState.activeGoal = ""; runtimeState.activeGoalSession = ""; runtimeState.goalRow = null; runtimeState.lastPrefixHash = ""; runtimeState.lastEnvironmentHash = ""; },
     history() { return runtimeState.conversationHistory; },
     lastPrefixHash() { return runtimeState.lastPrefixHash; },
     lastCompressionEvents() { return runtimeState.lastCompressionEvents; },

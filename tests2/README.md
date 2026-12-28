@@ -37,7 +37,7 @@
 
 | 文件 | 层 | 钉住什么 |
 |---|---|---|
-| `history.test.ts` | 🟢 | 每轮只追加本轮消息；两轮后 history 恰好 `u1,a1,u2,a2`，没有整段复制 |
+| `history.test.ts` | 🟢 | 每轮只追加本轮消息；两轮后 history 恰好 `env,u1,a1,u2,a2`（环境块只注入一次），没有整段复制 |
 | `goal.test.ts` | 🟢 | 目标首轮注入、新任务替换、`继续` 保留；目标在 token 裁剪后仍被 pin 住 |
 | `prefix-stability.test.ts` | 🟢 | 同任务 system prompt 字节稳定；动态块在历史之后、当前输入之前；`thinking` 模式透传 |
 | `history-budget.test.ts` | 🟢/🔵 | pinned 摘要/尾部地板；按 token 预算裁剪；0 预算也不掐断当前回合 |
@@ -185,6 +185,7 @@
 | `desktop-protocol.test.ts` | 🟢 | v1.25.0：真实 engine 子进程——`status` 快照、`permission_request.summary/caution/explicitOnly/expiresAt`、allow/deny + `permission_resolved`、未应答 `permission_timeout` 自动拒绝、`file_diff` 非 git 创建/修改/删除基线 |
 | `file-diff.test.ts` | 🔵 | v1.25.0：内存 pre-image + unified diff——新文件/修改/删除/未变/无基线/CRLF/二进制/超大/目录/预算淘汰/截断/会话隔离/clear；first capture wins；结果路径绝对、header 相对 |
 | `read-only-toolset.test.ts` | 🟢 | v1.24.0：`ORBLOOP_READ_ONLY=1` 只读 allowlist、ToolExecutor 中央拦截、README 安全边界/硬路径静态检查；v1.24.1：单向 latch、set/clear 不能放宽、WeChat bootstrap 失败不清锁、`.env` 晚加载子进程探针 |
+| `environment-context.test.ts` | 🟢 | v1.25.12：每轮 `<environment_context>` 全部由 guard 自己的函数/常量生成（读写根、`allowedWritePaths` 的读+写语义、scratch、只读会话、secret 开关、protected 写/删段、`~/.ssh`、平台/shell）；把块里对同一路径的结论与真 `guardRead`/`guardWrite` 逐条对拍；内容哈希不变不重发、换权限模式原地替换；块永不进 system prompt |
 | `daily-cost.test.ts` | 🟢 | v1.23.0：全局日桶 rollover/损坏/4 子进程并发累加不丢更新；v1.24.1：坏文件隔离+bak/seed 自愈、cap fail-closed、旧日/坏 backup、IO error 不误隔离、pending seed 对账 |
 | `engine-protocol-e2e.test.ts` | 🟢 | v1.23.0：真实 engine.ts 子进程 JSONL 协议——config/session/workspace/preview/files/groups/kb/skills/workflows/query/checkpoint/fork/translate/git/config_set/clear/errors + 干净退出 |
 | `engine-api.test.ts` | 🟢 | v1.21.0：10 条真实集成测试——workspace set/get、checkpoint/rewind、clearHistory、fork、memory CRUD、workflow、preview、translate、JIT/instances/task tree |

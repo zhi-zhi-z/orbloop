@@ -68,13 +68,19 @@ export function isInsideSelectedWorkspace(path: string): boolean {
   return target === root || target.startsWith(root + "/");
 }
 
+/** Canonical scratch roots (`<root>/.orbloop/workspace`) for the project root and
+ *  the selected workspace. Exported so the per-turn environment block reports the
+ *  same directories the write guard exempts, instead of a second copy. */
+export function getScratchWorkspacePaths(): string[] {
+  const roots = [getWorkspaceRoot(), ...(selectedWorkspace ? [selectedWorkspace] : [])];
+  return roots.map((root) => norm(join(root, ".orbloop", "workspace")));
+}
+
 /** `.orbloop/workspace/` under the project root (or selected workspace) is a
  *  task-scratch area and never needs a permission prompt. */
 export function isScratchWorkspacePath(path: string): boolean {
   const target = norm(path);
-  const roots = [getWorkspaceRoot(), ...(selectedWorkspace ? [selectedWorkspace] : [])];
-  for (const root of roots) {
-    const scratch = norm(join(root, ".orbloop", "workspace"));
+  for (const scratch of getScratchWorkspacePaths()) {
     if (target === scratch || target.startsWith(scratch + "/")) return true;
   }
   return false;
@@ -118,7 +124,18 @@ export function isSystemWriteBlocked(path: string): string | null {
 
 // Workspace metadata / agent-control files that write/edit/rm may never touch
 // through the file tools. `.orbloop/workspace` is the explicit scratch exception.
-const PROTECTED_WRITE_SEGMENTS = new Set([".git", ".orbloop", ".claude", ".env"]);
+export const PROTECTED_WRITE_SEGMENTS: ReadonlySet<string> = new Set([".git", ".orbloop", ".claude", ".env"]);
+/** Filename prefixes treated like PROTECTED_WRITE_SEGMENTS (`.env.local`, ...). */
+export const PROTECTED_WRITE_PREFIXES: readonly string[] = [".env."];
+
+// Path segments whose deletion is always refused by the delete guard, even
+// outside the workspace (there is no safe "delete my .git").
+export const PROTECTED_DELETE_SEGMENTS: ReadonlySet<string> = new Set([".git", ".orbloop", "node_modules"]);
+
+/** Roots outside the workspace whose deletion is always refused (SSH config). */
+export function getProtectedDeleteRoots(): string[] {
+  return [norm(join(homedir(), ".ssh"))];
+}
 
 /** Returns a reason when a write/edit/delete targets workspace control metadata. */
 export function protectedWriteReason(path: string): string | null {
@@ -130,7 +147,7 @@ export function protectedWriteReason(path: string): string | null {
     if (!target.startsWith(root + "/")) continue;
     const rel = target.slice(root.length + 1);
     for (const seg of rel.split("/")) {
-      if (PROTECTED_WRITE_SEGMENTS.has(seg) || seg.startsWith(".env.")) {
+      if (PROTECTED_WRITE_SEGMENTS.has(seg) || PROTECTED_WRITE_PREFIXES.some((p) => seg.startsWith(p))) {
         return `protected workspace metadata (${seg})`;
       }
     }
@@ -143,12 +160,13 @@ export function protectedDeleteReason(path: string): string | null {
   const target = norm(path);
   const segments = target.split("/");
   for (const seg of segments) {
-    if (seg === ".git" || seg === ".orbloop" || seg === "node_modules") {
+    if (PROTECTED_DELETE_SEGMENTS.has(seg)) {
       return `protected path (${seg})`;
     }
   }
-  const ssh = norm(join(homedir(), ".ssh"));
-  if (target === ssh || target.startsWith(ssh + "/")) return "SSH config";
+  for (const root of getProtectedDeleteRoots()) {
+    if (target === root || target.startsWith(root + "/")) return "SSH config";
+  }
   const sys = isSystemWriteBlocked(path);
   if (sys) return sys;
   const prot = protectedWriteReason(path);

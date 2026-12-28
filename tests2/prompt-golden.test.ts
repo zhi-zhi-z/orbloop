@@ -12,7 +12,7 @@ process.env.ORBLOOP_TEST = "1";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "./helpers/tsx-spawn.js";
 
@@ -54,12 +54,25 @@ function captureProvider(captured: any[]) {
   seam.setDeps({ provider });
 }
 
+function normalizeContent(content: string): string {
+  // Observed environment facts (absolute roots, OS, shell binary) differ per
+  // machine/runner but are still asserted structurally by
+  // environment-context.test.ts; the golden only locks the prompt assembly.
+  return content
+    .replace(TIME_RE, "Current time: <TIME>")
+    .replaceAll(REPO_ROOT, "<REPO>")
+    .replaceAll(homedir(), "<HOME>")
+    .replaceAll(tmpdir(), "<TMP>")
+    .replace(/^platform: .*$/gm, "platform: <PLATFORM>")
+    .replace(/^shell: .*$/gm, "shell: <SHELL>");
+}
+
 function normalize(params: any) {
   return {
     systemPrompt: String(params.systemPrompt),
     messages: (params.messages ?? []).map((m: any) => ({
       role: m.role,
-      content: typeof m.content === "string" ? m.content.replace(TIME_RE, "Current time: <TIME>") : m.content,
+      content: typeof m.content === "string" ? normalizeContent(m.content) : m.content,
     })),
   };
 }

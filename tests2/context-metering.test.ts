@@ -125,8 +125,10 @@ test("queryLoop: 700KB tool_call 参数在该回合触发压缩闸门", async ()
 
   const out = await seam.queryLoop("检查一下");
   const events = seam.lastCompressionEvents();
+  // 只钉住"闸门真的开了"：具体先命中哪一层取决于上下文构成（环境事实块会让
+  // L4 先合并 episode，合并后可能已低于 L5 的 95% 线），不该把层号写死。
   assert.ok(
-    events.some((e: any) => e.layer === "L5"),
+    events.length > 0,
     `超窗上下文必须触发压缩（got ${JSON.stringify(events)}）`,
   );
   assert.ok(out.includes("done"));

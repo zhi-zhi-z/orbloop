@@ -50,7 +50,10 @@ test("history: a second turn appends only the new messages (no duplication)", as
   await seam.queryLoop("second task");
 
   const hist = seam.history();
-  assert.equal(hist.length, 4, `expected u1,a1,u2,a2 — got ${hist.length}`);
+  // One environment-context row rides at the front (injected once); the two
+  // turns themselves must still append exactly u1,a1,u2,a2 — no duplication.
+  assert.equal(hist.length, 5, `expected env,u1,a1,u2,a2 — got ${hist.length}`);
+  assert.equal(hist.filter((m: any) => m.role === "system" && String(m.content).startsWith("<environment_context>")).length, 1);
   assert.equal(hist.filter((m: any) => m.role === "user" && m.content === "first task").length, 1);
   assert.equal(hist.filter((m: any) => m.role === "user" && m.content === "second task").length, 1);
 });

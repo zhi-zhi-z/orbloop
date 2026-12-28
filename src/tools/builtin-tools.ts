@@ -184,8 +184,10 @@ export function classifyBashCommand(cmd: string, cwd?: string): { class: string;
   return bashClassifier ? bashClassifier(cmd, cwd) : null;
 }
 
-/** Returns a deny message, or null if the write is allowed (permission-gated via ctx). */
-async function guardWrite(path: string, ctx?: any): Promise<string | null> {
+/** Returns a deny message, or null if the write is allowed (permission-gated via ctx).
+ *  Exported so tests2/environment-context.test.ts can cross-check the injected
+ *  environment block against the guard that actually runs. */
+export async function guardWrite(path: string, ctx?: any): Promise<string | null> {
   const sys = isSystemWriteBlocked(path);
   if (sys) return `Blocked: cannot write to ${sys}: ${path}`;
   const prot = protectedWriteReason(path);
@@ -205,8 +207,10 @@ async function guardWrite(path: string, ctx?: any): Promise<string | null> {
 
 /** Returns a deny message, or null if the read is allowed (permission-gated via ctx).
  *  Reads use the PROJECT ROOT as the read set; outside it a coordinator prompts,
- *  while a worker (no hook) is hard-denied and never receives content. */
-async function guardRead(path: string, ctx?: any): Promise<string | null> {
+ *  while a worker (no hook) is hard-denied and never receives content.
+ *  Exported so tests2/environment-context.test.ts can cross-check the injected
+ *  environment block against the guard that actually runs. */
+export async function guardRead(path: string, ctx?: any): Promise<string | null> {
   if (isSecretPath(path) && !isSecretReadAllowed()) {
     return `Blocked: secret-like file (${path}) requires explicit opt-in — set security.allowSecretReads=true or ORBLOOP_ALLOW_SECRET_READS=1 for redacted reads`;
   }
