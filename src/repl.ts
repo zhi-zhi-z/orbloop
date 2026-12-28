@@ -593,6 +593,15 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     runtimeState.conversationHistory[envIdx] = { ...runtimeState.conversationHistory[envIdx], content: envContext.text };
   }
   runtimeState.lastEnvironmentHash = envContext.hash;
+  // The recipe index is dynamic data (manifests are user/auto-written YAML), so
+  // the model sees trigger + one-line description instead of guessing at a list.
+  let recipeDefs: Array<{ trigger: string; description?: string }> = [];
+  try {
+    recipeDefs = (runtimeState.services.workflowRegistry?.listAll() ?? []).map((wf) => ({
+      trigger: wf.definition.trigger,
+      description: wf.definition.description,
+    }));
+  } catch (e) { reportError("repl", e); }
   const prepared = prepareTurnPrompt({
     input,
     isAutonomous,
@@ -617,6 +626,8 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     groupPolicy: currentGroupPolicy(),
     autonomousToolNames: AUTONOMOUS_TOOL_NAMES,
     dynamicBudgetChars: DYNAMIC_PROMPT_BUDGET_CHARS,
+    recipeDefs,
+    wasResumed: runtimeState.resumeNoticePending,
     emitEngine: (ev) => emitEngine(ev as EngineEvent),
   });
   runtimeState.activeGoal = prepared.activeGoal;
@@ -624,6 +635,8 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   runtimeState.goalRow = prepared.goalRow;
   const { inputMsg, messages, systemPrompt, dynamicBlock, prefixHash, turnStartIdx } = prepared;
   runtimeState.lastPrefixHash = prefixHash;
+  // The resume note is a one-shot orientation for the first turn after restore.
+  runtimeState.resumeNoticePending = false;
   logEvent("PREFIX_HASH", { hash: prefixHash, length: prepared.prefixLength, dynamicLength: prepared.dynamicLength });
   logEvent("USER_INPUT", { text: input, raw: input });
   let finalText="",stepNum=0;
@@ -1717,6 +1730,7 @@ export async function bootstrap(): Promise<EngineHandle> {
         for (const f of rr.externalChanges.slice(0, 5)) ln(`  ${A.D}· ${f}${A.R}`);
         ln(`${A.g}✓ ${isContinue ? "Continued" : "Resumed"}: ${rid.slice(0, 20)} (transcript)${A.R}`);
         resumed = true;
+        runtimeState.resumeNoticePending = runtimeState.conversationHistory.length > 0;
       }
     } catch  (e){ /* fall back below */  reportError("repl", e); }
     // Fallback: legacy session-state.json
@@ -1736,6 +1750,7 @@ export async function bootstrap(): Promise<EngineHandle> {
           sanitizeConversationHistory();
           applyRunState(rid);
           ln(`${A.g}✓ ${isContinue ? "Continued" : "Resumed"}: ${rid.slice(0, 20)}${A.R}`);
+          runtimeState.resumeNoticePending = runtimeState.conversationHistory.length > 0;
         } catch { ln(`${A.y}⚠ Could not restore${A.R}`); }
       } else { ln(`${A.y}⚠ Session not found${A.R}`); }
     }
@@ -1987,7 +2002,7 @@ if (process.env.ORBLOOP_TEST === "1") {
       if (d.checkpointManager !== undefined) runtimeState.services.checkpointManager = d.checkpointManager;
       if (d.bus !== undefined) runtimeState.services.bus = d.bus;
     },
-    resetHistory() { runtimeState.conversationHistory.length = 0; runtimeState.userInputs.length = 0; runtimeState.ctxUsage = 0; runtimeState.tokenRate = 0; runtimeState.globalLoopAborted = false; runtimeState.coordCtxWin = 0; runtimeState.lastCompressionEvents = []; runtimeState.lastPromptTokens = 0; runtimeState.promptOverflowWarned = false; runtimeState.activeGoal = ""; runtimeState.activeGoalSession = ""; runtimeState.goalRow = null; runtimeState.lastPrefixHash = ""; runtimeState.lastEnvironmentHash = ""; },
+    resetHistory() { runtimeState.conversationHistory.length = 0; runtimeState.userInputs.length = 0; runtimeState.ctxUsage = 0; runtimeState.tokenRate = 0; runtimeState.globalLoopAborted = false; runtimeState.coordCtxWin = 0; runtimeState.lastCompressionEvents = []; runtimeState.lastPromptTokens = 0; runtimeState.promptOverflowWarned = false; runtimeState.activeGoal = ""; runtimeState.activeGoalSession = ""; runtimeState.goalRow = null; runtimeState.lastPrefixHash = ""; runtimeState.lastEnvironmentHash = ""; runtimeState.resumeNoticePending = false; },
     history() { return runtimeState.conversationHistory; },
     lastPrefixHash() { return runtimeState.lastPrefixHash; },
     lastCompressionEvents() { return runtimeState.lastCompressionEvents; },

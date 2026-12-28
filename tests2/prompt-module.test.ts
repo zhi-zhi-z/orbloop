@@ -37,6 +37,8 @@ function baseInput(overrides: Record<string, any> = {}): any {
     groupPolicy: { allowViewOthers: true, allowMessageOthers: true },
     autonomousToolNames: "orbloop_read",
     dynamicBudgetChars: 6000,
+    recipeDefs: [],
+    wasResumed: false,
     emitEngine: () => {},
     now: NOW,
     ...overrides,
@@ -50,6 +52,9 @@ test("plain turn: stable prefix, goal anchor, dynamic time, message order, prefi
   assert.ok(!res.systemPrompt.includes("## Available Tools"), "tool schemas are the single source of tool names/descriptions");
   assert.ok(!res.systemPrompt.includes("NETWORK IN CHINA"), "network guidance moved to environment facts");
   assert.ok(!res.systemPrompt.includes("WINDOWS NOTES"), "platform guidance moved to environment facts");
+  assert.ok(!res.systemPrompt.includes("GOLDEN RULE"), "skills must not be auto-installed without consent");
+  assert.ok(res.systemPrompt.includes("Do not silently download or install third-party skills"));
+  assert.ok(res.systemPrompt.includes("Available Recipes"));
   assert.ok(res.systemPrompt.includes("CURRENT GOAL"));
   assert.ok(res.systemPrompt.includes("hello world"));
   assert.ok(res.systemPrompt.includes('You are "Agent One" (id: sess-1).'));
@@ -205,7 +210,7 @@ test("dynamic budget truncation marks cuts, and inbox burst reports omitted olde
   assert.ok(dyn.includes(TRUNCATED_MARK), "budget cuts are visible");
 });
 
-test("history is sanitized, resume note appears for long history, ask directive appears when enabled", () => {
+test("history is sanitized, resume note follows the real resume flag, ask directive appears when enabled", () => {
   const history: any[] = [
     { role: "user", content: "u1" },
     { role: "assistant", content: "a1" },
@@ -219,11 +224,36 @@ test("history is sanitized, resume note appears for long history, ask directive 
     askEnabled: true,
     activeGoal: "old goal",
     activeGoalSession: "sess-1",
+    wasResumed: true,
   }));
   assert.equal(history[history.length - 1].toolCalls, undefined, "orphaned tool_calls stripped from history");
   const dyn = res.messages.find((m: any) => String(m.content).includes("DYNAMIC CONTEXT"));
-  assert.ok(dyn?.content.includes("Previous session restored"), "resume note for >4 history messages");
+  assert.ok(dyn?.content.includes("This session was restored"), "resume note requires the real resume flag");
   assert.ok(res.systemPrompt.includes("ASKING THE USER"));
   assert.ok(res.messages.some((m: any) => m.role === "assistant" && m.content === "a2"));
   assert.equal(res.messages[res.messages.length - 1], res.inputMsg);
+
+  // Long history alone is an ordinary ongoing conversation, not a resumed session.
+  const ordinary = prepareTurnPrompt(baseInput({
+    input: "next step",
+    conversationHistory: history,
+    wasResumed: false,
+  }));
+  const ordinaryDyn = ordinary.messages.find((m: any) => String(m.content).includes("DYNAMIC CONTEXT"));
+  assert.ok(!ordinaryDyn?.content.includes("This session was restored"), "length > 4 alone must not claim a resume");
+});
+
+test("available recipes are indexed as untrusted dynamic data; no recipes means no section", () => {
+  const res = prepareTurnPrompt(baseInput({
+    recipeDefs: [{ trigger: "/review", description: "Review the current diff before commit" }],
+  }));
+  const dyn = res.messages[0].content;
+  assert.match(dyn, /## Available Recipes/);
+  assert.match(dyn, /\[UNTRUSTED \(recipes\)\]/);
+  assert.match(dyn, /\/review: Review the current diff before commit/);
+  assert.ok(res.systemPrompt.includes("Available Recipes"), "the static policy points at the dynamic index");
+  assert.ok(!res.systemPrompt.includes("no recipe list in your prompt"));
+
+  const none = prepareTurnPrompt(baseInput());
+  assert.ok(!none.messages[0].content.includes("Available Recipes"));
 });

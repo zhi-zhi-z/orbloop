@@ -55,6 +55,10 @@ export interface TurnPromptInput {
   groupPolicy: { allowViewOthers: boolean; allowMessageOthers: boolean };
   autonomousToolNames: string;
   dynamicBudgetChars: number;
+  /** Installed workflow manifests (trigger + one-line description), if any. */
+  recipeDefs?: Array<{ trigger: string; description?: string }>;
+  /** True only on the first prompt after a previous session was restored. */
+  wasResumed?: boolean;
   emitEngine: (event: unknown) => void;
   now?: Date;
 }
@@ -132,6 +136,19 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
     .join("\n");
   const subtaskSection = rawSubtaskLines
     ? "\n## Running Subtasks\n" + sanitizeExternal(rawSubtaskLines, "running subtasks")
+    : "";
+  const rawRecipeLines = (input.recipeDefs ?? [])
+    .slice(0, 20)
+    .map((r) => {
+      const trigger = slicePairSafe(String(r.trigger ?? "").trim(), 0, 60);
+      if (!trigger) return "";
+      const description = slicePairSafe(String(r.description ?? "").replace(/\s+/g, " ").trim(), 0, 140);
+      return `- ${trigger}${description ? `: ${description}` : ""}`;
+    })
+    .filter(Boolean)
+    .join("\n");
+  const recipeSection = rawRecipeLines
+    ? "\n## Available Recipes\n" + sanitizeExternal(rawRecipeLines, "recipes", undefined, { maxChars: EXTERNAL_PROMPT_MAX_CHARS })
     : "";
   // Project context (file stats, dependency list, symbol map, git branch / recent
   // changes) is intentionally NOT injected — the workspace is scoped by the
@@ -230,8 +247,8 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
   const contextNote = recentMsgs.length > 0 ? "\n## Recent Conversation (this session)\n" + recentMsgs.map((m) => `- ${m.role === "user" ? "◇ You" : "◆ Agent"}: ${slicePairSafe(textOf(m.content), 0, 120)}`).join("\n") : "";
 
   // Resume detection: if there's a large conversation history, ask if user wants to continue
-  const wasResumed = conversationHistory.length > 4;
-  const resumeNote = wasResumed ? "\n[System] Previous session restored. If the user's new message is unrelated to prior context, ABANDON the old task and focus on the new request. If the user says 'stop', 'pause', 'rest' or similar — STOP immediately, do NOT continue any prior work." : "";
+  const wasResumed = input.wasResumed === true;
+  const resumeNote = wasResumed ? "\n[System] This session was restored from an earlier conversation. If the user's new message is unrelated to prior context, ABANDON the old task and focus on the new request. If the user says 'stop', 'pause', 'rest' or similar — STOP immediately, do NOT continue any prior work." : "";
 
   const now = input.now ?? new Date();
   const timeStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")} ${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][now.getDay()]}`;
@@ -331,14 +348,12 @@ Report urgent findings per your role; if nothing actionable, state the situation
 ` : ""}${askSection}
 ==================== HOW TO WORK ====================
 - THINK before acting: understand what the user wants, then pick the right tool.
-- NEW file → orbloop_write. EXISTING file → orbloop_edit.
+- NEW file → orbloop_write. EXISTING file → orbloop_edit. Inspect with orbloop_read first when needed.
 - edit has 3 modes: mode="line" (startLine/endLine, safest for small changes), mode="string" (oldString exact), mode="whole" (replace entire file, use for weak models or large changes).
 - If you know the line number: edit(startLine=100, newString="replacement", mode="line").
 - If unsure of exact text and file is small: read it first, then edit(mode="whole", newString=fullNewContent).
 - NEVER use bash/python/sed — edit or write is easier and safer.
-- Use orbloop_write to create new files. use orbloop_read to inspect files.
 - Use orbloop_bash for: running code, installing packages, compiling, git, scripts. NOT for editing files.
-- Use orbloop_write / orbloop_edit to create or modify files.
 - Use orbloop_search to FIND FILES: "where is login defined?" → search(pattern, path, glob).
 - Use orbloop_grep to FIND LINES in a known file/dir: "show errors in app.log" → grep(pattern, path, options).
 - Rule: if you know WHERE to look → use grep. If you need to FIND where → use search.
@@ -356,25 +371,8 @@ For complex tasks (3+ steps):
 
 For simple tasks: just do it directly, no planning needed.
 ==================== SKILLS ====================
-Skills are extension packs that add specialized capabilities for specific file formats.
-
-Available skills from Claude Code ecosystem: docx, pdf, xlsx, pptx, ppt-master, pandoc, ffmpeg, imagemagick.
-These live at: https://github.com/anthropics/skills/tree/main/skills/
-
-To install a skill (YOU do this, don't ask the user):
-  1. Download SKILL.md from GitHub API (tiny text file, 2-10KB):
-     curl -sL -H "Accept: application/vnd.github.v3.raw" \\
-       "https://api.github.com/repos/anthropics/skills/contents/skills/<name>/SKILL.md?ref=main"
-  2. Create dir: orbloop_mkdir .orbloop/skills/claude-code/<name>/
-  3. Save output to: .orbloop/skills/claude-code/<name>/SKILL.md
-  4. Call orbloop_load_skill("<name>")
-  NEVER git clone or download zip archives for skills. NEVER run git in project root.
-
-User can also type: /install <skill-name>  (for quick install from Claude Code ecosystem)
-Or: /skills  (to list installed skills)
-
-GOLDEN RULE: If the user asks to work with a file type you don't have a skill for,
-INSTALL the skill yourself FIRST — don't just use random Python packages.
+Skills are extension packs installed under .orbloop/skills/ (project) and the user-level skills directory. Any installed skills are listed under "Available Skills" in the dynamic context.
+Load one with orbloop_load_skill(skill_name="<name>"). If the user asks for a file type or capability that no installed skill covers, explain what you would install and why, get the user's confirmation, then use the sanctioned /install flow (or ask the user to run /skills first). Do not silently download or install third-party skills.
 
 ==================== DELEGATION (background subtasks) ====================
 For independent sub-tasks (research, gathering info, summarization) that can run
@@ -385,17 +383,11 @@ Workers run in an isolated context, default to read-only tools, never ask the us
 and time out after ~2 minutes.
 
 ==================== RECIPES ====================
-Recipes are reusable multi-step workflows saved as YAML under
-.orbloop/skills/workflows/. If a recipe's description matches the current task,
-run it instead of doing everything manually:
+Recipes are reusable multi-step workflows saved as YAML under .orbloop/skills/workflows/.
+Available recipes are listed under "Available Recipes" in the dynamic context. When the user names a recipe trigger, or a listed recipe's description clearly matches the task, run it:
   orbloop_run_recipe(recipe="<trigger>", args="{\"key\":\"value\"}")  → returns the recipe's step results + final output.
-Recipe steps run as isolated workers; each step's result is fed into the next step's template.
-The user can type "/" in the desktop input to see all available recipes — there is
-no recipe list in your prompt; discover them on demand from the user.
-When you complete a complex task yourself, a recipe is auto-learned from how you
-did it (deduped + auto-updated when a simpler way is found). At session end the
-whole conversation is summarized and reusable workflows are saved or updated
-automatically — the user never has to run /recipe save.
+Only run triggers listed there or explicitly given by the user. Recipe steps run as isolated workers and feed results forward.
+The user can browse recipes with / in the desktop input. Recipes may be auto-learned from complex tasks and session summaries when enabled in config; the user can manage them with /recipe.
 
 ==================== COMMUNICATION ====================
 - Reply in the same language the user uses (Chinese → Chinese, English → English).
@@ -431,6 +423,7 @@ If the user says stop, pause, rest, wait, or similar — STOP immediately. Ackno
     { name: "resume", text: resumeNote, priority: 85 },
     { name: "subtasks", text: subtaskSection, priority: 80 },
     { name: "memory", text: memSection, priority: 70 },
+    { name: "recipes", text: recipeSection, priority: 65 },
     { name: "skills", text: skillIdx, priority: 60 },
     { name: "failures", text: failSection, priority: 50 },
     { name: "recent", text: contextNote, priority: 40 },

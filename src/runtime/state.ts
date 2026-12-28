@@ -101,6 +101,9 @@ interface ConversationState {
   /** Content hash of the environment-context message currently in history, so an
    *  unchanged permission boundary is not re-sent every turn. */
   lastEnvironmentHash: string;
+  /** True only when this process restored a previous session; consumed by the
+   *  first prompt build so an ordinary long conversation is not mislabeled. */
+  resumeNoticePending: boolean;
   activeAgentList: ActiveAgent[];
 }
 
@@ -303,6 +306,7 @@ export function createRuntimeState(): RuntimeState {
     goalRow: null,
     lastPrefixHash: "",
     lastEnvironmentHash: "",
+    resumeNoticePending: false,
     activeAgentList: [],
 
     pendingWakePeers: [],
