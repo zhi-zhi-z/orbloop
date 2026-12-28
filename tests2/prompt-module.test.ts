@@ -39,6 +39,7 @@ function baseInput(overrides: Record<string, any> = {}): any {
     dynamicBudgetChars: 6000,
     recipeDefs: [],
     wasResumed: false,
+    readOnly: false,
     emitEngine: () => {},
     now: NOW,
     ...overrides,
@@ -162,8 +163,8 @@ test("group/lead turn: role, group context, inbox surfacing, memory, failures, s
   assert.match(dyn, /## Failed Strategies/);
   assert.match(dyn, /Avoid: infinite retries/);
   assert.match(dyn, /\[UNTRUSTED \(failed strategies\)\]/);
-  assert.match(dyn, /## Skills/);
-  assert.match(dyn, /\[UNTRUSTED \(skill index\)\]/);
+  assert.ok(!dyn.includes("## Skills"), "autonomous mode cannot call load_skill; the skill index is omitted");
+  assert.ok(!dyn.includes("Available Skills"));
   assert.match(dyn, /## Running Subtasks/);
   assert.match(dyn, /T1: research/);
   assert.match(dyn, /\[UNTRUSTED \(running subtasks\)\]/);
@@ -277,6 +278,52 @@ test("RECIPES static policy follows config; an explicit recipe keeps it visible"
     recipeDefs: [{ trigger: "/review", description: "Review the diff" }],
   }));
   assert.ok(explicit.systemPrompt.includes("orbloop_run_recipe"), "a user recipe is still usable with auto-learning off");
+});
+
+test("autonomous prompt only advertises surfaces its toolset actually allows", () => {
+  const auto = prepareTurnPrompt(baseInput({
+    isAutonomous: true,
+    autonomousToolNames: AUTONOMOUS_TOOL_NAMES,
+    recipeDefs: [{ trigger: "/review", description: "Review the diff" }],
+    skillInstaller: { buildSkillIndex: () => "\n## Available Skills\n- docx" },
+  }));
+  const sp = auto.systemPrompt;
+  for (const forbidden of [
+    "orbloop_write", "orbloop_edit", "orbloop_bash", "orbloop_plan_tasks",
+    "orbloop_update_todo", "orbloop_finish_task", "orbloop_delegate",
+    "orbloop_poll", "orbloop_subtasks", "orbloop_run_recipe", "orbloop_load_skill",
+  ]) {
+    assert.equal(sp.includes(forbidden), false, `autonomous prompt must not advertise ${forbidden}`);
+  }
+  for (const allowed of ["orbloop_read", "orbloop_git", "orbloop_notify", "orbloop_websearch"]) {
+    assert.ok(sp.includes(allowed), `autonomous prompt should guide ${allowed}`);
+  }
+  assert.ok(sp.includes("You are running AUTONOMOUSLY"));
+  assert.ok(!sp.includes("ASKING THE USER"));
+  assert.ok(!auto.messages[0].content.includes("Available Recipes"), "autonomous mode cannot run recipes");
+  assert.ok(!auto.messages[0].content.includes("Available Skills"), "autonomous mode cannot load skills");
+});
+
+test("read-only session omits edit/plan/delegate/recipe instructions and the ask directive", () => {
+  const ro = prepareTurnPrompt(baseInput({
+    readOnly: true,
+    askEnabled: true,
+    recipeDefs: [{ trigger: "/review", description: "Review the diff" }],
+    skillInstaller: { buildSkillIndex: () => "\n## Available Skills\n- docx" },
+  }));
+  const sp = ro.systemPrompt;
+  for (const forbidden of [
+    "orbloop_write", "orbloop_edit", "orbloop_bash", "orbloop_plan_tasks",
+    "orbloop_update_todo", "orbloop_finish_task", "orbloop_delegate",
+    "orbloop_poll", "orbloop_subtasks", "orbloop_run_recipe", "orbloop_curl",
+    "ASKING THE USER",
+  ]) {
+    assert.equal(sp.includes(forbidden), false, `read-only prompt must not advertise ${forbidden}`);
+  }
+  assert.ok(sp.includes("This session is read-only"));
+  assert.ok(sp.includes("orbloop_load_skill"), "load_skill is part of the read-only toolset");
+  assert.ok(ro.messages[0].content.includes("## Available Skills"));
+  assert.ok(!ro.messages[0].content.includes("Available Recipes"));
 });
 
 test("text-only history is not re-listed; multimodal recent messages get a text hint", () => {

@@ -48,7 +48,7 @@ import { normalizePermissionMode } from "./security/permission-mode.js";
 import { VERSION } from "./version.js";
 import { setSecurityPathsConfig, setSelectedWorkspace, getSelectedWorkspace, getWorkspaceRoot, isInsideWorkspace, isAllowedOutsideWrite, isSystemWriteBlocked } from "./security/paths.js";
 import { setInjectionMode } from "./security/injection-guard.js";
-import { isHeadlessToolAllowed, enableReadOnlyToolset } from "./security/headless-policy.js";
+import { isHeadlessToolAllowed, isReadOnlyToolsetLocked, enableReadOnlyToolset } from "./security/headless-policy.js";
 import { A, agentBadge, renderAgentPanel as renderAgentPanelFor, renderToolInBox, renderToolOutBox, renderTodoPanel, renderStatusBar } from "./tui/render.js";
 import { sanitizeToolOutput } from "./tools/output.js";
 import { createPermissionAsker, type PermissionDecision } from "./security/permission-ask.js";
@@ -629,6 +629,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     dynamicBudgetChars: DYNAMIC_PROMPT_BUDGET_CHARS,
     recipeDefs,
     wasResumed: runtimeState.resumeNoticePending,
+    readOnly: isReadOnlyToolsetLocked(),
     emitEngine: (ev) => emitEngine(ev as EngineEvent),
   });
   runtimeState.activeGoal = prepared.activeGoal;
