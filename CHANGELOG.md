@@ -46,6 +46,7 @@ All notable changes to OrbLoop Agent. Dates are local (Asia/Shanghai).
 
 - **六处改写**（`src/runtime/prompt.ts`）：`WHAT YOU ARE` 的第二句 `Be proactive, practical, and results-oriented.` 整句换成 `Act on what the request already settles; ask about what it leaves open.`；`TRUST & DATA` 之后新增一段无标题散文——两条规则冲突时取更具体的那条，规则边界不清时取更窄的解读并说明取的是哪一种；`COMMUNICATION` 开头新增四段散文（连成句子而不是列清单、一次把要问的缺口问全、收尾落在请求本身已经暗含的下一步、被问「你是谁 / 你能做什么」时从提示词前两行作答），原有 6 条 bullet 一条不删；`PERMISSIONS` 末尾加一行「动工作区外的路径、或跑一条不确定是否还在工作区内的命令，先用一行说清是哪条路径和为什么，再动手」；`DELEGATION` 末尾加一行「六轮、约两分钟、不写文件不跑 shell」。`ASKING THE USER` 段与 `TRUST_DATA_RULE` 一字未动，也没有新增任何 `==== 标题 ====` 段头。
 - 顺序说明：源码与渲染顺序里 `PERMISSIONS` 都在 `TRUST & DATA` 之前，所以第 2 条那段无标题散文落在 `TRUST & DATA` 之后、`AUTONOMOUS MODE`/`ASKING THE USER` 之前；既有段顺序未动（重排版是 issue #53 的事）。
+- **三处补写**（同文件，第 1 次真实自述观察之后）：自我介绍那一段整体重写——先说什么是什么，再说这个会话**做不到**什么、再说能做什么（边界以环境块为准），然后才是能接的活（限定本轮工具面与模式），收尾给一件具体能立刻做的事；禁止用能力清单开场、禁止讲自我故事。`COMMUNICATION` 增一段「把查过的、推断的、没查的分开说，别把三者说成一个样子」。`PERMISSIONS` 末尾增一行「不可逆或敏感动作（发布、打 tag、删数据、碰凭据）只在用户要求时做；请求含糊就先问再动」。同样没有新增段头、没有 em dash、原有 6 条 bullet 一条不删。
 
 ### 修复 / Fixed
 
@@ -67,7 +68,7 @@ All notable changes to OrbLoop Agent. Dates are local (Asia/Shanghai).
 - `tests2/prompt-module.test.ts`：plain 用例原本断言 `You are "Agent One" (id: sess-1).`，按本次需求改为断言「单实例没有 ROLE 段」——这是行为按需求改变，**不是为变绿放宽**；另新增 2 条钉住日期串绝不进入身份、`ORBLOOP_ROLE` persona 仍注入 ROLE 段、悬空分组成员不注入。
 - `tests2/fixtures/turn-prompt-golden.json` 在实例名这一轮**未改动**：golden 的 plain/second/autonomous 三个场景本来就是单实例且没有实例名，ROLE 段从未出现，逐字节比对仍通过；`<REPO>`/`<HOME>` 两个路径占位符与跨平台归一规则不变。提示词改写那一轮按需求重录（见下一条），不是放宽断言。
 - 门禁（2026-12-28，本机 Windows 实测）：typecheck（`src` + `tsconfig.tests.json`）、`tests2` **687 / 687 pass / 0 skip / 0 fail**、legacy **15 / 15**、desktop **10 / 10**、coverage **85.70% lines / 76.73% branches / 86.35% functions**（67 个模块 gate 全过，`prompt.ts` 99.19/85.53/100、`session/control.ts` 84.54/57.14/100、`util/error-report.ts` 100/96.92/100、`repl.ts` 72.94/76.87/90.47）、mutation **11/11**、soak **20/20 + 14/14**、`audit:imports` 0、`dead:check` 0、`audit:catches` 1、`audit:any` 463/61、`audit:prod` 0。Linux 侧由 PR 的 CI job 实测（本次新增 8 条用例全部跨平台，无 Windows-only 断言）。
-- 提示词改写与两个事实修复的复测（2026-12-29，本机 Windows）：typecheck、`audit:imports` 0、`dead:check` 0、`audit:catches` 1、`audit:any` 463/61、`audit:prod` 0；`tests2` **687 / 687**、legacy **15 / 15**、desktop **10 / 10**；coverage **85.70% lines / 76.71% branches / 86.35% functions**（67 个模块 gate 全过）、mutation **11/11**（`prompt golden drift` 的锚点 `- THINK first: …` 未动、仍唯一）；`eval:prompt-live --dry-run` **11/11 OK**，工具面仍是 **38 / 11 / 17**。golden 用 `UPDATE_PROMPT_FIXTURE=1` 重录一版：与旧文件逐字段比对，差异只有本次六处新增/替换行（plain/first/second 各 66→79 行、autonomous 41→53 行），`messages`、动态块与其它字段零差异，占位符仍只有 `<REPO>`/`<HOME>`。既有测试期望值一条未放宽。
+- 提示词改写与两个事实修复的复测（2026-12-29，本机 Windows）：typecheck、`audit:imports` 0、`dead:check` 0、`audit:catches` 1、`audit:any` 463/61、`audit:prod` 0；`tests2` **687 / 687**、legacy **15 / 15**、desktop **10 / 10**；coverage **85.70% lines / 76.71% branches / 86.35% functions**（67 个模块 gate 全过）、mutation **11/11**（`prompt golden drift` 的锚点 `- THINK first: …` 未动、仍唯一）；`eval:prompt-live --dry-run` **11/11 OK**，工具面仍是 **38 / 11 / 17**。golden 用 `UPDATE_PROMPT_FIXTURE=1` 重录两版：第一版（六处）与旧文件逐字段比对只有那六处（plain/first/second 66→79 行、autonomous 41→53 行）；第二版（三处补写）与第一版比对也只有那三处（79→82 行、autonomous 53→56 行）。两次都核过 `messages`、动态块与其它字段零差异，占位符仍只有 `<REPO>`/`<HOME>`。既有测试期望值一条未放宽。
 
 ## [1.25.12] — 2026-12-28
 
