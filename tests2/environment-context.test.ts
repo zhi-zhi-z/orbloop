@@ -374,3 +374,10 @@ test("queryLoop injects the block as its own message, replaces it on change, and
     cleanupTempDir(HOME, "environment-context");
   }
 });
+
+test("explicit readOnly override renders a read-only boundary without a global latch", () => {
+  const ro = buildEnvironmentContext("ask", { readOnly: true }).text;
+  assert.equal(field(ro, "read_only_session"), "yes");
+  assert.match(field(ro, "read_only_toolset"), /orbloop:read/);
+  assert.match(field(ro, "read_only_toolset"), /orbloop:load_skill/);
+});

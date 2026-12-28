@@ -40,6 +40,7 @@
     "test:coverage": "c8 --reporter=text --reporter=json-summary --reporter=html --reports-dir=coverage tsx tests2/run-all.ts && node scripts/check-coverage.mjs",
     "test:mutation": "node scripts/security-mutation-check.mjs",
     "test:smoke": "tsx tests2/smoke-multi.ts && tsx tests2/smoke-groups.ts",
+    "eval:prompt-live": "tsx tests2/prompt-live-eval.ts",
     "desktop": "node desktop/server.mjs --open",
     "desktop:web": "node desktop/server.mjs --open",
     "desktop:electron": "node desktop/launch-electron.mjs",

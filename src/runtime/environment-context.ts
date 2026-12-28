@@ -101,7 +101,7 @@ function networkProfile(): "cn" | "global" {
  * `permissionMode` is passed in because the mode lives on runtime state, but
  * its normalization/auto-approval rules come from security/permission-mode.ts.
  */
-function collectEnvironmentFacts(permissionMode: unknown): EnvironmentFacts {
+function collectEnvironmentFacts(permissionMode: unknown, opts: { readOnly?: boolean } = {}): EnvironmentFacts {
   const mode = normalizePermissionMode(permissionMode);
   const selected = getSelectedWorkspace();
   return {
@@ -116,7 +116,9 @@ function collectEnvironmentFacts(permissionMode: unknown): EnvironmentFacts {
     extraRoots: uniqCanonical(getAllowedWriteRoots()),
     writeRoots: selected ? uniqCanonical([selected]) : [],
     scratchRoots: uniqCanonical(getScratchWorkspacePaths()),
-    readOnlySession: isReadOnlyToolsetLocked(),
+    // The latch is process-wide; an explicit override lets the live-eval
+    // harness render the read-only boundary without toggling a global latch.
+    readOnlySession: opts.readOnly ?? isReadOnlyToolsetLocked(),
     readOnlyTools: [...READ_ONLY_TOOL_FQNS].sort(),
     secretReadsAllowed: isSecretReadAllowed(),
     protectedWriteSegments: [...PROTECTED_WRITE_SEGMENTS],
@@ -180,12 +182,12 @@ function environmentContextHash(text: string): string {
 }
 
 /** Build the block + its content hash for the current runtime state. */
-export function buildEnvironmentContext(permissionMode: unknown): {
+export function buildEnvironmentContext(permissionMode: unknown, opts: { readOnly?: boolean } = {}): {
   text: string;
   hash: string;
   facts: EnvironmentFacts;
 } {
-  const facts = collectEnvironmentFacts(permissionMode);
+  const facts = collectEnvironmentFacts(permissionMode, opts);
   const text = renderEnvironmentContext(facts);
   return { text, hash: environmentContextHash(text), facts };
 }
