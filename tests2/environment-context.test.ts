@@ -213,6 +213,28 @@ test("block is generated from guard facts and states the permission mode", () =>
   }
 });
 
+test("path / python / network facts are explicit; the global profile drops China mirror hints", () => {
+  const previous = process.env["ORBLOOP_NETWORK_PROFILE"];
+  try {
+    delete process.env["ORBLOOP_NETWORK_PROFILE"];
+    const cn = buildEnvironmentContext("ask").text;
+    assert.equal(field(cn, "path_style"), process.platform === "win32" ? "windows" : "posix");
+    assert.equal(field(cn, "python_command"), process.platform === "win32" ? "python" : "python3");
+    assert.equal(field(cn, "network_profile"), "cn");
+    assert.match(cn, /^network_hints: .*npmmirror/m);
+    assert.equal(cn.includes("ghproxy"), false, "no hard-coded third-party proxy in the prompt facts");
+
+    process.env["ORBLOOP_NETWORK_PROFILE"] = "global";
+    const global = buildEnvironmentContext("ask").text;
+    assert.equal(field(global, "network_profile"), "global");
+    assert.equal(global.includes("network_hints"), false);
+    assert.equal(global.includes("npmmirror"), false);
+  } finally {
+    if (previous === undefined) delete process.env["ORBLOOP_NETWORK_PROFILE"];
+    else process.env["ORBLOOP_NETWORK_PROFILE"] = previous;
+  }
+});
+
 test("workspace matrix: every rendered verdict matches guardRead/guardWrite", async () => {
   setSecurityPathsConfig({ workspaceRoot: WS, allowedWritePaths: [EXTRA] });
   setSelectedWorkspace(WS);

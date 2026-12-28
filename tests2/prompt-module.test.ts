@@ -7,12 +7,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { prepareTurnPrompt } from "../src/runtime/prompt.js";
+import { AUTONOMOUS_TOOL_FQNS, AUTONOMOUS_TOOL_NAMES } from "../src/runtime/autonomy.js";
 import { TRUNCATED_MARK } from "../src/session/prompt-budget.js";
 
 const NOW = new Date(2026, 11, 19, 12, 34, 56); // local time, deterministic
 const NOW_STR = "2026-12-19 12:34:56 Sat";
-const TOOL_DEFS = [{ fqn: "orbloop:read", description: "Read a text file" }];
-
 function baseInput(overrides: Record<string, any> = {}): any {
   return {
     input: "hello world",
@@ -36,7 +35,6 @@ function baseInput(overrides: Record<string, any> = {}): any {
     myGroupContext: null,
     groups: { getGroup: () => null, groupPurpose: () => "" },
     groupPolicy: { allowViewOthers: true, allowMessageOthers: true },
-    toolDefs: TOOL_DEFS,
     autonomousToolNames: "orbloop_read",
     dynamicBudgetChars: 6000,
     emitEngine: () => {},
@@ -48,8 +46,10 @@ function baseInput(overrides: Record<string, any> = {}): any {
 test("plain turn: stable prefix, goal anchor, dynamic time, message order, prefix hash", () => {
   const res = prepareTurnPrompt(baseInput());
   assert.ok(res.systemPrompt.startsWith("You are OrbLoop"));
-  assert.ok(res.systemPrompt.includes("## Available Tools"));
-  assert.ok(res.systemPrompt.includes("- orbloop:read: Read a text file"));
+  assert.ok(res.systemPrompt.includes("TRUST & DATA"));
+  assert.ok(!res.systemPrompt.includes("## Available Tools"), "tool schemas are the single source of tool names/descriptions");
+  assert.ok(!res.systemPrompt.includes("NETWORK IN CHINA"), "network guidance moved to environment facts");
+  assert.ok(!res.systemPrompt.includes("WINDOWS NOTES"), "platform guidance moved to environment facts");
   assert.ok(res.systemPrompt.includes("CURRENT GOAL"));
   assert.ok(res.systemPrompt.includes("hello world"));
   assert.ok(res.systemPrompt.includes('You are "Agent One" (id: sess-1).'));
@@ -140,15 +140,22 @@ test("group/lead turn: role, group context, inbox surfacing, memory, failures, s
   assert.match(dyn, /Group Context/);
   assert.match(dyn, /Member Two \(id: sess-2\) \[idle\]/);
   assert.match(dyn, /Messaging agents outside your group is BLOCKED/);
+  assert.match(dyn, /orbloop_send_message/);
+  assert.match(dyn, /orbloop_group_report/);
+  assert.ok(!/orbloop:(send_message|group_report|notify|ask)/.test(dyn), "group instructions use schema names");
   assert.ok(!sp.includes("ASKING THE USER"), "autonomous turn has no ask directive");
   assert.match(dyn, /## Relevant Memories/);
   assert.match(dyn, /prefers tea/);
   assert.match(dyn, /\[PREFER: newer\]/);
+  assert.match(dyn, /\[UNTRUSTED \(memory\)\]/);
   assert.match(dyn, /## Failed Strategies/);
   assert.match(dyn, /Avoid: infinite retries/);
+  assert.match(dyn, /\[UNTRUSTED \(failed strategies\)\]/);
   assert.match(dyn, /## Skills/);
+  assert.match(dyn, /\[UNTRUSTED \(skill index\)\]/);
   assert.match(dyn, /## Running Subtasks/);
   assert.match(dyn, /T1: research/);
+  assert.match(dyn, /\[UNTRUSTED \(running subtasks\)\]/);
   assert.match(dyn, /## Incoming Messages/);
   assert.match(dyn, /\[task\] \[Member Two@pc\] TASK: build it/);
   assert.match(dyn, /\[status\] \[Member Two@pc\] STATUS: half/);
@@ -157,6 +164,24 @@ test("group/lead turn: role, group context, inbox surfacing, memory, failures, s
   assert.deepEqual(events.map((e) => e.kind).sort(), ["status", "task"], "peer events emitted for visible messages only");
   assert.equal(res.messages[res.messages.length - 1].role, "system", "autonomous input is a system message");
   assert.ok(memCalls.includes("Avoid:"));
+});
+
+test("prompt tool references use the exposed schema names; autonomous list covers every allowed FQN", () => {
+  const res = prepareTurnPrompt(baseInput());
+  assert.equal(/orbloop:[a-z_]+/.test(res.systemPrompt), false, "system prompt must not mix FQN colon names with schema names");
+  assert.equal(/orbloop:[a-z_]+/.test(res.messages[0].content), false, "dynamic block must not mix FQN colon names with schema names");
+
+  const allowed = [...AUTONOMOUS_TOOL_FQNS]
+    .filter((fqn) => fqn.startsWith("orbloop:"))
+    .map((fqn) => fqn.replace(":", "_"))
+    .sort();
+  const announced = AUTONOMOUS_TOOL_NAMES.split(",").map((s) => s.trim()).sort();
+  assert.deepEqual(announced, allowed, "the autonomous directive list is derived from the actual allowed set");
+  for (const name of ["orbloop_find", "orbloop_view", "orbloop_git"]) {
+    assert.ok(announced.includes(name), `${name} is allowed and must be announced`);
+  }
+  const auto = prepareTurnPrompt(baseInput({ isAutonomous: true, autonomousToolNames: AUTONOMOUS_TOOL_NAMES }));
+  assert.ok(auto.systemPrompt.includes(`ONLY use these tools: ${AUTONOMOUS_TOOL_NAMES}.`));
 });
 
 test("dynamic budget truncation marks cuts, and inbox burst reports omitted older messages", () => {

@@ -18,6 +18,7 @@ import type { WakePeer } from "../coordination/auto-receipt.js";
 import { noteKind, noteWakes } from "../coordination/inbox.js";
 import { canWakeOnMessage, cycleDue, pruneHour } from "../coordination/autonomy-gate.js";
 import { groupSpendLastHour } from "../coordination/group-budget.js";
+import { EXTERNAL_PROMPT_MAX_CHARS, sanitizeExternal } from "../security/injection-guard.js";
 import { reportError } from "../util/error-report.js";
 
 export type AutonomyRunner = (input: string, opts?: { source?: "user" | "autonomous" }) => void;
@@ -67,10 +68,10 @@ export const AUTONOMOUS_TOOL_FQNS: ReadonlySet<string> = new Set([
 ]);
 
 /** Canonical names shown to the agent in the autonomous-mode directive. */
-export const AUTONOMOUS_TOOL_NAMES =
-  "orbloop_read, orbloop_ls, orbloop_search, orbloop_grep, " +
-  "orbloop_memory, orbloop_websearch, orbloop_webfetch, orbloop_notify, " +
-  "orbloop_send_message, orbloop_ask, orbloop_ask_user, orbloop_instances, orbloop_groups, orbloop_group_report";
+export const AUTONOMOUS_TOOL_NAMES = [...AUTONOMOUS_TOOL_FQNS]
+  .filter((fqn) => fqn.startsWith("orbloop:"))
+  .map((fqn) => fqn.replace(":", "_"))
+  .join(", ");
 
 function resolvePollMs(override?: number): number {
   if (typeof override === "number" && Number.isFinite(override) && override > 0) return override;
@@ -110,7 +111,10 @@ export function createAutonomyController(deps: AutonomyDeps): AutonomyController
   function buildAutonomyDirective(source: "message" | "patrol" | "always", notes: any[]): string {
     const isLead = state.services.myGroupContext?.role === "lead";
     const groupName = (() => { try { return groups.getGroup(state.services.myGroupContext!.groupId)?.name ?? ""; } catch { return ""; } })();
-    const noteLines = notes.map((m: any) => `- [${m.from.name}@${m.from.device}] ${String(m.text).slice(0, 200)}`).join("\n");
+    const rawNoteLines = notes.map((m: any) => `- [${m.from.name}@${m.from.device}] ${String(m.text).slice(0, 200)}`).join("\n");
+    const noteLines = rawNoteLines
+      ? sanitizeExternal(rawNoteLines, "peer messages", undefined, { maxChars: EXTERNAL_PROMPT_MAX_CHARS })
+      : "";
     const round = source === "message" ? "MESSAGE" : source === "patrol" ? "PATROL" : "AUTONOMOUS-CYCLE";
     const wakeNote =
       source === "message"
@@ -119,10 +123,10 @@ export function createAutonomyController(deps: AutonomyDeps): AutonomyController
           ? "现在到了定时巡检时间。"
           : "现在是自主循环的自检时刻。";
     const reportRule = isLead
-      ? "发现需要用户注意的紧急事项时，直接调用 orbloop:notify（附简洁标题+内容）弹出桌面通知，用户会立刻看到。"
-      : "向你的主代理通过 orbloop:send_message 或 orbloop:ask 汇报进展与发现；若情况紧急且主代理不可达，可调用 orbloop:notify 直接提醒用户。";
+      ? "发现需要用户注意的紧急事项时，直接调用 orbloop_notify（附简洁标题+内容）弹出桌面通知，用户会立刻看到。"
+      : "向你的主代理通过 orbloop_send_message 或 orbloop_ask 汇报进展与发现；若情况紧急且主代理不可达，可调用 orbloop_notify 直接提醒用户。";
     const protocolRule = isLead
-      ? "- 组内消息分型：kind=task 派活、result 收交付、status 仅进度（不唤醒）、chat 不要发。整轮完成必须调用 orbloop:group_report 一次，作为收口。"
+      ? "- 组内消息分型：kind=task 派活、result 收交付、status 仅进度（不唤醒）、chat 不要发。整轮完成必须调用 orbloop_group_report 一次，作为收口。"
       : "- 组内消息分型：用 kind=result 回交付，status 仅进度（不唤醒）；不要发 chat。";
     return `[自主运行 ${round}]
 ${wakeNote}
@@ -131,7 +135,7 @@ ${noteLines ? `需要处理的新消息：\n${noteLines}` : "当前没有新消�
 当前处于自主运行模式：你只能使用以下工具：${AUTONOMOUS_TOOL_NAMES}。
 禁止写文件、编辑文件、执行 bash 或任何改变系统状态的操作（消息与通知除外）。
 需要用户澄清或做决定时，可调用 orbloop_ask_user 向用户提问——若用户未立即查看，你会在其会话列表亮起小红点等待作答，最迟 10 分钟超时；超时或取消后请基于已有信息按最佳判断继续。
-若任务需要超出此范围的能力，调用 orbloop:notify 请用户手动处理。
+若任务需要超出此范围的能力，调用 orbloop_notify 请用户手动处理。
 ${reportRule}
 ${protocolRule}
 若没有可执行的工作，简述当前现状后停止，不得空转或循环。`;
@@ -166,7 +170,7 @@ ${protocolRule}
         state.groupReportCalledThisTurn = false;
         state.services.lastAutoAt = now;
         state.services.autonomyTurnTimes = gate.pruneHour([...state.services.autonomyTurnTimes, now], now);
-        try { state.services.autonomyRunner("[FINALIZE] 组员都已空闲，但你还没有收口。调用 orbloop:group_report 一次，用一段话汇报结果与交付物路径；不要发进度消息。", { source: "autonomous" }); } catch  (e){ /* never break */  reportError("runtime.autonomy", e); }
+        try { state.services.autonomyRunner("[FINALIZE] 组员都已空闲，但你还没有收口。调用 orbloop_group_report 一次，用一段话汇报结果与交付物路径；不要发进度消息。", { source: "autonomous" }); } catch  (e){ /* never break */  reportError("runtime.autonomy", e); }
         return;
       }
     }

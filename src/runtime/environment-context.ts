@@ -42,6 +42,15 @@ export interface EnvironmentFacts {
   cwd: string;
   platform: NodeJS.Platform;
   shell: string;
+  /** Path spelling the host shell accepts. */
+  pathStyle: "windows" | "posix";
+  /** The interpreter name this platform normally exposes (Windows: python). */
+  pythonCommand: "python" | "python3";
+  /**
+   * "cn" keeps the mirror hints for the primary audience; set
+   * ORBLOOP_NETWORK_PROFILE=global to omit them on other networks.
+   */
+  networkProfile: "cn" | "global";
   permissionMode: PermissionMode;
   /** Read set: the project root (desanitization/read root). */
   readRoots: string[];
@@ -82,6 +91,11 @@ function shellLabel(): string {
   return process.env["SHELL"] || "/bin/sh";
 }
 
+function networkProfile(): "cn" | "global" {
+  const raw = (process.env["ORBLOOP_NETWORK_PROFILE"] ?? "").trim().toLowerCase();
+  return raw === "global" || raw === "intl" || raw === "off" ? "global" : "cn";
+}
+
 /**
  * Collect the facts the guards actually enforce, calling their own accessors.
  * `permissionMode` is passed in because the mode lives on runtime state, but
@@ -94,6 +108,9 @@ function collectEnvironmentFacts(permissionMode: unknown): EnvironmentFacts {
     cwd: resolve(process.cwd()),
     platform: process.platform,
     shell: shellLabel(),
+    pathStyle: process.platform === "win32" ? "windows" : "posix",
+    pythonCommand: process.platform === "win32" ? "python" : "python3",
+    networkProfile: networkProfile(),
     permissionMode: mode,
     readRoots: uniqCanonical([getWorkspaceRoot()]),
     extraRoots: uniqCanonical(getAllowedWriteRoots()),
@@ -126,6 +143,12 @@ function renderEnvironmentContext(facts: EnvironmentFacts): string {
     `cwd: ${facts.cwd}`,
     `platform: ${facts.platform}`,
     `shell: ${facts.shell}`,
+    `path_style: ${facts.pathStyle}`,
+    `python_command: ${facts.pythonCommand}`,
+    `network_profile: ${facts.networkProfile}`,
+    ...(facts.networkProfile === "cn"
+      ? ["network_hints: in China, try mirrors first: npm --registry=https://registry.npmmirror.com; pip -i https://pypi.tuna.tsinghua.edu.cn/simple; for GitHub use your configured proxy/mirror; websearch has a Bing fallback. Switch quickly when a request stalls."]
+      : []),
     `permission_mode: ${facts.permissionMode}`,
     `read_root: ${list(facts.readRoots)}`,
     `extra_roots: ${facts.extraRoots.length > 0 ? `${facts.extraRoots.join(", ")} (readable AND writable)` : "none"}`,

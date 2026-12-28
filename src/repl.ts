@@ -615,7 +615,6 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     myGroupContext: runtimeState.services.myGroupContext,
     groups,
     groupPolicy: currentGroupPolicy(),
-    toolDefs: builtinTools,
     autonomousToolNames: AUTONOMOUS_TOOL_NAMES,
     dynamicBudgetChars: DYNAMIC_PROMPT_BUDGET_CHARS,
     emitEngine: (ev) => emitEngine(ev as EngineEvent),

@@ -8,6 +8,7 @@
 // =============================================================================
 
 process.env.ORBLOOP_TEST = "1";
+process.env.ORBLOOP_NETWORK_PROFILE = "cn"; // golden locks the default profile's facts
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -68,7 +69,9 @@ function normalizeWithRoots(
   for (const r of roots) out = replaceRootPath(out, r.value, r.placeholder);
   return out
     .replace(/^platform: .*$/gm, "platform: <PLATFORM>")
-    .replace(/^shell: .*$/gm, "shell: <SHELL>");
+    .replace(/^shell: .*$/gm, "shell: <SHELL>")
+    .replace(/^path_style: .*$/gm, "path_style: <PATH_STYLE>")
+    .replace(/^python_command: .*$/gm, "python_command: <PYTHON>");
 }
 
 function normalizeContent(content: string): string {
