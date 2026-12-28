@@ -22,7 +22,10 @@ import { TranscriptWriter } from "../src/session/transcript.js";
 import { resumeSession } from "../src/session/resume.js";
 
 const TURNS = Math.max(1, Math.min(2000, parseInt(process.env.ORBLOOP_SOAK_TURNS ?? "120", 10) || 120));
-const CTX_WIN = Math.max(4_000, parseInt(process.env.ORBLOOP_SOAK_CTX_WIN ?? "12000", 10) || 12_000);
+// Keep the simulated window tight enough that the 0.85 compression gate is
+// exercised after the static prompt was trimmed (at 12k the 60-turn CI soak
+// stayed below the gate; 11k still reaches it and keeps the soak meaningful).
+const CTX_WIN = Math.max(4_000, parseInt(process.env.ORBLOOP_SOAK_CTX_WIN ?? "11000", 10) || 11_000);
 const TOOL_OUTPUT_CHARS = 1_200;
 const WARMUP_TURNS = Math.min(10, Math.floor(TURNS / 4));
 const HOME = mkdtempSync(join(tmpdir(), "ouro-soak-"));
