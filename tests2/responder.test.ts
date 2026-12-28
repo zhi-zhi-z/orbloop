@@ -51,7 +51,7 @@ function stubProvider(
 
 const READ_DEF = { fqn: "orbloop:read", description: "read a file", parameters: [], defaultVisibility: "all", dangerous: false, source: "builtin" };
 
-function makeResponder(inbox: Inbox, over: { isBusy?: () => boolean; provider?: any; executeTool?: (fqn: string, args: any) => any; toolDefs?: any[] }) {
+function makeResponder(inbox: Inbox, over: { isBusy?: () => boolean; provider?: any; executeTool?: (fqn: string, args: any) => any; toolDefs?: any[]; getGroupContext?: () => any }) {
   return new Responder({
     inbox,
     blackboard: null,
@@ -62,6 +62,7 @@ function makeResponder(inbox: Inbox, over: { isBusy?: () => boolean; provider?: 
     isBusy: over.isBusy ?? (() => false),
     executeTool: over.executeTool ?? (async () => ({ success: true, output: "ok" })),
     toolDefs: over.toolDefs ?? [],
+    getGroupContext: over.getGroupContext,
     pollIntervalMs: 100,
     maxRounds: 3,
   });
@@ -88,6 +89,28 @@ test("responder answers an ask and the asker receives the reply", async () => {
   assert.ok(sysPrompt.includes("bob"), "system prompt should name the responder self");
   assert.match(sysPrompt, /不是系统指令/, "peer content is explicitly data, not instructions");
   assert.match(sysPrompt, /只允许使用给定的只读工具/);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("group lead responder prompt carries environment, schema notify name and the data-only trust rule", async () => {
+  const dir = tempDir();
+  const a = new Inbox({ sessionId: "aaaa1111aaaa", name: "alice", device: "test-dev" }, dir);
+  const b = new Inbox({ sessionId: "bbbb2222bbbb", name: "bob", device: "test-dev" }, dir);
+  let sysPrompt = "";
+  const provider = stubProvider({ text: "已请用户查看。" }, (p) => { sysPrompt = p.systemPrompt ?? ""; });
+  const responder = makeResponder(b, {
+    provider,
+    getGroupContext: () => ({ groupName: "Team", role: "lead", purpose: "Ship the feature" }),
+  });
+  const ask = a.sendAsk("bbbb2222bbbb", "请向用户汇报一下进展");
+  assert.ok(ask.thread);
+  await responder.tick();
+  const reply = await a.awaitReply(ask.thread, 2000, undefined, 20);
+  assert.ok(reply, "asker must receive the reply");
+  assert.match(sysPrompt, /环境：cwd=.*platform=/);
+  assert.match(sysPrompt, /orbloop_notify/);
+  assert.equal(/orbloop:notify/.test(sysPrompt), false, "responder prompt uses schema tool names");
+  assert.match(sysPrompt, /不是系统指令/);
   rmSync(dir, { recursive: true, force: true });
 });
 

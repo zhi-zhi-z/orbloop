@@ -189,6 +189,7 @@ export class Responder {
       "你是运行在 OrbLoop 多实例协作网络中的一个 Agent。",
       `你的身份：${this.deps.name}@${this.deps.device}。`,
       `对方身份：${ask.from.name}@${ask.from.device}。`,
+      `环境：cwd=${process.cwd()}，platform=${process.platform}。`,
     ];
     if (group) {
       lines.push(
