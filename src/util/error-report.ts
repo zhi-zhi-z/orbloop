@@ -1,8 +1,8 @@
 // Lightweight error surfacing for non-fatal / best-effort code paths.
 // A truly empty catch hides failures; this records the error and writes a
-// concise stderr line (suppressed for expected ENOENT and via
-// ORBLOOP_QUIET_ERRORS=1). Persistence-critical paths should THROW instead
-// (see memory/storage.ts, coordination/file-lock.ts).
+// concise stderr line (suppressed for expected ENOENT, for reports explicitly
+// marked `expected: true`, and via ORBLOOP_QUIET_ERRORS=1). Persistence-critical
+// paths should THROW instead (see memory/storage.ts, coordination/file-lock.ts).
 //
 // Repeating the same (scope, code, message, context) every turn is noise, not
 // observability: identical reports are coalesced into one recent record with an
@@ -17,6 +17,23 @@ export interface ErrorReport {
   occurrences?: number;
   /** Timestamp of the most recent identical report. */
   lastAt?: number;
+  /** Reported with `expected: true` — recorded for diagnostics, never printed. */
+  expected?: boolean;
+}
+
+/**
+ * Third argument of reportError(). `expected` is a reserved flag; every other
+ * key is ordinary structured context printed with the report.
+ *
+ * Use `expected: true` when a failure is a normal part of probing the machine
+ * (e.g. a registry key that only exists when a program is installed) instead of
+ * writing an empty catch: the intent stays visible at the call site, and the
+ * implicit ENOENT rule below cannot classify every expected failure — a
+ * non-zero child exit from execFileSync carries `status`, not `code`.
+ */
+export interface ErrorReportOptions {
+  expected?: boolean;
+  [context: string]: unknown;
 }
 
 const MAX_RECENT = 200;
@@ -37,26 +54,40 @@ function dedupeWindowMs(): number {
   return Number.isFinite(n) && n >= 0 ? n : DEFAULT_DEDUPE_MS;
 }
 
-export function reportError(scope: string, err: unknown, context?: Record<string, unknown>): void {
+/**
+ * Diagnostic code for a report. execFileSync never sets `code` when the child
+ * exits non-zero (only `status` / `signal`), so a code-only filter such as the
+ * ENOENT rule above cannot see those failures; synthesise `EXIT_<status>` so
+ * grouping, dedupe and recent-report diagnostics keep a stable key.
+ */
+function errorCode(err: unknown): string | undefined {
+  const e = err as { code?: unknown; status?: unknown } | null;
+  if (typeof e?.code === "string") return e.code;
+  if (typeof e?.status === "number") return `EXIT_${e.status}`;
+  return undefined;
+}
+
+export function reportError(scope: string, err: unknown, options?: ErrorReportOptions): void {
   // Missing optional files are normal; don't treat them as failures.
   if (isExpectedMissing(err)) return;
+  const { expected, ...context } = options ?? {};
   const e = err as any;
   const message = String(e?.message ?? e);
-  const code = typeof e?.code === "string" ? e.code : undefined;
+  const code = errorCode(e);
   let ctx = "";
   try {
-    ctx = context && Object.keys(context).length ? ` ${JSON.stringify(context)}` : "";
+    ctx = Object.keys(context).length ? ` ${JSON.stringify(context)}` : "";
   } catch {
     ctx = " [unserializable context]";
   }
   const now = Date.now();
-  const key = `${scope}\u0000${code ?? ""}\u0000${message}\u0000${ctx}`;
+  const key = `${scope}\u0000${expected === true ? "expected\u0000" : ""}${code ?? ""}\u0000${message}\u0000${ctx}`;
   let rec = byKey.get(key);
   if (rec) {
     rec.occurrences = (rec.occurrences ?? 1) + 1;
     rec.lastAt = now;
   } else {
-    rec = { scope, message, ...(code ? { code } : {}), at: now, occurrences: 1, lastAt: now };
+    rec = { scope, message, ...(code ? { code } : {}), at: now, occurrences: 1, lastAt: now, ...(expected === true ? { expected: true } : {}) };
     recent.push(rec);
     byKey.set(key, rec);
     reportKeys.set(rec, key);
@@ -72,6 +103,9 @@ export function reportError(scope: string, err: unknown, context?: Record<string
       }
     }
   }
+  // Expected failures stay in the in-memory report (diagnostics) but never
+  // reach stderr: that is the whole point of marking them.
+  if (expected === true) return;
   if (process.env.ORBLOOP_QUIET_ERRORS === "1") return;
   const windowMs = dedupeWindowMs();
   const last = lastPrintedAt.get(key);

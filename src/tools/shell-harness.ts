@@ -83,35 +83,81 @@ function isSystemDir(dir: string): boolean {
  */
 function registryGitRoots(): string[] {
   if (_registryRoots !== null) return _registryRoots;
+  _registryRoots = scanGitRegistryRoots();
+  return _registryRoots;
+}
+
+/** The three keys a Git for Windows installer may write `InstallPath` to. */
+export const GIT_REGISTRY_KEYS = [
+  "HKLM\\SOFTWARE\\GitForWindows",
+  "HKLM\\SOFTWARE\\WOW6432Node\\GitForWindows",
+  "HKCU\\SOFTWARE\\GitForWindows",
+] as const;
+
+/**
+ * True when a failed `reg.exe query` means "this key is not on this machine".
+ *
+ * An absent key is the NORMAL case (most machines have no Git key, or a
+ * per-user one only), and v1.14 documented it as silent — so it is reported as
+ * `expected`, never as `[orbloop:error]`. It is a real predicate and not an
+ * empty catch so the rule stays visible where it is decided.
+ *
+ * `reg.exe` exits 1 for a missing key. `execFileSync` reports that as an Error
+ * carrying `status`/`signal` and NO `code`, which is why the generic ENOENT
+ * filter in reportError() cannot classify it. Anything else (a spawn failure
+ * other than ENOENT, a timeout kill, a non-Error throw) is a genuine anomaly
+ * and must still be surfaced.
+ */
+function isExpectedRegistryMiss(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: unknown; status?: unknown };
+  if (e.code === "ENOENT") return true;          // reg.exe itself is unavailable
+  return typeof e.status === "number";           // child exited non-zero: key absent
+}
+
+/** `InstallPath` value out of one `reg query … /v InstallPath` output. */
+function parseInstallPath(out: string): string | null {
+  const m = /REG_SZ\s+(.+)$/m.exec(out);
+  return m ? m[1].trim() || null : null;
+}
+
+export interface RegistryScanOptions {
+  /** Defaults to process.platform. */
+  platform?: NodeJS.Platform;
+  /** Defaults to %SystemRoot% / %WINDIR% / C:\Windows. */
+  sysRoot?: string;
+  existsFile?: (p: string) => boolean;
+  exec?: (file: string, args: string[]) => string;
+  keys?: readonly string[];
+}
+
+/**
+ * Scan the Git-for-Windows registry keys for `InstallPath` values (deduped,
+ * PATH-independent). IO is injectable so the silent-on-absent-key contract can
+ * be asserted on any runner, not only on Windows.
+ */
+export function scanGitRegistryRoots(opts: RegistryScanOptions = {}): string[] {
   const roots: string[] = [];
-  if (isWindows()) {
-    const sysRoot = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
-    const regExe = join(sysRoot, "System32", "reg.exe");
-    if (existsFile(regExe)) {
-      for (const key of [
-        "HKLM\\SOFTWARE\\GitForWindows",
-        "HKLM\\SOFTWARE\\WOW6432Node\\GitForWindows",
-        "HKCU\\SOFTWARE\\GitForWindows",
-      ]) {
-        try {
-          const out = execFileSync(regExe, ["query", key, "/v", "InstallPath"], {
-            encoding: "utf8",
-            timeout: 4000,
-            windowsHide: true,
-            stdio: ["ignore", "pipe", "ignore"],
-          });
-          const m = /REG_SZ\s+(.+)$/m.exec(out);
-          if (m) {
-            const r = m[1].trim();
-            if (r && !roots.includes(r)) roots.push(r);
-          }
-        } catch (e) {
-          // Key absent or reg.exe unavailable — keep scanning; surface for diagnostics (ENOENT is filtered).
-          reportError("tools.shell-harness", e); }
-      }
+  if ((opts.platform ?? process.platform) !== "win32") return roots;
+  const sysRoot = opts.sysRoot ?? process.env.SystemRoot ?? process.env.WINDIR ?? "C:\\Windows";
+  const regExe = join(sysRoot, "System32", "reg.exe");
+  const exists = opts.existsFile ?? existsFile;
+  if (!exists(regExe)) return roots;
+  const exec = opts.exec ?? ((file: string, args: string[]): string => execFileSync(file, args, {
+    encoding: "utf8",
+    timeout: 4000,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "ignore"],
+  }));
+  for (const key of opts.keys ?? GIT_REGISTRY_KEYS) {
+    try {
+      const r = parseInstallPath(exec(regExe, ["query", key, "/v", "InstallPath"]));
+      if (r && !roots.includes(r)) roots.push(r);
+    } catch (e) {
+      // Absent key = expected (see isExpectedRegistryMiss); real failures stay visible.
+      reportError("tools.shell-harness", e, { expected: isExpectedRegistryMiss(e), key });
     }
   }
-  _registryRoots = roots;
   return roots;
 }
 
