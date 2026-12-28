@@ -74,7 +74,6 @@ interface PermissionsConfig {
 interface AgentsConfig {
   dir: string;
   defaultCoordinator: string;
-  defaultWorkerBudget: BudgetSpec;
   defaultCoordinatorBudget: BudgetSpec;
 }
 

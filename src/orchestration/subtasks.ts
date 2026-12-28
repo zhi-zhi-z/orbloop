@@ -9,6 +9,13 @@ import { reportError } from "../util/error-report.js";
 
 import { randomUUID } from "node:crypto";
 
+// The numbers a delegated worker actually runs under. They live next to the loop
+// that enforces them — the only knobs are SubtaskRegistryDeps (per registry) and
+// SubtaskSpawnOpts.maxTurns (per ticket); nothing reads a budget object.
+const DEFAULT_WORKER_TIMEOUT_MS = 120_000; // ~2 minutes
+const DEFAULT_WORKER_MAX_TURNS = 6;
+const DEFAULT_WORKER_MAX_TOKENS = 2000;
+
 export interface SubtaskState {
   ticketId: string;
   task: string;
@@ -190,13 +197,13 @@ export class SubtaskRegistry {
     ticketMaxTurns?: number,
   ): Promise<void> {
     const provider = this.deps.provider();
-    const timeoutMs = this.deps.timeoutMs ?? 120_000;
+    const timeoutMs = this.deps.timeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
     const timer = setTimeout(() => {
       if (!control.cancelled) {
         try { control.ac.abort(); } catch  (__orbloopErr) { reportError("orchestration.subtasks", __orbloopErr);  /* already aborted */ }
       }
     }, timeoutMs);
-    const maxTurns = ticketMaxTurns ?? this.deps.maxTurns ?? 6;
+    const maxTurns = ticketMaxTurns ?? this.deps.maxTurns ?? DEFAULT_WORKER_MAX_TURNS;
     const signal = control.ac.signal;
 
     const tools = this.deps.buildWorkerTools();
@@ -229,7 +236,7 @@ export class SubtaskRegistry {
             messages,
             tools,
             temperature: 0.2,
-            maxTokens: this.deps.maxTokens ?? 2000,
+            maxTokens: this.deps.maxTokens ?? DEFAULT_WORKER_MAX_TOKENS,
             toolChoice: "auto",
             ...(model ? { model } : {}),
             signal,

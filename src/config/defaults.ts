@@ -4,7 +4,7 @@
 
 import type { OrbloopConfig } from "../types/config.js";
 import { dataPath } from "../data-home.js";
-import { DEFAULT_WORKER_BUDGET, DEFAULT_COORDINATOR_BUDGET } from "../types/budget.js";
+import { DEFAULT_COORDINATOR_BUDGET } from "../types/budget.js";
 
 export function getDefaults(): OrbloopConfig {
   return {
@@ -76,7 +76,6 @@ export function getDefaults(): OrbloopConfig {
     agents: {
       dir: "./.orbloop/agents/",
       defaultCoordinator: "coordinator",
-      defaultWorkerBudget: DEFAULT_WORKER_BUDGET,
       defaultCoordinatorBudget: DEFAULT_COORDINATOR_BUDGET,
     },
     storage: {

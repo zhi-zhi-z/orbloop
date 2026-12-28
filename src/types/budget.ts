@@ -49,14 +49,6 @@ export const DEFAULT_COORDINATOR_BUDGET: BudgetSpec = {
   maxFilesModified: 0, // Coordinator doesn't modify files
 };
 
-export const DEFAULT_WORKER_BUDGET: BudgetSpec = {
-  maxTurns: 20,
-  maxTokens: 100_000,
-  timeoutMs: 120_000, // 2 minutes
-  maxToolCalls: { "orbloop:bash": 10, "orbloop:write": 5 },
-  maxFilesModified: 10,
-};
-
 const DEFAULT_TOOL_AGENT_BUDGET: BudgetSpec = {
   maxTurns: 1,
   maxTokens: 10_000,
