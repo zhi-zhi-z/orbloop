@@ -13,9 +13,9 @@ process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import {
   buildEnvironmentContext,
   ENVIRONMENT_CONTEXT_OPEN,
@@ -31,6 +31,7 @@ import { guardRead, guardWrite } from "../src/tools/builtin-tools.js";
 import { permissionModeAutoAllow } from "../src/security/permission-mode.js";
 import { READ_ONLY_TOOL_FQNS } from "../src/security/headless-policy.js";
 import { cleanupTempDir } from "./helpers/test-cleanup.js";
+import { REPO_ROOT } from "./helpers/tsx-spawn.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-env-ctx-"));
 process.env.ORBLOOP_DATA_HOME = HOME;
@@ -380,4 +381,100 @@ test("explicit readOnly override renders a read-only boundary without a global l
   assert.equal(field(ro, "read_only_session"), "yes");
   assert.match(field(ro, "read_only_toolset"), /orbloop:read/);
   assert.match(field(ro, "read_only_toolset"), /orbloop:load_skill/);
+});
+
+// ---- the override is an eval-only seam ---------------------------------------
+//
+// `readOnly` exists so one process can render the normal / read-only / autonomous
+// boundaries for the live-eval harness. If production code passed it, the block
+// would state a boundary the guards do not enforce — exactly what the block-vs-
+// guard matrix above exists to prevent. So: production may call the builder, but
+// only without an override; tests2/prompt-live-eval.ts is the single allowed user.
+
+/** Every `.ts` file under `dir`, recursively (absolute paths). */
+function tsFilesUnder(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...tsFilesUnder(full));
+    else if (entry.isFile() && entry.name.endsWith(".ts")) out.push(full);
+  }
+  return out;
+}
+
+/** Raw text of the `(...)` argument list starting at `open`, ignoring parens in strings. */
+function readArguments(source: string, open: number): string | null {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = open; i < source.length; i++) {
+    const ch = source[i];
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+    else if (ch === "(") depth++;
+    else if (ch === ")" && --depth === 0) return source.slice(open + 1, i);
+  }
+  return null;
+}
+
+/** Call sites of `callee` (declarations skipped), each with its 1-based line and argument text. */
+function findCallSites(source: string, callee: string): Array<{ line: number; args: string }> {
+  const sites: Array<{ line: number; args: string }> = [];
+  const re = new RegExp(`\\b${callee}\\s*\\(`, "g");
+  for (let m = re.exec(source); m; m = re.exec(source)) {
+    const open = m.index + m[0].length - 1;
+    const args = readArguments(source, open);
+    if (args === null) continue;
+    const isDeclaration = /function\s+$/.test(source.slice(Math.max(0, m.index - 20), m.index));
+    if (!isDeclaration) sites.push({ line: source.slice(0, m.index).split("\n").length, args });
+    re.lastIndex = open + args.length + 2;
+  }
+  return sites;
+}
+
+test("production never passes the readOnly override; only the live-eval harness may", () => {
+  const offenders: string[] = [];
+  const prodSites: string[] = [];
+  for (const file of tsFilesUnder(join(REPO_ROOT, "src"))) {
+    const rel = relative(REPO_ROOT, file).replace(/\\/g, "/");
+    const source = readFileSync(file, "utf-8");
+    for (const callee of ["buildEnvironmentContext", "collectEnvironmentFacts"]) {
+      for (const site of findCallSites(source, callee)) {
+        prodSites.push(`${rel}:${site.line}`);
+        if (/\breadOnly\b/.test(site.args)) {
+          offenders.push(`${rel}:${site.line} → ${callee}(${site.args.trim().replace(/\s+/g, " ")})`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    [
+      "production passes a readOnly override to the environment block builder.",
+      "The block must derive read_only_session from the process latch, otherwise it can",
+      "claim a boundary the guards do not enforce (see the block-vs-guard matrix above).",
+      "Only tests2/prompt-live-eval.ts may override it. Violating call sites:",
+      ...offenders.map((o) => `  ${o}`),
+    ].join("\n"),
+  );
+
+  // Keep the scan honest: it must actually see the production call site...
+  assert.ok(
+    prodSites.some((s) => s.startsWith("src/repl.ts:")),
+    `source scan found no buildEnvironmentContext call in src/repl.ts (found: ${prodSites.join(", ") || "none"})`,
+  );
+  // ...and the harness must still be the one place that uses the seam, or the
+  // override would be dead code that production could later pick up unnoticed.
+  const harnessSites = findCallSites(
+    readFileSync(join(REPO_ROOT, "tests2/prompt-live-eval.ts"), "utf-8"),
+    "buildEnvironmentContext",
+  );
+  assert.ok(
+    harnessSites.some((s) => /\breadOnly\b/.test(s.args)),
+    "tests2/prompt-live-eval.ts no longer passes a readOnly override to buildEnvironmentContext",
+  );
 });
