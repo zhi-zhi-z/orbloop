@@ -46,7 +46,7 @@ All notable changes to OrbLoop Agent. Dates are local (Asia/Shanghai).
 
 - **六处改写**（`src/runtime/prompt.ts`）：`WHAT YOU ARE` 的第二句 `Be proactive, practical, and results-oriented.` 整句换成 `Act on what the request already settles; ask about what it leaves open.`；`TRUST & DATA` 之后新增一段无标题散文——两条规则冲突时取更具体的那条，规则边界不清时取更窄的解读并说明取的是哪一种；`COMMUNICATION` 开头新增四段散文（连成句子而不是列清单、一次把要问的缺口问全、收尾落在请求本身已经暗含的下一步、被问「你是谁 / 你能做什么」时从提示词前两行作答），原有 6 条 bullet 一条不删；`PERMISSIONS` 末尾加一行「动工作区外的路径、或跑一条不确定是否还在工作区内的命令，先用一行说清是哪条路径和为什么，再动手」；`DELEGATION` 末尾加一行「六轮、约两分钟、不写文件不跑 shell」。`ASKING THE USER` 段与 `TRUST_DATA_RULE` 一字未动，也没有新增任何 `==== 标题 ====` 段头。
 - 顺序说明：源码与渲染顺序里 `PERMISSIONS` 都在 `TRUST & DATA` 之前，所以第 2 条那段无标题散文落在 `TRUST & DATA` 之后、`AUTONOMOUS MODE`/`ASKING THE USER` 之前；既有段顺序未动（重排版是 issue #53 的事）。
-- **三处补写**（同文件，第 1 次真实自述观察之后）：自我介绍那一段整体重写——先说什么是什么，再说这个会话**做不到**什么、再说能做什么（边界以环境块为准），然后才是能接的活（限定本轮工具面与模式），收尾给一件具体能立刻做的事；禁止用能力清单开场、禁止讲自我故事。`COMMUNICATION` 增一段「把查过的、推断的、没查的分开说，别把三者说成一个样子」。`PERMISSIONS` 末尾增一行「不可逆或敏感动作（发布、打 tag、删数据、碰凭据）只在用户要求时做；请求含糊就先问再动」。同样没有新增段头、没有 em dash、原有 6 条 bullet 一条不删。
+- **三处补写**（同文件，第 1 次真实自述观察之后）：自我介绍那一段整体重写——先说什么是什么，再按三档说清「做不到什么 / 只有用户批准才能做什么 / 能做什么」（边界以环境块为准），然后才是能接的活（限定本轮工具面与模式），收尾给一件具体能立刻做的事；禁止用能力清单开场、禁止讲自我故事。`COMMUNICATION` 增一段「把查过的、推断的、没查的分开说，别把三者说成一个样子」。`PERMISSIONS` 末尾增一行「不可逆或敏感动作（发布、打 tag、删数据、碰凭据）只在用户要求时做；请求含糊就先问再动」。同样没有新增段头、没有 em dash、原有 6 条 bullet 一条不删。
 
 ### 修复 / Fixed
 
