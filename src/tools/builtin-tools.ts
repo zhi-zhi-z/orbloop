@@ -1004,7 +1004,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
     execute: async () => ({ success: false, output: "", error: "Memory system not initialized." }) },
 
   // ---- orbloop:delegate (placeholder — execute set by repl.ts) ----
-  { fqn: "orbloop:delegate", description: "Delegate an independent subtask to an isolated background worker. Returns a ticket ID. Continue your main work; check results with orbloop_poll or orbloop_subtasks. Workers default to read-only tools and cannot write outside the workspace.", parameters: [{ name: "task", type: T, required: true, description: "The subtask to complete" }, { name: "tools", type: T, required: false, description: "Optional extra tool FQNs to give the worker (comma-separated)" }], defaultVisibility: "Coordinator", dangerous: false, source: "builtin",
+  { fqn: "orbloop:delegate", description: "Delegate an independent subtask to an isolated background worker. Returns a ticket ID. Continue your main work; check results with orbloop_poll or orbloop_subtasks. Workers are read-only — no file writes, no shell — and cannot ask you any question, so delegate searching, reading and summarizing, and do the rest yourself.", parameters: [{ name: "task", type: T, required: true, description: "The subtask to complete" }, { name: "tools", type: T, required: false, description: "Optional extra tool FQNs to give the worker (comma-separated); read-only tools only — write or shell access cannot be granted" }], defaultVisibility: "Coordinator", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Delegate system not initialized." }) },
 
   // ---- orbloop:poll (placeholder — execute set by repl.ts) ----
