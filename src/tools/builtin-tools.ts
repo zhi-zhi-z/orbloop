@@ -774,8 +774,8 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
     } },
 
   // ---- orbloop:webfetch ----
-  { fqn: "orbloop:webfetch", description: "Fetch a web page and extract readable text (strips HTML, JS, CSS). Works on any URL. IMPORTANT: never retry the same URL twice — if it fails or returns nothing, move on.", parameters: [
-    { name: "url", type: T, required: true, description: "Web page URL. Do NOT call again with the same URL." },
+  { fqn: "orbloop:webfetch", description: "Fetch a web page and extract readable text (strips HTML, JS, CSS). Works on any URL. On failure or empty result, retry once if the failure looks transient, then move on or try orbloop_curl.", parameters: [
+    { name: "url", type: T, required: true, description: "Web page URL" },
   ], defaultVisibility: "Worker", dangerous: false, source: "builtin",
     execute: async (a: any) => {
       const url = a.url as string;
@@ -931,15 +931,15 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
     } },
 
   // ---- orbloop:ask (placeholder — execute set by repl.ts) ----
-  { fqn: "orbloop:ask", description: "Ask another running OrbLoop instance a question and BLOCK until it replies (up to 120s). Get session ids from orbloop:instances. Use when another agent likely already has the data or answer you need — ask instead of re-doing the work. On timeout, continue with what you have or ask the user; do NOT retry the same instance in a loop.", parameters: [
-    { name: "target", type: T, required: true, description: "Target instance session id (from orbloop:instances)" },
+  { fqn: "orbloop:ask", description: "Ask another running OrbLoop instance a question and BLOCK until it replies (up to 120s). Get session ids from orbloop_instances. Use when another agent likely already has the data or answer you need — ask instead of re-doing the work. On timeout, continue with what you have or ask the user; do NOT retry the same instance in a loop.", parameters: [
+    { name: "target", type: T, required: true, description: "Target instance session id (from orbloop_instances)" },
     { name: "question", type: T, required: true, description: "The question to ask" },
   ], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Coordination system not initialized." }) },
 
   // ---- orbloop:send_message (placeholder — execute set by repl.ts) ----
-  { fqn: "orbloop:send_message", description: "Send a message to another running OrbLoop instance by session id. kind: task (assign work, wakes), result (delivered work, wakes), question (wakes), status (progress, does NOT wake), chat (social, does NOT wake). Default task. Get ids from orbloop:instances.", parameters: [
-    { name: "target", type: T, required: true, description: "Target instance session id (from orbloop:instances)" },
+  { fqn: "orbloop:send_message", description: "Send a message to another running OrbLoop instance by session id. kind: task (assign work, wakes), result (delivered work, wakes), question (wakes), status (progress, does NOT wake), chat (social, does NOT wake). Default task. Get ids from orbloop_instances.", parameters: [
+    { name: "target", type: T, required: true, description: "Target instance session id (from orbloop_instances)" },
     { name: "message", type: T, required: true, description: "Message text" },
     { name: "kind", type: T, required: false, description: "task (default), result, question, status, or chat" },
   ], defaultVisibility: "all", dangerous: false, source: "builtin",
@@ -954,7 +954,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
   // ---- orbloop:group_inspect (placeholder — execute set by repl.ts) ----
   // dangerous:true → the existing permission modal always asks before cross-group read.
   { fqn: "orbloop:group_inspect", description: "Read another agent group's manifest (members, roles, purpose) and bounded transcript excerpts of its members. Requires user approval — this is the approved channel for cross-group read access.", parameters: [
-    { name: "groupId", type: T, required: true, description: "Target group id (from orbloop:groups)" },
+    { name: "groupId", type: T, required: true, description: "Target group id (from orbloop_groups)" },
   ], defaultVisibility: "all", dangerous: true, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Group system not initialized." }) },
 
@@ -964,7 +964,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
 
   // ---- orbloop:load_skill (placeholder — execute set by repl.ts) ----
   { fqn: "orbloop:load_skill", description: "Load skill instructions. Short skills return in full; long SKILL.md returns in 20k-char chunks and the output tells you the next offset to request.", parameters: [
-    { name: "skill_name", type: T, required: true, description: "Skill: docx, pdf, xlsx, pptx" },
+    { name: "skill_name", type: T, required: true, description: "Skill name from Available Skills" },
     { name: "offset", type: N, required: false, description: "Character offset for long skills (from the previous chunk's next offset)" },
     { name: "limit", type: N, required: false, description: "Max chars for this chunk (default 20000, max 20000)" },
   ], defaultVisibility: "all", dangerous: false, source: "builtin",
@@ -975,7 +975,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
     execute: async () => ({ success: false, output: "", error: "Memory system not initialized." }) },
 
   // ---- orbloop:plan_tasks (placeholder — execute set by repl.ts) ----
-  { fqn: "orbloop:plan_tasks", description: "BEFORE starting any multi-step task, call this to create a structured plan. Each item tracked as pending→in_progress→completed.", parameters: [{ name: "tasks", type: T, required: true, description: "JSON array: [{\"content\":\"task desc\",\"id\":1},...]" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+  { fqn: "orbloop:plan_tasks", description: "For complex tasks (3+ steps), create a structured plan; each item is tracked as pending→in_progress→completed. Simple tasks do not need a plan.", parameters: [{ name: "tasks", type: T, required: true, description: "JSON array: [{\"content\":\"task desc\",\"id\":1},...]" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Todo system not initialized." }) },
 
   // ---- orbloop:finish_task (coordinator-only; handled inline by queryLoop) ----
@@ -1004,11 +1004,11 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
     execute: async () => ({ success: false, output: "", error: "Memory system not initialized." }) },
 
   // ---- orbloop:delegate (placeholder — execute set by repl.ts) ----
-  { fqn: "orbloop:delegate", description: "Delegate an independent subtask to an isolated background worker. Returns a ticket ID. Continue your main work; check results with orbloop:poll or orbloop:subtasks. Workers default to read-only tools and cannot write outside the workspace.", parameters: [{ name: "task", type: T, required: true, description: "The subtask to complete" }, { name: "tools", type: T, required: false, description: "Optional extra tool FQNs to give the worker (comma-separated)" }], defaultVisibility: "Coordinator", dangerous: false, source: "builtin",
+  { fqn: "orbloop:delegate", description: "Delegate an independent subtask to an isolated background worker. Returns a ticket ID. Continue your main work; check results with orbloop_poll or orbloop_subtasks. Workers default to read-only tools and cannot write outside the workspace.", parameters: [{ name: "task", type: T, required: true, description: "The subtask to complete" }, { name: "tools", type: T, required: false, description: "Optional extra tool FQNs to give the worker (comma-separated)" }], defaultVisibility: "Coordinator", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Delegate system not initialized." }) },
 
   // ---- orbloop:poll (placeholder — execute set by repl.ts) ----
-  { fqn: "orbloop:poll", description: "Check the status of a delegated subtask by ticket ID. Returns the result when completed.", parameters: [{ name: "ticketId", type: T, required: true, description: "Ticket ID from orbloop:delegate" }], defaultVisibility: "all", dangerous: false, source: "builtin",
+  { fqn: "orbloop:poll", description: "Check the status of a delegated subtask by ticket ID. Returns the result when completed.", parameters: [{ name: "ticketId", type: T, required: true, description: "Ticket ID from orbloop_delegate" }], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Delegate system not initialized." }) },
 
   // ---- orbloop:subtasks (placeholder — execute set by repl.ts) ----
@@ -1016,7 +1016,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
     execute: async () => ({ success: false, output: "", error: "Delegate system not initialized." }) },
 
   // ---- orbloop:run_recipe (placeholder — execute set by repl.ts) ----
-  { fqn: "orbloop:run_recipe", description: "Run a saved recipe (reusable workflow) by trigger. If a recipe's description matches the current task, use it instead of doing everything manually. Returns the recipe's step results and final output.", parameters: [{ name: "recipe", type: T, required: true, description: "Recipe trigger, e.g. /research" }, { name: "args", type: T, required: false, description: "Optional JSON object of input args, e.g. {\"target\":\"...\"}" }], defaultVisibility: "Coordinator", dangerous: false, source: "builtin",
+  { fqn: "orbloop:run_recipe", description: "Run a saved recipe (reusable workflow) by trigger. If a listed recipe's description matches the current task, use it instead of doing everything manually. Returns the recipe's step results and final output.", parameters: [{ name: "recipe", type: T, required: true, description: "Recipe trigger, e.g. /research" }, { name: "args", type: T, required: false, description: "Optional JSON object of input args, e.g. {\"target\":\"...\"}" }], defaultVisibility: "Coordinator", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Recipe system not initialized." }) },
 
   // ---- orbloop:ask_user (placeholder — execute set by repl.ts) ----
@@ -1025,7 +1025,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
   // answering returns to the model as the tool result. If the user isn't looking,
   // a WeChat-style red dot lights in the session list and the call waits (10-min
   // timeout backstop). Both interactive AND autonomous turns may call it.
-  { fqn: "orbloop:ask_user", description: "当你需要用户澄清、做决定，或提供任何你不知道的信息/文件/偏好时，必须调用本工具阻塞等待其作答——这是唯一正式的『向用户提问』方式。绝不能只在回复里写个问题然后结束本轮：那只是一条普通消息，用户不会收到任何提示、你也永远拿不到答案。本工具与 read/edit 同级、随时可调，无需用户先开口。调用后本回合挂起：桌面弹出问题卡片（一次最多 4 题，每题可点选项或直接输入自定义答案）；若用户此刻不在，会在会话列表你的名字旁亮起小红点提醒，你继续等待；最迟 10 分钟超时。答案经工具结果返回，收到后据此继续；超时或被取消时会返回说明，按最佳判断推进即可。调用示例 questions={\"questions\":[{\"id\":\"q1\",\"question\":\"方案A还是方案B？\",\"options\":[\"A\",\"B\"]}]}（id 可省略自动 q1..q4，options 可省略=该题纯自由输入）。注意：本工具是问用户本人；若只是要给其他代理实例发消息，请用 orbloop:ask，不要混淆。", parameters: [
+  { fqn: "orbloop:ask_user", description: "当你需要用户澄清、做决定，或提供任何你不知道的信息/文件/偏好时，必须调用本工具阻塞等待其作答——这是唯一正式的『向用户提问』方式。绝不能只在回复里写个问题然后结束本轮：那只是一条普通消息，用户不会收到任何提示、你也永远拿不到答案。本工具与 read/edit 同级、随时可调，无需用户先开口。调用后本回合挂起：桌面弹出问题卡片（一次最多 4 题，每题可点选项或直接输入自定义答案）；若用户此刻不在，会在会话列表你的名字旁亮起小红点提醒，你继续等待；最迟 10 分钟超时。答案经工具结果返回，收到后据此继续；超时或被取消时会返回说明，按最佳判断推进即可。调用示例 questions={\"questions\":[{\"id\":\"q1\",\"question\":\"方案A还是方案B？\",\"options\":[\"A\",\"B\"]}]}（id 可省略自动 q1..q4，options 可省略=该题纯自由输入）。注意：本工具是问用户本人；若只是要给其他代理实例发消息，请用 orbloop_ask，不要混淆。", parameters: [
     { name: "questions", type: "object", required: true, description: "问题集合，JSON 形如 {\"questions\":[{\"id\":\"q1\",\"question\":\"你想问什么？\",\"options\":[\"选项A\",\"选项B\"]}]}。id 可省略（自动 q1..q4）；options 可省略表示该题只允许自由输入。一次 1–4 题。" },
     { name: "context", type: "object", required: false, description: "可选：给用户看的背景说明（当前在做的事 / 为什么需要回答），帮助用户作答。" },
   ], defaultVisibility: "all", dangerous: false, source: "builtin",

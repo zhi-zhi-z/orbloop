@@ -82,6 +82,7 @@ RULES:
   orbloop_write, orbloop_bash, orbloop_run_recipe, orbloop_delegate). Omit the
   tools field if the step needs none.
 - name should be a short phrase the user might type, e.g. "调研技术话题".
+- Never copy API keys, tokens, passwords, or other secrets from the transcript into a recipe; redact them.
 - At most 5 recipes.`;
 
 // ---- Parsing ---------------------------------------------------------------
