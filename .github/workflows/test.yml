@@ -14,8 +14,8 @@ concurrency:
 
 jobs:
   test:
-    # Windows primary job: full coverage gates now run on every PR/push (moved
-    # from nightly-only); mutation + 500-turn soak remain nightly.
+    # Windows primary job: full coverage gates and the mutation checks now run on
+    # every PR/push (moved from nightly-only); only the 500-turn soak stays nightly.
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -65,6 +65,11 @@ jobs:
           ORBLOOP_SOAK_GROUP_CYCLES: "20"
           ORBLOOP_SOAK_REPORT: soak-report.json
           ORBLOOP_SOAK_GROUP_REPORT: soak-groups-report.json
+      # Security-invariant mutation checks (~12s). Running them here, not just in
+      # the 03:00 soak, is what makes a rotted anchor fail on the PR that caused
+      # it: a missing/ambiguous anchor or a mutant that survives is red on push.
+      # Windows-only: the anchors are source text, identical on both platforms.
+      - run: npm run test:mutation
       - uses: actions/upload-artifact@v7
         if: always()
         with:
