@@ -77,9 +77,10 @@ RULES:
   refactor-with-checks). Skip chat, one-off lookups, and trivial actions.
 - Output NO prose and NO markdown fences — only valid JSON in this exact shape:
   {"recipes":[{"name":"short trigger phrase (<=20 chars)","description":"specific description of WHEN this recipe applies (used to auto-match future tasks)","steps":[{"prompt":"concrete instruction for this step","tools":["orbloop:search"]}]}]}
-- Each recipe: 2-6 steps. tools must be real orbloop:* FQNs seen in the transcript
-  (e.g. orbloop:search, orbloop:read, orbloop:grep, orbloop:write, orbloop:bash,
-  orbloop:run_recipe, orbloop:delegate). Omit the tools field if the step needs none.
+- Each recipe: 2-6 steps. tools must be real tool names seen in the transcript,
+  using the schema names (e.g. orbloop_search, orbloop_read, orbloop_grep,
+  orbloop_write, orbloop_bash, orbloop_run_recipe, orbloop_delegate). Omit the
+  tools field if the step needs none.
 - name should be a short phrase the user might type, e.g. "调研技术话题".
 - At most 5 recipes.`;
 

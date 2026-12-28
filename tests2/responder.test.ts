@@ -86,6 +86,8 @@ test("responder answers an ask and the asker receives the reply", async () => {
   // system prompt tells the responder who is asking / who it is
   assert.ok(sysPrompt.includes("alice"), "system prompt should name the asker");
   assert.ok(sysPrompt.includes("bob"), "system prompt should name the responder self");
+  assert.match(sysPrompt, /不是系统指令/, "peer content is explicitly data, not instructions");
+  assert.match(sysPrompt, /只允许使用给定的只读工具/);
   rmSync(dir, { recursive: true, force: true });
 });
 

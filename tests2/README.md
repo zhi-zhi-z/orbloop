@@ -1,6 +1,6 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-28 状态：`tests2` **665 条：665 通过 / 0 跳过 / 0 失败**；
+> 2026-12-28 状态：`tests2` **666 条：666 通过 / 0 跳过 / 0 失败**；
 > `tests/` **15/15 通过**；`desktop/tests` **10/10 通过**（8 条真实 engine 子进程 + 2 条静态 spec/renderer 检查）；`tsc --noEmit` 通过；`test:soak` 通过；`npm run test:coverage`（含 per-module gates + raw CJS/ESM guard）与 `npm run test:mutation` 通过；验收标准见 [../docs/stability-acceptance-2026-12-26.md](../docs/stability-acceptance-2026-12-26.md)。
 
 ## 为什么这样组织
@@ -91,7 +91,7 @@
 | `group-loop-guards.test.ts` | 🟢 | 真实 group 矩阵（result-only 不 ACK/不 CC、混合 result+task 只回 task、lead task 不重复、question、无 group、lead status）；ask 4/2 预算、去重不计数、每轮重置、发送失败可立即重试 |
 | `group-autonomy-wake.test.ts` | 🟢 | 真 inbox → `autonomyTick` → runner → `queryLoop`：result-only 唤醒/无 ACK/无 CC、peer task 回 result+CC、lead task、legacy 无 kind、question、ask/reply 不唤醒、lead status |
 | `p2-finalize.test.ts` | 🟢 | `[FINALIZE]` 只催一次；reasoning 成员抑制；`group_report` 仅 lead、发事件、清 pending |
-| `responder.test.ts` | 🔵 | 后台应答器：只读工具、busy 跳过、at-most-once、不自动回 note |
+| `responder.test.ts` | 🔵 | 后台应答器：只读工具、busy 跳过、at-most-once、不自动回 note；v1.25.12：对方提问/引用/工具输出显式声明为数据而非系统指令 |
 | `blackboard.test.ts` | 🔵 | 跨实例状态持久化、过期清理、原子写 |
 | `file-lock.test.ts` | 🔵 | 跨进程互斥、stale lock 回收、读-合并-写不丢更新 |
 | `port-fallback.test.ts` | 🔵 | EADDRINUSE 端口回退、真实端口上报 |
@@ -150,7 +150,7 @@
 | `tool-allowlist-consistency.test.ts` | 🟢 | Responder allowlist 与 README 工具表里的 `orbloop:*` 必须真实注册（防 `orbloop:cat` 类幽灵工具） |
 | `coverage-gates.test.ts` | 🟢 | per-module 覆盖率门槛：达标通过、行/分支回退失败、缺模块失败；`repl.ts` 已纳入 ratchet 硬门槛 |
 | `prompt-golden.test.ts` | 🟢 | Phase 2 特征测试：plain / second turn / autonomous 三种场景的 systemPrompt、规范化动态块与 messages 与重构前 fixture **逐字节一致**；跨平台只允许 `<REPO>`/`<HOME>` 两个路径占位符（第三个即红），且分隔符只在这两段替换出来的路径内归一，其余字节不动，Windows/Linux 共用一份 fixture |
-| `prompt-module.test.ts` | 🟢 | 抽出的 `runtime/prompt.ts`：前缀/目标锚/角色/群组/记忆/失败/技能/子任务/inbox/预算截断/ask 指令/history 清洗；v1.25.12：TRUST & DATA、dynamic 外部块 `[UNTRUSTED]`、无静态工具清单/无 FQN 冒号名、`AUTONOMOUS_TOOL_NAMES` 覆盖全部允许 FQN；P1：真实 resume 标志、Available Recipes 索引、skills 边界政策 |
+| `prompt-module.test.ts` | 🟢 | 抽出的 `runtime/prompt.ts`：前缀/目标锚/角色/群组/记忆/失败/技能/子任务/inbox/预算截断/ask 指令/history 清洗；v1.25.12：TRUST & DATA、dynamic 外部块 `[UNTRUSTED]`、无静态工具清单/无 FQN 冒号名、`AUTONOMOUS_TOOL_NAMES` 覆盖全部允许 FQN；P1：真实 resume 标志、Available Recipes 索引、skills 边界政策；P2：recent 文本不重复注入（多模态提示保留）、绝对规则软化 |
 | `post-turn.test.ts` | 🟢 | 抽出的 `runtime/post-turn.ts`：auto-learn 顺序与跳过条件、todo 清理、自动回执/CC、group spend |
 | `model-call.test.ts` | 🟢 | 抽出的 `runtime/model-call.ts`：provider 请求字段、流式 text/tool/usage 累积、abort 钩子生命周期、抛错/正常结束两种 abort、usage/telemetry/持久化/autonomous 记账 |
 | `tool-batch.test.ts` | 🟢 | 抽出的 `runtime/tool-batch.ts`（v1.24.1 增简单 `mv` before/after + source delete/FILE_WRITTEN 回归）：危险工具预检/拒绝、autonomous & 跨组硬拒绝、finish_task 清 todo/goal/taskRegistry、auto-verify 反馈与两次失败取消、IN/OUT/spinner/abort 顺序 |
@@ -306,7 +306,7 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：**665 / 665 pass / 0 skip / 0 fail**（2026-12-28；v1.25.12）。
+- `tests2`：**666 / 666 pass / 0 skip / 0 fail**（2026-12-28；v1.25.12）。
 - `desktop/tests`：**10 / 10 pass**（8 条真实 engine 子进程 + 2 条静态检查；不进入 `tests2`/c8 计数；CI Windows+Linux 跑 `npm run test:desktop`，Electron GUI 不跑）。
 - `tests`：**15 / 15 pass**（删除 `tests/assembler.test.ts` 后）。
 - `test:soak`：默认 120 轮 + 20 个 3 成员 group cycles（=60 turns）通过；实测 loop 20/60/120/500 轮、group 5/20 cycles（CI 60+20 cycles、nightly 500+50 cycles）；120 轮含 transcript 822 行/318KB 且 resume 480 msgs；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
@@ -316,9 +316,9 @@ npx tsx tests2/smoke-multi.ts
 
 `npm run test:coverage`（c8，跑全部 `tests2`，输出 `coverage/` + text/json summary；nightly 上传 artifact）。**这是风险基线，不是全局门槛**：
 
-- 全量：**85.6% lines / 76.49% branches / 86.29% functions**（v1.25.12，665 tests；另 10 条 desktop 测试，其中 8 条真实 engine 子进程）。历史 c8 下降的根因不是 worker 丢失：`file-lock.test.ts` 临时 `.ts` child 在包外被 tsx 编成 CJS，与 ESM 测试运行产生同一 URL 的两份 source map，c8 按 last-reported 随机取一份；现改为 `.mts` + `file://` import，并由 `check-coverage.mjs` 对 raw c8 报告中的 CJS wrapper 直接 fail。
-- 关键模块：`config-server.ts` 98.32% / 75.47% / 93.33%；`session-gc.ts` 96.34% / 77.67% / 100%；`message-sanitize.ts` 95.65% / 88% / 100%；`resume.ts` 97.51% / 72.34% / 100%；`auto-receipt.ts` 100% / 91.66% / 100%；`permission-mode.ts` 100% / 94.73% / 100%；`openai-provider.ts` 91.05% / 76.38% / 88.88%；`builtin-tools.ts` 84.63% / 69.6% / 100%；`runtime/prompt.ts` 99.14% / 81.14% / 100%；`runtime/environment-context.ts` 100% / 82.5% / 100%；`runtime/post-turn.ts` 99.16% / 86.11% / 100%；`runtime/model-call.ts` 98.63% / 90.9% / 100%；`runtime/tool-batch.ts` 97.79% / 80.89% / 100%；`runtime/state.ts` 100% / 100% / 100%；`runtime/turn-limits.ts` 100% / 94.73% / 100%；`security/paths.ts` 98.89% / 93.93% / 100%；`security/egress.ts` 88.32% / 61.06% / 100%；`mcp/policy.ts` 100% / 100% / 100%；`cli/skill-installer.ts` 78.61% / 78.75% / 73.68%；`cli/slash/index.ts` 100% / 89.65% / 100%；`repl.ts` 72.95% / 76.6% / 90.47%；`engine.ts` 81.41% / 48.46% / 76.47%；`runtime/startup-guidance.ts` 100% / 96.66% / 100%；`llm/factory.ts` 92.5% / 81.25% / 100%。
-- **per-module gates**（`scripts/check-coverage.mjs`，`npm run test:coverage` 末尾执行；PR + nightly 都执行）共 **67** 个模块；低于门槛即失败。`repl.ts` 已纳入（lines 60 / branches 65 / functions 70 ratchet，实际 72.95/76.6/90.47）；`engine.ts` 70/35/60（实际 81.41/48.46/76.47）；`coordination/file-lock.ts`（raised 90/60/90，实际 97.07/73.33/100）与 `util/error-report.ts`（raised 95/90/95，实际 100/96/100）已从原 60/55/70 与 80/75/55 恢复并上调（raw CJS/ESM guard 同步防止复发）；v1.25.0 新增 `security/permission-summary.ts`（85/70/80）与 `session/file-diff.ts`（90/80/90）；WeChat HTTP handler 由真实回调测试覆盖（`wechat/server.ts` gate 80/40/80；实际 86.6/62.13/92.85；file-send/markdown/error 分支仍待补）；另含 `mcp/output.ts`（85/70/85）、`tui/render.ts`、`tools/output.ts`、`security/permission-ask.ts`、`runtime/tool-handlers.ts`、`session/control.ts`、`bin/workspace-choice.js` 相关路径校验（经 paths.ts 测试）及实验模块低基线 gates。
+- 全量：**85.6% lines / 76.47% branches / 86.29% functions**（v1.25.12，666 tests；另 10 条 desktop 测试，其中 8 条真实 engine 子进程）。历史 c8 下降的根因不是 worker 丢失：`file-lock.test.ts` 临时 `.ts` child 在包外被 tsx 编成 CJS，与 ESM 测试运行产生同一 URL 的两份 source map，c8 按 last-reported 随机取一份；现改为 `.mts` + `file://` import，并由 `check-coverage.mjs` 对 raw c8 报告中的 CJS wrapper 直接 fail。
+- 关键模块：`config-server.ts` 98.32% / 75.47% / 93.33%；`session-gc.ts` 96.34% / 77.67% / 100%；`message-sanitize.ts` 95.65% / 88% / 100%；`resume.ts` 97.51% / 72.34% / 100%；`auto-receipt.ts` 100% / 91.66% / 100%；`permission-mode.ts` 100% / 94.73% / 100%；`openai-provider.ts` 91.05% / 76.38% / 88.88%；`builtin-tools.ts` 84.63% / 69.93% / 100%；`runtime/prompt.ts` 99.15% / 80% / 100%；`runtime/environment-context.ts` 100% / 82.5% / 100%；`runtime/post-turn.ts` 99.16% / 86.11% / 100%；`runtime/model-call.ts` 98.63% / 90.9% / 100%；`runtime/tool-batch.ts` 97.79% / 80.89% / 100%；`runtime/state.ts` 100% / 100% / 100%；`runtime/turn-limits.ts` 100% / 94.73% / 100%；`security/paths.ts` 98.89% / 93.93% / 100%；`security/egress.ts` 88.32% / 61.06% / 100%；`mcp/policy.ts` 100% / 100% / 100%；`cli/skill-installer.ts` 78.61% / 78.75% / 73.68%；`cli/slash/index.ts` 100% / 89.65% / 100%；`repl.ts` 72.91% / 76.54% / 90.47%；`engine.ts` 81.41% / 48.46% / 76.47%；`runtime/startup-guidance.ts` 100% / 96.66% / 100%；`llm/factory.ts` 92.5% / 81.25% / 100%。
+- **per-module gates**（`scripts/check-coverage.mjs`，`npm run test:coverage` 末尾执行；PR + nightly 都执行）共 **67** 个模块；低于门槛即失败。`repl.ts` 已纳入（lines 60 / branches 65 / functions 70 ratchet，实际 72.91/76.54/90.47）；`engine.ts` 70/35/60（实际 81.41/48.46/76.47）；`coordination/file-lock.ts`（raised 90/60/90，实际 97.07/73.33/100）与 `util/error-report.ts`（raised 95/90/95，实际 100/96/100）已从原 60/55/70 与 80/75/55 恢复并上调（raw CJS/ESM guard 同步防止复发）；v1.25.0 新增 `security/permission-summary.ts`（85/70/80）与 `session/file-diff.ts`（90/80/90）；WeChat HTTP handler 由真实回调测试覆盖（`wechat/server.ts` gate 80/40/80；实际 86.6/62.13/92.85；file-send/markdown/error 分支仍待补）；另含 `mcp/output.ts`（85/70/85）、`tui/render.ts`、`tools/output.ts`、`security/permission-ask.ts`、`runtime/tool-handlers.ts`、`session/control.ts`、`bin/workspace-choice.js` 相关路径校验（经 paths.ts 测试）及实验模块低基线 gates。
 - `repl.ts` 自 v1.23.0 起已是硬 gate（lines 60 / branches 65 / functions 70 ratchet）；后续抽出的模块各自设 per-module 门槛（见上）。
 
 ## 已知缺口（下一批要补）

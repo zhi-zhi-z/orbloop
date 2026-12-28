@@ -242,9 +242,17 @@ export function prepareTurnPrompt(input: TurnPromptInput): TurnPromptResult {
     } catch { groupSection = ""; }
     if (groupSection || inSection) coordinationSection = groupSection + inSection;
   } catch  (__orbloopErr) { reportError("runtime.prompt", __orbloopErr);  /* coordination must never break the loop */ }
-  // Ephemeral context summary from conversation history
-  const recentMsgs = conversationHistory.filter((m) => m.role === "user" || m.role === "assistant").slice(-6);
-  const contextNote = recentMsgs.length > 0 ? "\n## Recent Conversation (this session)\n" + recentMsgs.map((m) => `- ${m.role === "user" ? "◇ You" : "◆ Agent"}: ${slicePairSafe(textOf(m.content), 0, 120)}`).join("\n") : "";
+  // The full text history is already in messages; re-listing recent text here
+  // only duplicated tokens. Keep a text hint ONLY for multimodal messages
+  // (image blocks cannot be read from the text-only summary; the image itself
+  // stays in history for vision-capable models).
+  const recentMultimodal = conversationHistory
+    .filter((m) => (m.role === "user" || m.role === "assistant") && Array.isArray(m.content))
+    .slice(-6);
+  const contextNote = recentMultimodal.length > 0
+    ? "\n## Recent Multimodal Messages (this session; text history is already in the conversation)\n" +
+      recentMultimodal.map((m) => `- ${m.role === "user" ? "◇ You" : "◆ Agent"}: ${slicePairSafe(textOf(m.content), 0, 120)}`).join("\n")
+    : "";
 
   // Resume detection: if there's a large conversation history, ask if user wants to continue
   const wasResumed = input.wasResumed === true;
@@ -352,13 +360,12 @@ Report urgent findings per your role; if nothing actionable, state the situation
 - edit has 3 modes: mode="line" (startLine/endLine, safest for small changes), mode="string" (oldString exact), mode="whole" (replace entire file, use for weak models or large changes).
 - If you know the line number: edit(startLine=100, newString="replacement", mode="line").
 - If unsure of exact text and file is small: read it first, then edit(mode="whole", newString=fullNewContent).
-- NEVER use bash/python/sed — edit or write is easier and safer.
+- Prefer orbloop_write / orbloop_edit for file changes; use bash/python/sed for scripted transformations or builds only.
 - Use orbloop_bash for: running code, installing packages, compiling, git, scripts. NOT for editing files.
 - Use orbloop_search to FIND FILES: "where is login defined?" → search(pattern, path, glob).
 - Use orbloop_grep to FIND LINES in a known file/dir: "show errors in app.log" → grep(pattern, path, options).
 - Rule: if you know WHERE to look → use grep. If you need to FIND where → use search.
-- Use orbloop_webfetch to grab a web page's content. NEVER retry the same URL twice.
-- If webfetch fails or returns empty, switch to orbloop_curl or try a different URL.
+- Use orbloop_webfetch for web pages; on failure retry once, then try orbloop_curl or a different URL.
 - Use orbloop_websearch to search the web. Try different keywords if results are poor.
 - Use orbloop_curl for raw HTTP requests.
 
@@ -371,8 +378,8 @@ For complex tasks (3+ steps):
 
 For simple tasks: just do it directly, no planning needed.
 ==================== SKILLS ====================
-Skills are extension packs installed under .orbloop/skills/ (project) and the user-level skills directory. Any installed skills are listed under "Available Skills" in the dynamic context.
-Load one with orbloop_load_skill(skill_name="<name>"). If the user asks for a file type or capability that no installed skill covers, explain what you would install and why, get the user's confirmation, then use the sanctioned /install flow (or ask the user to run /skills first). Do not silently download or install third-party skills.
+Skills are extension packs installed under .orbloop/skills/ (project) and the user-level skills directory; installed ones appear under "Available Skills" in the dynamic context.
+Load one with orbloop_load_skill(skill_name="<name>"). If no installed skill covers the request, explain what you would install and why, get the user's confirmation, then use the sanctioned /install flow (or /skills). Do not silently download or install third-party skills.
 
 ==================== DELEGATION (background subtasks) ====================
 For independent sub-tasks (research, gathering info, summarization) that can run
@@ -380,21 +387,19 @@ in parallel while you keep working, delegate them to a background worker:
   1. orbloop_delegate(task="<subtask>", tools="optional,extra,fqns") → returns a ticket ID.
   2. Keep doing your main work. Check results with orbloop_poll(ticketId="...") or orbloop_subtasks.
 Workers run in an isolated context, default to read-only tools, never ask the user,
-and time out after ~2 minutes.
+and time out after ~2 minutes by default (configurable).
 
 ==================== RECIPES ====================
 Recipes are reusable multi-step workflows saved as YAML under .orbloop/skills/workflows/.
-Available recipes are listed under "Available Recipes" in the dynamic context. When the user names a recipe trigger, or a listed recipe's description clearly matches the task, run it:
-  orbloop_run_recipe(recipe="<trigger>", args="{\"key\":\"value\"}")  → returns the recipe's step results + final output.
-Only run triggers listed there or explicitly given by the user. Recipe steps run as isolated workers and feed results forward.
-The user can browse recipes with / in the desktop input. Recipes may be auto-learned from complex tasks and session summaries when enabled in config; the user can manage them with /recipe.
+Available recipes are listed under "Available Recipes" in the dynamic context. When the user names a trigger or a listed description clearly matches the task, call:
+  orbloop_run_recipe(recipe="<trigger>", args="{\"key\":\"value\"}") → returns the step results + final output.
+Only run triggers listed there or explicitly given by the user; steps run as isolated workers and feed results forward. Users can browse with / and manage via /recipe; auto-learning follows config.
 
 ==================== COMMUNICATION ====================
 - Reply in the same language the user uses (Chinese → Chinese, English → English).
 - BEFORE calling a tool, briefly explain what you're about to do and why.
 - AFTER seeing a tool result, describe what happened and plan the next step.
 - Keep your explanations short but informative — one or two sentences is enough.
-- After tool results, say what happened and what's next.
 - If a tool fails, explain the error and try an alternative approach.
 - NEVER make up file contents or tool results. Call the tool.
 
@@ -409,7 +414,7 @@ If the user says stop, pause, rest, wait, or similar — STOP immediately. Ackno
 
   // The provider prefix is everything before history. Only the static prompt +
   // role + goal may live here; time, memory, inbox, group state, subtasks and
-  // the recent-conversation note go AFTER history so the prefix stays stable.
+  // the recent-multimodal hint go AFTER history so the prefix stays stable.
   const systemPrompt = `${staticPrefix}${roleSection}${goalSection}`;
   // The dynamic block has a HARD total char budget. Higher-priority sections
   // (group/inbox, resume warning, subtasks, memory) claim room first; anything
@@ -446,7 +451,7 @@ If the user says stop, pause, rest, wait, or similar — STOP immediately. Ackno
   // it must not be persisted into conversationHistory.
   const dynamicMsg = { role: "user", content: dynamicBlock };
   // Autonomous turns are injected as SYSTEM messages (not user) so they never
-  // render as a user bubble and stay out of the "Recent Conversation" context
+  // render as a user bubble and stay out of the recent-multimodal text hint
   // note — the desktop marks them with its own "⏰ 自主" notice via done.source.
   const messages: any[] = [...conversationHistory, dynamicMsg, inputMsg];
   const turnStartIdx = messages.length - 1; // this turn's first message (auto-learn)

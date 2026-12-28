@@ -55,6 +55,11 @@ test("plain turn: stable prefix, goal anchor, dynamic time, message order, prefi
   assert.ok(!res.systemPrompt.includes("GOLDEN RULE"), "skills must not be auto-installed without consent");
   assert.ok(res.systemPrompt.includes("Do not silently download or install third-party skills"));
   assert.ok(res.systemPrompt.includes("Available Recipes"));
+  assert.ok(!res.systemPrompt.includes("NEVER retry the same URL twice"));
+  assert.ok(!res.systemPrompt.includes("NEVER use bash/python/sed"));
+  assert.ok(res.systemPrompt.includes("on failure retry once, then try orbloop_curl"));
+  assert.ok(res.systemPrompt.includes("use bash/python/sed for scripted transformations or builds only"));
+  assert.ok(res.systemPrompt.includes("by default (configurable)"));
   assert.ok(res.systemPrompt.includes("CURRENT GOAL"));
   assert.ok(res.systemPrompt.includes("hello world"));
   assert.ok(res.systemPrompt.includes('You are "Agent One" (id: sess-1).'));
@@ -256,4 +261,27 @@ test("available recipes are indexed as untrusted dynamic data; no recipes means 
 
   const none = prepareTurnPrompt(baseInput());
   assert.ok(!none.messages[0].content.includes("Available Recipes"));
+});
+
+test("text-only history is not re-listed; multimodal recent messages get a text hint", () => {
+  const textRes = prepareTurnPrompt(baseInput({
+    input: "next",
+    conversationHistory: [{ role: "user", content: "u1" }, { role: "assistant", content: "a1" }],
+  }));
+  const textDyn = textRes.messages.find((m: any) => String(m.content).includes("DYNAMIC CONTEXT"));
+  assert.ok(!textDyn?.content.includes("Recent Conversation"));
+  assert.ok(!textDyn?.content.includes("Recent Multimodal"));
+
+  const blocks = [
+    { type: "text", text: "look at this" },
+    { type: "image", mediaType: "image/jpeg", data: "AAAA" },
+  ];
+  const mmRes = prepareTurnPrompt(baseInput({
+    input: "next",
+    conversationHistory: [{ role: "user", content: blocks }, { role: "assistant", content: "seen" }],
+  }));
+  const mmDyn = mmRes.messages.find((m: any) => String(m.content).includes("DYNAMIC CONTEXT"));
+  assert.match(mmDyn?.content, /Recent Multimodal Messages/);
+  assert.match(mmDyn?.content, /\[图片\]/);
+  assert.ok(mmRes.messages.some((m: any) => Array.isArray(m.content) && m.content.some((b: any) => b.type === "image")), "image block stays in history");
 });
