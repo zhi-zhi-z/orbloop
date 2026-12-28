@@ -58,7 +58,8 @@ test("plain turn: stable prefix, goal anchor, dynamic time, message order, prefi
   assert.ok(!res.systemPrompt.includes("NEVER retry the same URL twice"));
   assert.ok(!res.systemPrompt.includes("NEVER use bash/python/sed"));
   assert.ok(res.systemPrompt.includes("on failure retry once, then try orbloop_curl"));
-  assert.ok(res.systemPrompt.includes("use bash/python/sed for scripted transformations or builds only"));
+  assert.ok(res.systemPrompt.includes("Prefer these over bash/python/sed"));
+  assert.ok(res.systemPrompt.includes("for scripted transformations or builds only"));
   assert.ok(res.systemPrompt.includes("by default (configurable)"));
   assert.ok(res.systemPrompt.includes("CURRENT GOAL"));
   assert.ok(res.systemPrompt.includes("hello world"));
@@ -261,6 +262,21 @@ test("available recipes are indexed as untrusted dynamic data; no recipes means 
 
   const none = prepareTurnPrompt(baseInput());
   assert.ok(!none.messages[0].content.includes("Available Recipes"));
+});
+
+test("RECIPES static policy follows config; an explicit recipe keeps it visible", () => {
+  const off = prepareTurnPrompt(baseInput({ config: { recipes: { autoLearn: false, sessionAutoLearn: false } } }));
+  assert.ok(!off.systemPrompt.includes("==================== RECIPES"));
+  assert.ok(!off.systemPrompt.includes("orbloop_run_recipe"));
+
+  const learning = prepareTurnPrompt(baseInput({ config: { recipes: { autoLearn: true, sessionAutoLearn: false } } }));
+  assert.ok(learning.systemPrompt.includes("orbloop_run_recipe"));
+
+  const explicit = prepareTurnPrompt(baseInput({
+    config: { recipes: { autoLearn: false, sessionAutoLearn: false } },
+    recipeDefs: [{ trigger: "/review", description: "Review the diff" }],
+  }));
+  assert.ok(explicit.systemPrompt.includes("orbloop_run_recipe"), "a user recipe is still usable with auto-learning off");
 });
 
 test("text-only history is not re-listed; multimodal recent messages get a text hint", () => {

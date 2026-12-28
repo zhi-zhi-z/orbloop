@@ -1495,7 +1495,7 @@ export async function bootstrap(): Promise<EngineHandle> {
   // builtin definitions and never share this execute reference.
   const askUserToolExec = async (a: any): Promise<any> => {
     if (!runtimeState.services.askUserDelegate) {
-      return { success: false, output: "", error: "当前环境无法向用户弹窗提问（ask_user 仅在桌面端可用）。请基于已有信息自行决策推进，必要时改用 orbloop:notify 提醒用户。" };
+        return { success: false, output: "", error: "当前环境无法向用户弹窗提问（ask_user 仅在桌面端可用）。请基于已有信息自行决策推进，必要时改用 orbloop_notify 提醒用户。" };
     }
     let questions: AskUserQuestion[];
     try { questions = normalizeAskQuestions(a?.questions ?? a); }
