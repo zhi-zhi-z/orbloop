@@ -137,22 +137,49 @@ export function getProtectedDeleteRoots(): string[] {
   return [norm(join(homedir(), ".ssh"))];
 }
 
-/** Returns a reason when a write/edit/delete targets workspace control metadata. */
-function protectedWriteReason(path: string): string | null {
+/** The protected workspace-metadata segment a path sits under, or null. */
+function protectedSegmentIn(path: string): string | null {
   if (isScratchWorkspacePath(path)) return null;
   const target = norm(path);
   const roots = [norm(getWorkspaceRoot()), ...(selectedWorkspace ? [norm(selectedWorkspace)] : [])];
   for (const root of roots) {
-    if (target === root) return "workspace root";
     if (!target.startsWith(root + "/")) continue;
     const rel = target.slice(root.length + 1);
     for (const seg of rel.split("/")) {
-      if (PROTECTED_WRITE_SEGMENTS.has(seg) || PROTECTED_WRITE_PREFIXES.some((p) => seg.startsWith(p))) {
-        return `protected workspace metadata (${seg})`;
-      }
+      if (PROTECTED_WRITE_SEGMENTS.has(seg) || PROTECTED_WRITE_PREFIXES.some((p) => seg.startsWith(p))) return seg;
     }
   }
   return null;
+}
+
+/** True when the path IS a workspace root (the tree itself, not a file in it). */
+function isWorkspaceRootTarget(path: string): boolean {
+  const target = norm(path);
+  for (const root of [norm(getWorkspaceRoot()), ...(selectedWorkspace ? [norm(selectedWorkspace)] : [])]) {
+    if (target === root) return true;
+  }
+  return false;
+}
+
+/** Returns a reason when a write/edit/delete targets workspace control metadata. */
+function protectedWriteReason(path: string): string | null {
+  if (isWorkspaceRootTarget(path)) return "workspace root";
+  const seg = protectedSegmentIn(path);
+  return seg ? `protected workspace metadata (${seg})` : null;
+}
+
+/**
+ * What the user can do instead of the refused write/delete. A refusal that only
+ * says "no" leaves the task stuck; every protected-segment denial names an exit.
+ */
+function metadataExitHint(seg: string): string {
+  if (seg === ".env" || seg.startsWith(".env.")) {
+    return "密钥文件由用户自己创建：write/edit 工具同样不会写它 —— 请手工创建/编辑，或把值放进环境变量或密钥存储";
+  }
+  if (seg === ".git") return "仓库状态请用 git 命令本身修改（git config / git add …），不要直接写或删 .git 内部文件";
+  if (seg === ".orbloop") return "运行时状态由程序自己维护；任务临时文件请写 .orbloop/workspace/";
+  if (seg === ".claude") return "这是外部工具的配置目录，确认后请手动修改";
+  return "确认后请手动修改";
 }
 
 /** Extra hard-delete protections on top of guardWrite (case-insensitive, realpath). */
@@ -194,14 +221,25 @@ export type PathVerdict =
 export function judgeWritePath(path: string): PathVerdict {
   const sys = isSystemWriteBlocked(path);
   if (sys) return { kind: "deny", reason: `Blocked: cannot write to ${sys}: ${path}` };
-  const prot = protectedWriteReason(path);
-  if (prot) return { kind: "deny", reason: `Blocked: ${prot}: ${path}` };
+  const seg = protectedSegmentIn(path);
+  if (seg) {
+    return {
+      kind: "deny",
+      reason: `Blocked: protected workspace metadata (${seg}): ${path}\n出口：${metadataExitHint(seg)}`,
+    };
+  }
+  if (isWorkspaceRootTarget(path)) {
+    return { kind: "deny", reason: `Blocked: workspace root: ${path}\n出口：工作区根不能整体改写，请在其中的具体文件上操作` };
+  }
   // Task scratch space never prompts.
   if (isScratchWorkspacePath(path)) return { kind: "allow" };
   if (isInsideSelectedWorkspace(path) || isAllowedOutsideWrite(path)) return { kind: "allow" };
-  // Outside the selected workspace the coordinator prompts the user; a worker has
-  // no hook and gets this message as a hard deny. With no workspace selected the
-  // project root is NOT implicitly writable: say so instead of denying silently.
+  return outsideWorkspaceVerdict(path);
+}
+
+/** The "outside the workspace" verdict: the coordinators prompt here, workers
+ *  (no hook) and bash get it as a refusal. */
+function outsideWorkspaceVerdict(path: string): PathVerdict {
   const selected = getSelectedWorkspace();
   return {
     kind: "needs-approval",
@@ -224,12 +262,28 @@ export function judgeReadPath(path: string): PathVerdict {
   return { kind: "needs-approval", reason: `需要用户授权：路径在工作区外，未获授权 — ${path}` };
 }
 
-/** Judgment for a delete target: hard-delete protections first, then the write
- *  rules (a delete is a write that removes the path). */
-export function judgeDeletePath(path: string): PathVerdict {
-  const prot = protectedDeleteReason(path);
-  if (prot) return { kind: "deny", reason: `DENIED: Cannot delete protected path: ${path} (${prot})` };
-  return judgeWritePath(path);
+/**
+ * Delete judgment for shell commands. A recursive delete INSIDE the workspace is
+ * the shell's normal job — `rm -rf node_modules`, `rm -rf dist`, `find . -delete`
+ * — and is NOT a path-policy violation, so it is allowed even though the `rm`
+ * tool keeps its own stricter hard-delete list. Only two things are refused:
+ * protected workspace metadata (.git / .orbloop / .claude / .env*) and system
+ * paths. Out-of-workspace targets keep the approval verdict.
+ */
+export function judgeBashDeletePath(path: string): PathVerdict {
+  const sys = isSystemWriteBlocked(path);
+  if (sys) return { kind: "deny", reason: `Blocked: cannot delete ${sys}: ${path}` };
+  const seg = protectedSegmentIn(path);
+  if (seg) {
+    return {
+      kind: "deny",
+      reason: `Blocked: protected workspace metadata (${seg}): ${path}\n出口：${metadataExitHint(seg)}`,
+    };
+  }
+  if (isScratchWorkspacePath(path) || isInsideSelectedWorkspace(path) || isAllowedOutsideWrite(path)) {
+    return { kind: "allow" };
+  }
+  return outsideWorkspaceVerdict(path);
 }
 
 /** Cross-platform test hook (unit tests). */

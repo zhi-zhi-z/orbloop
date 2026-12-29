@@ -149,12 +149,48 @@ test("重定向写 .git / .orbloop / .env 一律拒绝", async () => {
 test("rm 删 .git 被拒；读 secret 文件被拒", async () => {
   const del = await run("rm -rf .git");
   assert.equal(del.success, false);
-  assert.match(String(del.error || ""), /protected path \(\.git\)/);
+  assert.match(String(del.error || ""), /protected workspace metadata \(\.git\)/);
+  assert.match(String(del.error || ""), /出口：/, "拒绝要给出替代做法，不能只丢一句拒绝");
 
   writeFileSync(join(ws, ".env"), "TOKEN=abc\n", "utf-8");
   const read = await run("cat .env");
   assert.equal(read.success, false, "cat .env 必须走 secret 检查");
   assert.match(String(read.error || ""), /secret-like file/);
+});
+
+test("工作区内的递归删除放行：rm -rf node_modules / find . -delete", async () => {
+  mkdirSync(join(ws, "node_modules", "pkg"), { recursive: true });
+  writeFileSync(join(ws, "node_modules", "pkg", "index.js"), "x\n", "utf-8");
+  const rm = await run("rm -rf node_modules");
+  assert.equal(rm.success, true, `工作区内递归删除不该被拒：${rm.error || ""}`);
+  assert.equal(existsSync(join(ws, "node_modules")), false);
+
+  writeFileSync(join(ws, "stale.tmp"), "x\n", "utf-8");
+  // 起始目录是工作区根（"."）也要放行：门只管受保护段，不管递归深度。
+  const find = await run('find . -maxdepth 1 -name "*.tmp" -delete');
+  assert.equal(find.success, true, `find . -delete 不该被拒：${find.error || ""}`);
+  assert.equal(existsSync(join(ws, "stale.tmp")), false);
+  assert.match(find.output, /find -delete/, "匹配集仍然是缺口");
+});
+
+test("含受保护段的递归删除仍拒（并用出口说明替代做法）", async () => {
+  mkdirSync(join(ws, ".orbloop"), { recursive: true });
+  for (const cmd of ["rm -rf .orbloop", "rm -rf src/.git", "find .git -delete", "rm -rf .env"]) {
+    const r = await run(cmd);
+    assert.equal(r.success, false, `${cmd} 必须被拒`);
+    assert.match(String(r.error || ""), /protected workspace metadata/, `${cmd} → ${r.error}`);
+    assert.match(String(r.error || ""), /出口：/, `${cmd} 的拒绝要给出口`);
+  }
+});
+
+test(".env 的拒绝信息给出替代做法：手动创建 / 环境变量，且不谎称 write/edit 能写", async () => {
+  const r = await run("echo A=1 > .env");
+  assert.equal(r.success, false);
+  const err = String(r.error || "");
+  assert.match(err, /protected workspace metadata \(\.env\)/);
+  assert.match(err, /手工创建/);
+  assert.match(err, /环境变量|密钥存储/);
+  assert.match(err, /write\/edit 工具同样不会写它/, "不能建议一个同样会被拒的出口");
 });
 
 test("越界写/读被拒，且不再弹第二个窗（ctx.onWriteOutsideWorkspace 一次都不调）", async () => {
@@ -210,20 +246,13 @@ test("node -e：内联写文件不执行（它是缺口，但命令本身允许�
 });
 
 test("find -delete：工作区内按条件删除生效，输出带缺口告警", async () => {
-  // 起始目录要落在工作区内的子目录：`find . -delete` 的起始目录就是工作区根，
-  // 和 `rm -rf .` 一样被拒（匹配集合里可能有 .git/.env，见下一条用例）。
+  // 子目录与工作区根都放行（见"工作区内的递归删除放行"用例）：门只拒受保护段。
   mkdirSync(join(ws, "build"), { recursive: true });
   writeFileSync(join(ws, "build", "junk.tmp"), "x\n", "utf-8");
   const r = await run('find build -name "*.tmp" -delete');
   assert.equal(r.success, true, String(r.error || ""));
   assert.equal(existsSync(join(ws, "build", "junk.tmp")), false);
   assert.match(r.output, /find -delete/);
-});
-
-test("find . -delete 的起始目录就是工作区根：和 rm -rf . 一样拒绝", async () => {
-  const r = await run('find . -name "*.tmp" -delete');
-  assert.equal(r.success, false, "整棵工作区树按条件删除无法保证不碰 .git/.env");
-  assert.match(String(r.error || ""), /workspace root/);
 });
 
 test("/dev/null 不打扰：重定向到设备名既不拒绝也不告警", async () => {

@@ -39,7 +39,7 @@ import { parseStatements } from "./exit-semantics.js";
 import {
   getSelectedWorkspace,
   getWorkspaceRoot,
-  judgeDeletePath,
+  judgeBashDeletePath,
   judgeReadPath,
   judgeWritePath,
 } from "../security/paths.js";
@@ -427,7 +427,7 @@ export function judgeBashPaths(analysis: BashPathAnalysis): BashPathVerdict {
   for (const target of analysis.targets) {
     const verdict = target.kind === "read"
       ? judgeReadPath(target.path)
-      : target.kind === "delete" ? judgeDeletePath(target.path) : judgeWritePath(target.path);
+      : target.kind === "delete" ? judgeBashDeletePath(target.path) : judgeWritePath(target.path);
     if (verdict.kind === "allow") continue;
     if (verdict.kind === "deny") {
       return {
@@ -439,7 +439,7 @@ export function judgeBashPaths(analysis: BashPathAnalysis): BashPathVerdict {
     const hint = target.kind === "read"
       ? "越界读请用 read/grep 工具（它们会单独征求越界授权），或把该目录设为工作区"
       : target.kind === "delete"
-        ? "越界删除请用 rm 工具（同样的删除保护，且有越界授权通道）"
+        ? "越界删除请用 rm 工具（它有自己的越界授权通道）"
         : "越界写请用 write/edit 工具（它们会单独征求越界授权），或把该目录加进 security.allowedWritePaths / 选择为工作区";
     return {
       deny: `[bash path gate] 命令要${kindLabel(target.kind)}工作区外的路径，已拒绝：${target.path}\n`
