@@ -1,0 +1,462 @@
+// =============================================================================
+// Static path gate for orbloop:bash (issue #36)
+// =============================================================================
+//
+// read/write/edit run their targets through guardRead/guardWrite; bash only ran
+// through the command classifier, which looks for dangerous *patterns*, not for
+// the paths a command names. So `cat ~/.ssh/id_rsa`, `echo x > .env` and
+// `echo x > .git/config` were never judged as paths.
+//
+// Two rules this module is built around (both agreed with the user):
+//
+//  1. DECIDE, DON'T PROMPT. guardWrite() used to do two things at once: judge the
+//     path AND ask the user about out-of-workspace writes. bash is already an
+//     approved-dangerous tool (its own permission prompt fires before it runs),
+//     so calling guardWrite here produced two prompts in a row — "may I write
+//     outside the workspace?" followed immediately by "denied anyway" — and the
+//     user lost track of which question belonged to which layer. This gate calls
+//     the pure judgments only (judgeWritePath/judgeReadPath/judgeDeletePath). A
+//     target outside the workspace is REFUSED with the reason spelled out; the
+//     single bash approval stays the only prompt, and it never pretends to be an
+//     out-of-workspace write authorization.
+//  2. NO COVERAGE CLAIMS. A command whose targets are written literally is gated
+//     silently — no "checked N targets" chatter. Only when the command contains
+//     something that cannot be judged statically (inline code, command
+//     substitution, variables, globs, xargs, sed -i, find -delete/-exec) does the
+//     tool print ONE gap line naming what was not checked. A gate that overstates
+//     its reach is worse than no gate.
+//
+// What the gate sees: literal targets of `>`, `>>`, `&>`, `tee`, `cp`, `mv`, `ln`,
+// `install`, `dd`, `rm`, `rmdir`, `unlink`, `mkdir`, `touch`, `truncate`, `sed -i`,
+// `find … -delete`, plus the literal file operands of `cat`/`head`/`tail`/`grep`/
+// `rg`/… . Quoted text is stripped before the redirect scan, so
+// `git commit -m "a > b"` is not read as a write.
+// =============================================================================
+
+import { homedir } from "node:os";
+import { isAbsolute, resolve } from "node:path";
+import { parseStatements } from "./exit-semantics.js";
+import {
+  getSelectedWorkspace,
+  getWorkspaceRoot,
+  judgeDeletePath,
+  judgeReadPath,
+  judgeWritePath,
+} from "../security/paths.js";
+
+type BashTargetKind = "read" | "write" | "delete";
+
+interface BashPathTarget {
+  kind: BashTargetKind;
+  /** Absolute path the token resolves to (device targets are dropped before this). */
+  path: string;
+  /** The literal token as written in the command (used in the refusal message). */
+  token: string;
+}
+
+export interface BashPathAnalysis {  targets: BashPathTarget[];
+  /** One entry per construct whose paths could NOT be judged statically. */
+  gaps: string[];
+}
+
+export interface BashPathVerdict {
+  /** Set when a named target is refused: the command must not run. */
+  deny?: string;
+  /** Constructs the gate could not see into (empty for a fully static command). */
+  gaps: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Gap wording — every entry names a construct whose targets are invisible to a
+// static scan. Keep them concrete: "what exactly was not checked", not "dynamic".
+// ---------------------------------------------------------------------------
+const GAP_SUBSTITUTION = "$(...) / 反引号：被替换进来的路径不在命令行上";
+const GAP_VARIABLE = "变量展开：目标路径要到运行时才知道";
+const GAP_GLOB = "通配符：匹配出来的文件不在命令行上";
+const GAP_XARGS = "xargs：参数在运行时才产生";
+const GAP_SED_IN_PLACE = "sed -i：替换脚本里的 w 命令会写命令行上没有的文件（文件参数本身已检查）";
+const GAP_FIND_DELETE = "find -delete：按条件删除，匹配出来的文件不在命令行上（起始目录本身已检查）";
+const GAP_FIND_EXEC = "find -exec：被执行的那条命令不在检查范围";
+const GAP_CD = "cd/pushd：后续相对路径的基准目录会变，按本条命令的 cwd 判定可能不准";
+const GAP_SCRIPT = "source/eval：脚本里的路径不在命令行上";
+
+/** Device / pseudo-file targets: writing `2>nul` must never reach the user. */
+const DEVICE_TARGETS = new Set([
+  "/dev/null", "/dev/zero", "/dev/full", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty",
+  "/dev/random", "/dev/urandom",
+  "nul", "nul:", "con", "con:", "prn", "prn:", "aux", "aux:", "com1", "lpt1",
+]);
+
+/** Words that precede the real program (`sudo env FOO=1 grep …`). */
+const WRAPPERS = new Set(["sudo", "doas", "command", "builtin", "env", "time", "nohup", "nice", "exec", "stdbuf"]);
+
+/** `VAR=value` prefixes are not programs. */
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+const GREP_PROGRAMS = new Set(["grep", "egrep", "fgrep", "rg", "ag", "ack", "findstr"]);
+const READ_PROGRAMS = new Set([
+  "cat", "head", "tail", "wc", "nl", "od", "strings", "jq", "less", "more", "most",
+  "md5sum", "sha1sum", "sha256sum", "file", "diff", "cmp", "sort", "uniq", "cut", "column",
+]);
+const WRITE_PROGRAMS = new Set(["touch", "mkdir", "truncate", "tee"]);
+const DELETE_PROGRAMS = new Set(["rm", "rmdir", "unlink", "shred"]);
+
+/** Flags whose following token is a value, not a target (`grep -e PATTERN file`). */
+const GREP_VALUE_FLAGS = new Set(["-e", "-f", "-m", "-A", "-B", "-C", "-g", "-t"]);
+
+/** Programs that can write files from code that never appears as an argument. */
+const INLINE_CODE: Array<{ names: string[]; flags: string[] }> = [
+  { names: ["node", "nodejs", "tsx", "ts-node", "bun", "deno"], flags: ["-e", "--eval", "-p", "--print"] },
+  { names: ["python", "python2", "python3", "py"], flags: ["-c"] },
+  { names: ["bash", "sh", "zsh", "dash", "ksh", "fish"], flags: ["-c"] },
+  { names: ["perl", "ruby", "php"], flags: ["-e", "-r", "-E"] },
+  { names: ["powershell", "pwsh"], flags: ["-c", "-command"] },
+];
+
+interface ShellToken {
+  text: string;
+  /** `*`/`?` would be expanded by the shell (the token was not quoted). */
+  glob: boolean;
+  /** `$…` would be expanded (the token was not entirely single-quoted). */
+  expand: boolean;
+}
+
+/** `node.exe` → `node`, `/usr/bin/python3` → `python3`. */
+function programName(raw: string): string {
+  const cleaned = raw.replace(/^["']|["']$/g, "").replace(/^[(!{]+/, "");
+  const base = cleaned.replace(/^.*[\\/]/, "").replace(/\.(?:exe|cmd|bat|ps1)$/i, "").toLowerCase();
+  return base;
+}
+
+/**
+ * Split a segment into tokens, dropping quotes but remembering whether the token
+ * was quoted: `'*'` is a literal star, `*` is a glob.
+ */
+function tokenize(segment: string): ShellToken[] {
+  const out: ShellToken[] = [];
+  let cur = "";
+  let started = false;
+  let quote: "'" | '"' | null = null;
+  let quoted = false;
+  let expandable = false;
+  const flush = (): void => {
+    if (started) out.push({ text: cur, glob: !quoted, expand: expandable });
+    cur = "";
+    started = false;
+    quoted = false;
+    expandable = false;
+  };
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (quote) {
+      if (ch === quote) { quote = null; continue; }
+      if (ch === "\\" && quote === '"') { cur += segment[i + 1] ?? ""; i++; started = true; expandable = true; continue; }
+      cur += ch;
+      started = true;
+      if (quote === '"') expandable = true;
+      continue;
+    }
+    if (ch === "\\") { cur += segment[i + 1] ?? ""; i++; started = true; quoted = true; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; quoted = true; started = true; continue; }
+    if (/\s/.test(ch)) { flush(); continue; }
+    cur += ch;
+    started = true;
+    expandable = true;
+  }
+  flush();
+  return out;
+}
+
+/**
+ * Redirect targets of one segment (`>` `>>` `&>` `2>`), read out of the ORIGINAL
+ * text so a quoted target (`> "my file.txt"`) is still seen, while quoted text
+ * elsewhere is skipped — `git commit -m "a > b"` names no target.
+ */
+function redirectTargets(segment: string): string[] {
+  const targets: string[] = [];
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"') { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "\\") { i++; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch !== ">") continue;
+    let j = i + 1;
+    if (segment[j] === ">") j++; // >>
+    if (segment[j] === "&") { i = j; continue; } // >&2 / 2>&1 — fd duplication, not a file
+    while (j < segment.length && /\s/.test(segment[j])) j++;
+    if (j >= segment.length) break;
+    const open = segment[j];
+    if (open === "'" || open === '"') {
+      let val = "";
+      let k = j + 1;
+      for (; k < segment.length && segment[k] !== open; k++) {
+        if (segment[k] === "\\" && open === '"') { val += segment[k + 1] ?? ""; k++; continue; }
+        val += segment[k];
+      }
+      targets.push(val);
+      i = k;
+      continue;
+    }
+    let val = "";
+    let k = j;
+    while (k < segment.length && !/[\s<>|&;()]/.test(segment[k])) { val += segment[k]; k++; }
+    if (val) targets.push(val);
+    i = k - 1;
+  }
+  return targets;
+}
+
+/** Operands of a program: flags dropped, `--` honoured, values of `valueFlags` skipped. */
+function operands(args: ShellToken[], valueFlags?: ReadonlySet<string>): ShellToken[] {
+  const out: ShellToken[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const t = args[i].text;
+    if (t === "--") { out.push(...args.slice(i + 1)); break; }
+    if (valueFlags?.has(t)) { i++; continue; }
+    if (t.startsWith("-") && t !== "-") continue;
+    out.push(args[i]);
+  }
+  return out;
+}
+
+/** A bare word like `foo` is a pattern, not a path; `a.txt`, `./x`, `/e`, `~` are paths. */
+function looksLikePath(token: string): boolean {
+  if (!token || token.startsWith("-")) return false;
+  if (/^\d+(?:\.\d+)?%?$/.test(token)) return false;
+  if (/[\\/]/.test(token)) return true;
+  if (token.startsWith("~") || token.startsWith(".")) return true;
+  if (/^[A-Za-z]:/.test(token)) return true;
+  return /\.[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(token);
+}
+
+function isDeviceTarget(token: string): boolean {
+  const norm = token.replace(/\\/g, "/").toLowerCase();
+  if (DEVICE_TARGETS.has(norm)) return true;
+  return DEVICE_TARGETS.has(norm.slice(norm.lastIndexOf("/") + 1));
+}
+
+/** `~`, `~/x`, and Git-Bash `/c/Users/...` → host paths, so the guards see one form. */
+function toHostPath(token: string): string {
+  let out = token;
+  if (out === "~") out = homedir();
+  else if (out.startsWith("~/") || out.startsWith("~\\")) out = homedir() + out.slice(1);
+  if (process.platform === "win32" && /^\/[A-Za-z]\//.test(out)) {
+    out = out[1].toUpperCase() + ":" + out.slice(2);
+  }
+  return out;
+}
+
+/**
+ * Literal read/write/delete targets named by a shell command, plus the constructs
+ * that make a target invisible to a static scan. Pure: no fs, no prompts.
+ */
+export function analyzeBashPaths(command: string, cwd: string): BashPathAnalysis {
+  const targets: BashPathTarget[] = [];
+  const gaps = new Set<string>();
+  const seen = new Set<string>();
+
+  const push = (kind: BashTargetKind, token: string, flags: { glob?: boolean; expand?: boolean } = {}): void => {
+    const tok = token.trim();
+    if (!tok || tok.startsWith("-")) return;
+    if (/^\d+(?:\.\d+)?%?$/.test(tok)) return;
+    // A target built at runtime cannot be judged — say so instead of guessing.
+    if (/\$\(|`/.test(tok)) { gaps.add(GAP_SUBSTITUTION); return; }
+    if (flags.expand !== false && tok.includes("$")) { gaps.add(GAP_VARIABLE); return; }
+    if (flags.glob !== false && /[*?]/.test(tok)) { gaps.add(GAP_GLOB); return; }
+    if (isDeviceTarget(tok)) return;
+    const host = toHostPath(tok);
+    const abs = isAbsolute(host) ? resolve(host) : resolve(cwd, host);
+    const key = `${kind}\u0000${abs}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    targets.push({ kind, path: abs, token: tok });
+  };
+
+  const pushToken = (kind: BashTargetKind, token: ShellToken): void => {
+    push(kind, token.text, { glob: token.glob, expand: token.expand });
+  };
+
+  // Command substitution runs code wherever it appears — even inside double quotes.
+  const withoutSingleQuotes = stripSingleQuoted(command);
+  if (/\$\(/.test(withoutSingleQuotes)) gaps.add(GAP_SUBSTITUTION);
+  if (withoutSingleQuotes.includes("`")) gaps.add(GAP_SUBSTITUTION);
+
+  for (const segments of parseStatements(command)) {
+    for (const segment of segments) {
+      for (const target of redirectTargets(segment)) push("write", target);
+      scanProgram(segment, pushToken, (gap) => gaps.add(gap));
+    }
+  }
+  return { targets, gaps: [...gaps] };
+}
+
+/** Remove `'…'` spans (single quotes are literal in a shell: no `$( )` inside),
+ *  leaving `"…"` content intact — command substitution runs inside double quotes. */
+function stripSingleQuoted(text: string): string {
+  let out = "";
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inSingle) {
+      out += " ";
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === "\\") { out += "  "; i++; continue; }
+      if (ch === '"') inDouble = false;
+      out += ch;
+      continue;
+    }
+    if (ch === "'") { inSingle = true; out += " "; continue; }
+    if (ch === '"') { inDouble = true; out += ch; continue; }
+    out += ch;
+  }
+  return out;
+}
+
+type PushTarget = (kind: BashTargetKind, token: ShellToken) => void;
+
+/** Per-segment analysis: the program's literal operands, plus invisibility gaps. */
+function scanProgram(segment: string, push: PushTarget, gap: (message: string) => void): void {
+  const tokens = tokenize(segment);
+  let i = 0;
+  while (i < tokens.length && (ASSIGNMENT.test(tokens[i].text) || WRAPPERS.has(programName(tokens[i].text)))) i++;
+  if (i >= tokens.length) return;
+  const program = programName(tokens[i].text);
+  const args = tokens.slice(i + 1);
+
+  const inline = INLINE_CODE.find((p) => p.names.includes(program));
+  const inlineFlag = inline?.flags.find((f) => args.some((a) => a.text.toLowerCase() === f || a.text.toLowerCase().startsWith(`${f}=`)));
+  if (inlineFlag) gap(`${program} ${inlineFlag} 的内联代码：代码里写的路径不在命令行上`);
+
+  if (program === "xargs") { gap(GAP_XARGS); return; }
+  if (program === "cd" || program === "pushd" || program === "popd") { gap(GAP_CD); return; }
+  if (program === "source" || program === "eval") { gap(GAP_SCRIPT); return; }
+
+  if (program === "sed") {
+    const inPlace = args.some((a) => /^-[a-zA-Z]*i/.test(a.text) || a.text === "--in-place" || a.text.startsWith("--in-place="));
+    // The first operand is the script unless -e/-f supplies it.
+    const valueFlagged = operands(args, new Set(["-e", "-f", "-l"]));
+    const hasScriptFlag = args.some((a) => /^-[a-zA-Z]*[ef]/.test(a.text));
+    const files = hasScriptFlag ? valueFlagged : valueFlagged.slice(1);
+    for (const f of files) push(inPlace ? "write" : "read", f);
+    if (inPlace) gap(GAP_SED_IN_PLACE);
+    return;
+  }
+
+  if (program === "find") {
+    const starts: ShellToken[] = [];
+    let j = 0;
+    for (; j < args.length; j++) {
+      const t = args[j].text;
+      if (t.startsWith("-") || t === "(" || t === "!" || t === ")") break;
+      starts.push(args[j]);
+    }
+    const expr = args.slice(j).map((t) => t.text);
+    const deletes = expr.includes("-delete");
+    for (const s of starts) push(deletes ? "delete" : "read", s);
+    if (deletes) gap(GAP_FIND_DELETE);
+    if (expr.some((t) => t === "-exec" || t === "-execdir" || t === "-ok" || t === "-okdir")) gap(GAP_FIND_EXEC);
+    return;
+  }
+
+  if (GREP_PROGRAMS.has(program)) {
+    const rest = operands(args, GREP_VALUE_FLAGS);
+    const hasPatternFlag = args.some((a) => a.text === "-e" || a.text === "-f");
+    for (const f of (hasPatternFlag ? rest : rest.slice(1))) if (looksLikePath(f.text)) push("read", f);
+    return;
+  }
+
+  if (READ_PROGRAMS.has(program)) {
+    for (const f of operands(args)) if (looksLikePath(f.text)) push("read", f);
+    return;
+  }
+
+  if (DELETE_PROGRAMS.has(program)) {
+    for (const f of operands(args)) push("delete", f);
+    return;
+  }
+
+  if (WRITE_PROGRAMS.has(program)) {
+    for (const f of operands(args, new Set(["-m", "--mode", "-s", "--size"]))) push("write", f);
+    return;
+  }
+
+  if (program === "cp" || program === "install" || program === "ln") {
+    const ops = operands(args, new Set(["-m", "--mode", "-t", "--target-directory", "-S", "--suffix"]));
+    const dest = ops[ops.length - 1];
+    for (const src of ops.slice(0, -1)) if (looksLikePath(src.text)) push("read", src);
+    if (dest && ops.length >= 2) push("write", dest);
+    return;
+  }
+
+  if (program === "mv") {
+    const ops = operands(args, new Set(["-t", "--target-directory", "-S", "--suffix"]));
+    const dest = ops[ops.length - 1];
+    for (const src of ops.slice(0, -1)) push("delete", src);
+    if (dest && ops.length >= 2) push("write", dest);
+    return;
+  }
+
+  if (program === "dd") {
+    for (const a of args) {
+      if (a.text.startsWith("of=")) push("write", { ...a, text: a.text.slice(3) });
+      else if (a.text.startsWith("if=")) push("read", { ...a, text: a.text.slice(3) });
+    }
+  }
+}
+
+function kindLabel(kind: BashTargetKind): string {
+  return kind === "read" ? "读" : kind === "delete" ? "删除" : "写";
+}
+
+/**
+ * Judge an analysis with the SAME pure verdicts the file tools use. A verdict of
+ * "needs approval" becomes a refusal here: bash's approval layer already fired
+ * for the command as a whole, and an out-of-workspace write must be authorized by
+ * the tool that owns that question (write/edit), not by a command prompt.
+ */
+export function judgeBashPaths(analysis: BashPathAnalysis): BashPathVerdict {
+  for (const target of analysis.targets) {
+    const verdict = target.kind === "read"
+      ? judgeReadPath(target.path)
+      : target.kind === "delete" ? judgeDeletePath(target.path) : judgeWritePath(target.path);
+    if (verdict.kind === "allow") continue;
+    if (verdict.kind === "deny") {
+      return {
+        deny: `${verdict.reason}\n[bash path gate: 命令里写明的${kindLabel(target.kind)}目标被拒绝（"${target.token}"），整条命令没有执行]`,
+        gaps: analysis.gaps,
+      };
+    }
+    const scope = getSelectedWorkspace() ?? getWorkspaceRoot();
+    const hint = target.kind === "read"
+      ? "越界读请用 read/grep 工具（它们会单独征求越界授权），或把该目录设为工作区"
+      : target.kind === "delete"
+        ? "越界删除请用 rm 工具（同样的删除保护，且有越界授权通道）"
+        : "越界写请用 write/edit 工具（它们会单独征求越界授权），或把该目录加进 security.allowedWritePaths / 选择为工作区";
+    return {
+      deny: `[bash path gate] 命令要${kindLabel(target.kind)}工作区外的路径，已拒绝：${target.path}\n`
+        + `（命令里写的是 "${target.token}"，工作区是 ${scope}）\n`
+        + `bash 这一层只有「是否执行这条命令」的审批，不构成越界${kindLabel(target.kind)}授权 —— 所以这里既不二次弹窗也不放行。${hint}。`,
+      gaps: analysis.gaps,
+    };
+  }
+  return { gaps: analysis.gaps };
+}
+
+/** Analyze + judge in one call (what the bash tool runs before spawning). */
+export function judgeBashCommand(command: string, cwd: string): BashPathVerdict {
+  return judgeBashPaths(analyzeBashPaths(command, cwd));
+}
+
+/** The single gap line printed when a command's paths could not all be judged. */
+export function formatBashPathGap(gaps: string[]): string {
+  return `[bash path gate: 本条命令的动态部分未做路径检查 — ${gaps.join("；")}]`;
+}

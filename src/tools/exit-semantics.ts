@@ -110,9 +110,11 @@ export function firstProgram(segment: string): string {
  * Split a command line into statements and, inside each statement, into `|`
  * pipeline segments. `;`, `&&`, `||`, `&` and newlines end a statement; quoting
  * and redirections (`2>&1`, `&>file`) are respected so they are not mistaken
- * for separators.
+ * for separators. Exported because the path gate (bash-path-gate.ts) must split
+ * the line exactly the way the exit-code rules do — two shell parsers would
+ * drift.
  */
-function parseStatements(cmd: string): string[][] {
+export function parseStatements(cmd: string): string[][] {
   const statements: string[][] = [];
   let segments: string[] = [];
   let cur = "";

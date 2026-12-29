@@ -7,7 +7,7 @@
 
 import { resolve, join } from "node:path";
 import { homedir } from "node:os";
-import { secretReadsAllowed } from "./secrets.js";
+import { secretReadsAllowed, isSecretPath } from "./secrets.js";
 import {
   canonicalPath,
   normalizeCanonicalPath,
@@ -61,7 +61,7 @@ export function isSecretReadAllowed(): boolean {
 }
 
 /** True if `path` lives inside the selected workspace (false when none selected). */
-export function isInsideSelectedWorkspace(path: string): boolean {
+function isInsideSelectedWorkspace(path: string): boolean {
   if (!selectedWorkspace) return false;
   const root = norm(selectedWorkspace);
   const target = norm(path);
@@ -78,7 +78,7 @@ export function getScratchWorkspacePaths(): string[] {
 
 /** `.orbloop/workspace/` under the project root (or selected workspace) is a
  *  task-scratch area and never needs a permission prompt. */
-export function isScratchWorkspacePath(path: string): boolean {
+function isScratchWorkspacePath(path: string): boolean {
   const target = norm(path);
   for (const scratch of getScratchWorkspacePaths()) {
     if (target === scratch || target.startsWith(scratch + "/")) return true;
@@ -138,7 +138,7 @@ export function getProtectedDeleteRoots(): string[] {
 }
 
 /** Returns a reason when a write/edit/delete targets workspace control metadata. */
-export function protectedWriteReason(path: string): string | null {
+function protectedWriteReason(path: string): string | null {
   if (isScratchWorkspacePath(path)) return null;
   const target = norm(path);
   const roots = [norm(getWorkspaceRoot()), ...(selectedWorkspace ? [norm(selectedWorkspace)] : [])];
@@ -172,6 +172,64 @@ export function protectedDeleteReason(path: string): string | null {
   const prot = protectedWriteReason(path);
   if (prot) return prot;
   return null;
+}
+
+// -----------------------------------------------------------------------------
+// Pure judgments (no prompt, no I/O) — shared by the file tools and by bash.
+//
+// guardWrite()/guardRead() below answer "may this tool touch this path", and for
+// an out-of-workspace target they ASK THE USER. A caller that already has its own
+// approval step (orbloop:bash does: the whole command is approved before it runs)
+// must not trigger a second prompt — it needs the decision without the prompt.
+// These three verdicts are that shared decision; a "needs-approval" verdict is
+// exactly the point where the file tools prompt and bash must not.
+// -----------------------------------------------------------------------------
+export type PathVerdict =
+  | { kind: "allow" }
+  | { kind: "deny"; reason: string }
+  | { kind: "needs-approval"; reason: string };
+
+/** Judgment for a write/edit target: system paths and workspace metadata are a
+ *  hard deny; anything inside the write set is allowed; the rest needs approval. */
+export function judgeWritePath(path: string): PathVerdict {
+  const sys = isSystemWriteBlocked(path);
+  if (sys) return { kind: "deny", reason: `Blocked: cannot write to ${sys}: ${path}` };
+  const prot = protectedWriteReason(path);
+  if (prot) return { kind: "deny", reason: `Blocked: ${prot}: ${path}` };
+  // Task scratch space never prompts.
+  if (isScratchWorkspacePath(path)) return { kind: "allow" };
+  if (isInsideSelectedWorkspace(path) || isAllowedOutsideWrite(path)) return { kind: "allow" };
+  // Outside the selected workspace the coordinator prompts the user; a worker has
+  // no hook and gets this message as a hard deny. With no workspace selected the
+  // project root is NOT implicitly writable: say so instead of denying silently.
+  const selected = getSelectedWorkspace();
+  return {
+    kind: "needs-approval",
+    reason: selected
+      ? `Denied: outside workspace — ${path}`
+      : `Denied: outside workspace — no workspace selected (project root ${getWorkspaceRoot()} is read-only for writes by default); select a workspace first: ${path}`,
+  };
+}
+
+/** Judgment for a read target: secret-like files are a deny unless opted in,
+ *  the project root + allowed roots are readable, the rest needs approval. */
+export function judgeReadPath(path: string): PathVerdict {
+  if (isSecretPath(path) && !isSecretReadAllowed()) {
+    return {
+      kind: "deny",
+      reason: `Blocked: secret-like file (${path}) requires explicit opt-in — set security.allowSecretReads=true or ORBLOOP_ALLOW_SECRET_READS=1 for redacted reads`,
+    };
+  }
+  if (isInsideWorkspace(path) || isAllowedOutsideWrite(path)) return { kind: "allow" };
+  return { kind: "needs-approval", reason: `需要用户授权：路径在工作区外，未获授权 — ${path}` };
+}
+
+/** Judgment for a delete target: hard-delete protections first, then the write
+ *  rules (a delete is a write that removes the path). */
+export function judgeDeletePath(path: string): PathVerdict {
+  const prot = protectedDeleteReason(path);
+  if (prot) return { kind: "deny", reason: `DENIED: Cannot delete protected path: ${path} (${prot})` };
+  return judgeWritePath(path);
 }
 
 /** Cross-platform test hook (unit tests). */

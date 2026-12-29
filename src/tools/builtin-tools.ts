@@ -17,6 +17,7 @@ import {
   isRuntimeHead,
   parseExitCodeList,
 } from "./exit-semantics.js";
+import { formatBashPathGap, judgeBashCommand } from "./bash-path-gate.js";
 
 // GBK/UTF-8 safe decoder for Windows Chinese output. Uses Node's built-in
 // TextDecoder (full-ICU); no undeclared iconv-lite / ESM-invalid require().
@@ -34,16 +35,13 @@ export function safeDecode(buf: Buffer): string {
 }
 import { join, resolve, extname } from "node:path";
 import {
-  isInsideSelectedWorkspace,
+  judgeReadPath,
+  judgeWritePath,
   isInsideWorkspace,
-  isScratchWorkspacePath,
-  isAllowedOutsideWrite,
-  isSystemWriteBlocked,
+  isSecretReadAllowed,
   getSelectedWorkspace,
   getWorkspaceRoot,
-  protectedWriteReason,
   protectedDeleteReason,
-  isSecretReadAllowed,
 } from "../security/paths.js";
 import { isSecretPath } from "../security/secrets.js";
 import { sanitizeExternal } from "../security/injection-guard.js";
@@ -205,38 +203,32 @@ export function classifyBashCommand(cmd: string, cwd?: string): { class: string;
 }
 
 /** Returns a deny message, or null if the write is allowed (permission-gated via ctx).
+ *  The DECISION comes from judgeWritePath() in security/paths.ts — the same pure
+ *  judgment bash calls without a prompt; only the approval channel is added here.
  *  Exported so tests2/environment-context.test.ts can cross-check the injected
  *  environment block against the guard that actually runs. */
 export async function guardWrite(path: string, ctx?: any): Promise<string | null> {
-  const sys = isSystemWriteBlocked(path);
-  if (sys) return `Blocked: cannot write to ${sys}: ${path}`;
-  const prot = protectedWriteReason(path);
-  if (prot) return `Blocked: ${prot}: ${path}`;
-  // Task scratch space never prompts.
-  if (isScratchWorkspacePath(path)) return null;
-  if (isInsideSelectedWorkspace(path) || isAllowedOutsideWrite(path)) return null;
+  const verdict = judgeWritePath(path);
+  if (verdict.kind === "allow") return null;
+  if (verdict.kind === "deny") return verdict.reason;
   // Outside the selected workspace — coordinator prompts the user; workers have
-  // no hook → hard deny. With no workspace selected, the project root is NOT
-  // implicitly writable: say so clearly instead of silently denying.
+  // no hook → hard deny.
   if (ctx?.onWriteOutsideWorkspace && await ctx.onWriteOutsideWorkspace(path)) return null;
-  const selected = getSelectedWorkspace();
-  return selected
-    ? `Denied: outside workspace — ${path}`
-    : `Denied: outside workspace — no workspace selected (project root ${getWorkspaceRoot()} is read-only for writes by default); select a workspace first: ${path}`;
+  return verdict.reason;
 }
 
 /** Returns a deny message, or null if the read is allowed (permission-gated via ctx).
  *  Reads use the PROJECT ROOT as the read set; outside it a coordinator prompts,
- *  while a worker (no hook) is hard-denied and never receives content.
+ *  while a worker (no hook) is hard-denied and never receives content. Decision
+ *  shared with bash via judgeReadPath().
  *  Exported so tests2/environment-context.test.ts can cross-check the injected
  *  environment block against the guard that actually runs. */
 export async function guardRead(path: string, ctx?: any): Promise<string | null> {
-  if (isSecretPath(path) && !isSecretReadAllowed()) {
-    return `Blocked: secret-like file (${path}) requires explicit opt-in — set security.allowSecretReads=true or ORBLOOP_ALLOW_SECRET_READS=1 for redacted reads`;
-  }
-  if (isInsideWorkspace(path) || isAllowedOutsideWrite(path)) return null;
+  const verdict = judgeReadPath(path);
+  if (verdict.kind === "allow") return null;
+  if (verdict.kind === "deny") return verdict.reason;
   if (ctx?.onReadOutsideWorkspace && await ctx.onReadOutsideWorkspace(path)) return null;
-  return `需要用户授权：路径在工作区外，未获授权 — ${path}`;
+  return verdict.reason;
 }
 
 // =============================================================================
@@ -513,6 +505,18 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
         }
       }
 
+      // Path gate (issue #36): read/write/edit judge their targets with the read
+      // and write guards; a shell command names its targets in the command line,
+      // so the literal ones are judged the same way. It uses the guards' pure
+      // DECISION only — guardWrite would ask "may I write outside the workspace?"
+      // right after this tool's own approval prompt, and the answer would arrive
+      // as a denial anyway. Out-of-workspace targets are refused here instead.
+      const pathGate = judgeBashCommand(cmd, cwd);
+      const pathGap = pathGate.gaps.length > 0 ? formatBashPathGap(pathGate.gaps) : "";
+      if (pathGate.deny) {
+        return { success: false, output: "", error: pathGap ? `${pathGate.deny}\n${pathGap}` : pathGate.deny };
+      }
+
       return new Promise((resolve) => {
         const startTime = performance.now();
         const requestedTimeout = (a.timeout as number) || bashDefaultTimeoutMs; // config default; explicit per-call arg still allowed
@@ -691,6 +695,9 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
           if (killedByUser) {
             parts.push(`[INTERRUPTED by user]`);
           }
+          // One line, only when part of this command was invisible to the path
+          // gate. A silently partial gate would read as full coverage.
+          if (pathGap) parts.push(pathGap);
 
           const description = desc !== cmd.slice(0, 60) ? `[${desc}]\n` : "";
           const fullOutput = description + parts.join("\n");

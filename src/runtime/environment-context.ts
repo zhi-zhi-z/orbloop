@@ -171,7 +171,7 @@ function renderEnvironmentContext(facts: EnvironmentFacts): string {
       ...(facts.systemWritesBlocked ? ["system paths"] : []),
     ].join(", ")}`,
     `system_paths_on_write: ${facts.systemWritesBlocked ? "blocked" : "not blocked"}`,
-    "shell_filesystem_sandbox: no — bash commands are classified (safe / caution / dangerous) and dangerous ones are blocked, but the shell itself is not confined to the roots above",
+    "shell_filesystem_sandbox: no — the shell is NOT confined to the roots above; two layers apply: (1) commands are classified (safe / caution / dangerous) and dangerous ones are blocked; (2) a literal-path gate judges the file paths the command writes or reads by name (redirections, tee/cp/mv/ln/dd/rm/mkdir/touch, sed -i and find -delete targets) with the same workspace/secret/protected rules as the file tools, and refuses out-of-workspace ones instead of asking; paths the command computes at runtime (node -e / python -c / bash -c, $(...), variables, globs, xargs) are not checked, and such a command reports a gap line",
     "</environment_context>",
   ];
   return lines.join("\n");

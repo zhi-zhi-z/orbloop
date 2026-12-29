@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { builtinTools, setBashClassifier } from "../src/tools/builtin-tools.js";
+import { _resetSecurityPathsConfigForTest, setSecurityPathsConfig, setSelectedWorkspace } from "../src/security/paths.js";
 import {
   analyzeCommand,
   detectCrashSignature,
@@ -29,7 +30,15 @@ const bashTool = builtinTools.find((t) => (t as any).fqn === "orbloop:bash") as 
 const NODE = `"${process.execPath.replace(/\\/g, "/")}"`;
 
 const dir = mkdtempSync(join(tmpdir(), "ouro-bash-exit-"));
-after(() => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ } });
+// 这些用例在临时目录里跑（cwd: dir），而 bash 现在有字面量路径门（#36）：相对
+// 目标按工作区判定，所以把该目录选成工作区，`cat big.txt` 才算工作区内读。
+// 用例本身只关心退出码语义，不该被越界判定干扰。
+setSecurityPathsConfig({ workspaceRoot: dir });
+setSelectedWorkspace(dir);
+after(() => {
+  _resetSecurityPathsConfigForTest();
+  try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
+});
 
 writeFileSync(join(dir, "a.txt"), "hello\nworld\n", "utf-8");
 // 真崩溃：未捕获异常 → 栈 + "Node.js vX.Y.Z" 尾部，exit 1。
