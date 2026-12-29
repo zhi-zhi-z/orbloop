@@ -88,7 +88,7 @@ test("a 936 console gets readable output once the launcher sets UTF-8", { skip: 
     return;
   }
 
-  const result = await new Promise<string>((resolve, reject) => {
+  const runProbe = (): Promise<string> => new Promise<string>((resolve, reject) => {
     // No windowsHide: the probe tree must keep the console it is measuring.
     const child = spawn("cmd.exe", ["/d", "/s", "/c", `chcp 936 >nul & ${process.execPath} ${PROBE}`], {
       env: isolatedProcessEnv({}),
@@ -104,7 +104,20 @@ test("a 936 console gets readable output once the launcher sets UTF-8", { skip: 
     });
   });
 
-  const { before, after, applied } = JSON.parse(result) as { before: string; after: string; applied: boolean };
+  // The console code page is a machine-global resource shared with every other
+  // test process: a parallel test file's shell child (the bash tool E2Es spawn
+  // Git Bash, which sets CP 65001) can flip it between the probe's `chcp 936`
+  // and its read, making `before` report 65001. That is a cross-test race, not
+  // a launcher regression, so re-measure once instead of failing on it.
+  const readProbe = async () => {
+    let parsed = JSON.parse(await runProbe()) as { before: string; after: string; applied: boolean };
+    if (!/936/.test(parsed.before)) {
+      parsed = JSON.parse(await runProbe()) as { before: string; after: string; applied: boolean };
+    }
+    return parsed;
+  };
+
+  const { before, after, applied } = await readProbe();
   assert.equal(applied, true, "the switch must actually run on Windows");
   // Control inside the same run: the probe really started on 936, so removing
   // the chcp call leaves `after` reporting 936 as well.

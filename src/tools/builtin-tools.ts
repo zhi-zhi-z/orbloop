@@ -10,6 +10,13 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSy
 import { execSync, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { buildShellEnv, cmdExe, gitBashPath, gitExePath } from "./shell-harness.js";
+import {
+  analyzeCommand,
+  detectCrashSignature,
+  interpretExit,
+  isRuntimeHead,
+  parseExitCodeList,
+} from "./exit-semantics.js";
 
 // GBK/UTF-8 safe decoder for Windows Chinese output. Uses Node's built-in
 // TextDecoder (full-ICU); no undeclared iconv-lite / ESM-invalid require().
@@ -65,6 +72,19 @@ function shellEnv(): NodeJS.ProcessEnv {
     if (/(?:^|_)(?:API_?KEY|SECRET|TOKEN|PASSWORD)(?:_|$)/i.test(k)) delete env[k];
   }
   return env;
+}
+
+/**
+ * bash for POSIX pipelines only: `set -o pipefail` has no `sh` equivalent (and
+ * `/bin/sh` is dash on Debian/Ubuntu, where `set -o pipefail` is a hard error).
+ * Null when bash is not installed — the caller keeps `sh -c` and the pipeline
+ * status stays "last segment", with crash-signature detection as the backstop.
+ */
+function posixBashPath(): string | null {
+  for (const p of ["/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash"]) {
+    if (existsSync(p)) return p;
+  }
+  return null;
 }
 
 // ---- Pure-Node recursive grep (no external binary needed) ----
@@ -469,13 +489,21 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       { name: "command", type: T, required: true, description: "Shell command or pipeline to execute" },
       { name: "cwd", type: T, required: false, description: "Working directory (default: project root)" },
       { name: "timeout", type: N, required: false, description: "Max runtime in ms (default 120s). The command is killed when this expires; 60s of silence also kills it." },
+      { name: "expectedExitCodes", type: T, required: false, description: "Exit codes you expected, e.g. \"1\". ANNOTATION ONLY: echoed next to the status, never turns a failure into success. grep/rg/diff/cmp/test exit 1 is already reported as a negative answer." },
       { name: "description", type: T, required: false, description: "Brief description of what this command does (shown in UI)" },
     ], defaultVisibility: "Worker", dangerous: true, source: "builtin",
     execute: async (a: any, ctx?: any) => {
       const cmd = a.command as string;
       const desc = (a.description as string) || cmd.slice(0, 60);
+      // One shape for every decision below (see exit-semantics.ts): which
+      // statement owns the status, whether it is a `|` pipeline, and whether it
+      // is a probe whose exit 1 is a negative answer rather than a failure.
+      const shape = analyzeCommand(cmd);
+      const declaredExpectedCodes = parseExitCodeList(a.expectedExitCodes);
       if (!bashEnabled) return { success: false, output: "", error: "BLOCKED: bash is disabled by config (virtualization.bash.enabled=false)" };
       const cwd = (a.cwd as string) || getSelectedWorkspace() || getWorkspaceRoot();
+      // `;`-chains are NOT pipelines: only a real `|` statement gets pipefail.
+      const script = shape.isPipeline ? `set -o pipefail\n${cmd}` : cmd;
 
       // Safety: classify via BashSandbox (rules merged with config permissions.dangerousCommands)
       if (bashClassifier) {
@@ -495,6 +523,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
         let timedOut = false;
         let lastOutputTime = startTime;
         let recentBytes = 0; // bytes in current stall window
+        let pipefailApplied = false; // set when the child shell really got `set -o pipefail`
 
         // Shell harness (Claude Code-style): on Windows run through REAL Git Bash
         // so $PWD, /c/... MSYS paths, pipes and the unix toolset (cp/grep/sed) work
@@ -506,12 +535,25 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
         const child: ChildProcess = (() => {
           const env = { ...shellEnv(), PYTHONIOENCODING: "utf-8", LANG: "en_US.UTF-8" };
           if (process.platform === "win32") {
+            // cmd.exe has no pipefail; when it is the only shell the pipeline
+            // status stays "last segment" and crash signatures are the backstop.
             const bash = gitBashPath();
-            if (bash) return spawn(bash, ["--noprofile", "--norc", "-c", cmd], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+            if (bash) {
+              pipefailApplied = shape.isPipeline;
+              return spawn(bash, ["--noprofile", "--norc", "-c", script], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+            }
             return spawn(cmdExe(), ["/d", "/s", "/c", `chcp 65001 >nul 2>nul & ${cmd}`], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
           }
-          // detached on POSIX = own process group, so forceKill can kill the
-          // whole tree (the shell's grandchildren).
+          // A pipeline needs bash (dash has no `pipefail`); plain commands keep
+          // the original sh path. detached on POSIX = own process group, so
+          // forceKill can kill the whole tree (the shell's grandchildren).
+          if (shape.isPipeline) {
+            const bash = posixBashPath();
+            if (bash) {
+              pipefailApplied = true;
+              return spawn(bash, ["--noprofile", "--norc", "-c", script], { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+            }
+          }
           return spawn(cmd, [], { cwd, shell: true, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
         })();
 
@@ -603,12 +645,36 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
           const parts: string[] = [];
           parts.push(`Exit: ${exitCode}${signal ? ` (${signal})` : ""}  |  ${(duration / 1000).toFixed(1)}s  |  ${stdout.length}B out  |  ${stderr.length}B err`);
 
+          // What the status MEANS — decided in exactly one place (exit-semantics.ts),
+          // and annotated so the reader never has to guess why this is (not) a success.
+          const verdict = interpretExit(shape, exitCode);
+          const crash = isRuntimeHead(shape) ? detectCrashSignature(`${stdout}\n${stderr}`) : null;
+          if (shape.isPipeline) {
+            parts.push(pipefailApplied
+              ? `[pipeline: ${shape.segments.length} segments joined by '|', pipefail is on — the status is the first failing segment's, not just the last one's]`
+              : `[pipeline: ${shape.segments.length} segments joined by '|'; this shell has no pipefail, so the status is the last segment's]`);
+          } else if (shape.statementCount > 1) {
+            parts.push(`[${shape.statementCount} statements separated by ;/&&/|| — not a pipeline; the status belongs to the last statement only]`);
+          }
+          if (verdict.kind === "probe-negative") {
+            parts.push(`[exit 1 = no match / no difference (grep|rg|diff|cmp|test family) — a negative ANSWER, not a failure]`);
+          }
+          if (verdict.kind === "sigpipe") {
+            parts.push(`[exit 141 = SIGPIPE: a downstream stage closed the pipe (e.g. | head) — benign for a pipeline]`);
+          }
+          if (declaredExpectedCodes.includes(exitCode)) {
+            parts.push(`[expectedExitCodes declared ${exitCode}: annotation only — it does NOT change success]`);
+          }
+          if (crash) {
+            parts.push(`[CRASH SIGNATURE: ${crash} — result downgraded even though the exit code is ${exitCode}]`);
+          }
+
           // Truncation: head 300 lines + tail 20 lines if too long
           const stdoutLines = stdout.split("\n");
           const maxHead = 300;
           if (stdoutLines.length > maxHead + 40) {
             parts.push(stdoutLines.slice(0, maxHead).join("\n"));
-            parts.push(`... ${stdoutLines.length - maxHead - 20} lines truncated ...`);
+            parts.push(`... ${stdoutLines.length - maxHead - 20} lines truncated (kept first ${maxHead} + last 20; a stack trace at the head of stdout may be cut) ...`);
             parts.push(stdoutLines.slice(-20).join("\n"));
           } else if (stdout.trim()) {
             parts.push(redact(stdout.slice(0, 8000)));
@@ -628,11 +694,14 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
 
           const description = desc !== cmd.slice(0, 60) ? `[${desc}]\n` : "";
           const fullOutput = description + parts.join("\n");
+          const success = !timedOut && !killedByUser && verdict.kind !== "failure" && !crash;
           // Always include full output (stdout + stderr) so the LLM can diagnose failures
           resolve({
-            success: exitCode === 0 && !timedOut && !killedByUser,
+            success,
             output: fullOutput,
-            error: exitCode !== 0 ? `Exit ${exitCode}${timedOut ? " (timeout)" : ""}. Output:\n${fullOutput}` : undefined,
+            error: success
+              ? undefined
+              : `Exit ${exitCode}${timedOut ? " (timeout)" : ""}${crash ? ` (crash detected: ${crash})` : ""}. Output:\n${fullOutput}`,
           });
         });
 
