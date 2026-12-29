@@ -87,7 +87,7 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
         grantJitToken("one-shot", toolName.replace(/_/g, ":"), "Granted via desktop (caution)");
         return true;
       }
-      if (decision === "all") { state.permissionCache.add("*"); grantJitToken("session", "*", "Granted via desktop (all)"); return true; }
+      if (decision === "all") { state.permissionCache.add("*"); grantJitToken("session", "*", `Granted via desktop: ALL tools (prompted for: ${toolName})`); return true; }
       if (decision === "session") { state.permissionCache.add(toolName); grantJitToken("session", toolName.replace(/_/g, ":"), "Granted via desktop (always)"); return true; }
       if (decision === true) { grantJitToken("one-shot", toolName.replace(/_/g, ":"), "Granted via desktop"); return true; }
       return false;
@@ -108,7 +108,7 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
       ln(`\n  ${A.y}⚠ Allow${A.R} ${A.w}${shortName}${A.R}? ${A.D}${JSON.stringify(args).slice(0, 80)}${A.R}`);
       stdout.write(explicitOnly
         ? `  ${A.y}[y]${A.R}es (this once; caution always confirms) / ${A.r}[n]${A.R}o: `
-        : `  ${A.y}[y]${A.R}es / ${A.g}[a]${A.R}lways / ${A.B}[A]${A.R}ll / ${A.r}[n]${A.R}o: `);
+        : `  ${A.y}[y]${A.R}es / ${A.g}[a]${A.R}lways this tool（其它工具仍会询问） / ${A.B}[A]${A.R}ll tools this session（1 小时，含 write/edit/bash 等所有工具） / ${A.r}[n]${A.R}o: `);
       const wasRaw = stdin.isRaw;
       stdin.setRawMode(true);
       stdin.resume();
@@ -133,12 +133,14 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
           }
         } else if (first === "A") {
           state.permissionCache.add("*"); // wildcard = allow all
-          grantJitToken("session", "*", `User granted: ${shortName}`);
-          ln(`  ${A.g}✓ Allow all this session${A.R}`); cleanup(true);
+          // The record must name the tool that raised the prompt: `tool:"*"` with a
+          // bare "User granted: curl" made the audit trail unreadable (issue #59).
+          grantJitToken("session", "*", `User granted ALL tools (prompted for: ${shortName})`);
+          ln(`  ${A.g}✓ 已允许 ALL tools this session（1 小时，含 write/edit/bash 等所有工具）${A.R}`); cleanup(true);
         } else if (first === "a") {
           state.permissionCache.add(toolName);
           grantJitToken("session", toolName.replace(/_/g, ":"), `User granted: ${shortName}`);
-          ln(`  ${A.g}✓ Always allow ${shortName}${A.R}`); cleanup(true);
+          ln(`  ${A.g}✓ 已允许 ${shortName}（本会话，其它工具仍会询问）${A.R}`); cleanup(true);
         } else if (first === "y" || first === "\r" || first === "\n" || ch === "") {
           grantJitToken("one-shot", toolName.replace(/_/g, ":"), `User granted: ${shortName}`);
           cleanup(true);

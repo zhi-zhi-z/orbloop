@@ -2,6 +2,7 @@
 // delegate, caution policy, JIT grants and serialization (non-TTY paths).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { createPermissionAsker } from "../src/security/permission-ask.js";
 
 function makeState(over: any = {}): any {
@@ -109,4 +110,44 @@ test("desktop delegate receives caution + explicitOnly for the readable permissi
   assert.equal(await asker.ask("orbloop_write", { path: "a" }), true);
   assert.equal(seen!.caution, undefined);
   assert.equal(seen!.explicitOnly, false);
+});
+
+/** Fake TTY stdin, so the interactive y/a/A/n branch can be pressed in a test. */
+function fakeTty(): any {
+  const stdin: any = new EventEmitter();
+  stdin.isTTY = true;
+  stdin.isRaw = false;
+  stdin.setRawMode = (v: boolean) => { stdin.isRaw = v; };
+  stdin.resume = () => {};
+  stdin.pause = () => {};
+  return stdin;
+}
+
+test("A names the tool that raised the prompt and states its scope; a says other tools still ask (#59)", async () => {
+  delete process.env.ORBLOOP_CAUTION_POLICY;
+  async function press(key: string) {
+    const out: string[] = [];
+    const { state, requested } = makeState();
+    const jit = new Map<string, any>();
+    const stdin = fakeTty();
+    const asker = createPermissionAsker({ state, jitTokens: jit, write: (s: string) => out.push(s), stdin, stdout: { write: (s: string) => out.push(s) } } as any);
+    const pending = asker.ask("orbloop_curl", { url: "https://example.test" }, { pause: () => {}, resume: () => {} } as any);
+    stdin.emit("data", Buffer.from(key));
+    assert.equal(await pending, true);
+    return { state, jit, requested, printed: out.join("\n") };
+  }
+  // A grants every tool, so the audit reason has to say which tool asked, and the
+  // line has to state the scope the user just accepted.
+  const all = await press("A");
+  assert.equal(all.state.permissionCache.has("*"), true);
+  assert.equal(all.requested.at(-1).tool, "*");
+  assert.equal(all.requested.at(-1).reason, "User granted ALL tools (prompted for: curl)");
+  assert.match(all.printed, /已允许 ALL tools this session（1 小时，含 write\/edit\/bash 等所有工具）/);
+  assert.match(all.printed, /lways this tool（其它工具仍会询问）/, "the a/A keys must read differently before the key is pressed");
+  // a stays a single-tool grant, and says so.
+  const one = await press("a");
+  assert.equal(one.state.permissionCache.has("orbloop_curl"), true);
+  assert.equal(one.state.permissionCache.has("*"), false);
+  assert.equal(one.requested.at(-1).tool, "orbloop:curl");
+  assert.match(one.printed, /已允许 curl（本会话，其它工具仍会询问）/);
 });
