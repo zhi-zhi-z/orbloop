@@ -661,6 +661,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       ? `最后一步未执行：模型要求调用 ${pending.slice(0, 6).join("、")}${pending.length > 6 ? ` 等 ${pending.length} 个` : ""}，本轮在该步被截断。`
       : "没有待执行的工具调用（上一步的工具调用都已返回）。",
   ].join("；");
+  const cfgCoordMaxTok = runtimeState.coordMaxTok; // restored after the turn (a truncation reply may lower it)
   let consecutiveEmptyTurns = 0; // Loop escape detection
   let cleanExit = false; // P2: only learn from clean task completions
   let continuationNudges = 0; // bounded "you still have pending work" pushes
@@ -867,6 +868,21 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       });
       if (model.aborted) { ln(`  ${A.y}Interrupted${A.R}`); break; }
       const { turnText, toolCalls, turnUsage } = model;
+      // An empty reply with the output budget fully spent is a truncation, not a
+      // normal end (issue #57): the same request would come back empty again.
+      // Mark it, and make the next request ask for less instead of resting on
+      // `finishReason: stop`.
+      if (turnText.trim().length === 0 && toolCalls.length === 0) {
+        const completionTokens = Number((turnUsage as any)?.completionTokens || 0);
+        const maxTok = Number(runtimeState.coordMaxTok || 0);
+        const hitMax = maxTok > 0 && completionTokens >= maxTok * 0.95;
+        logEvent("EMPTY_COMPLETION", { completionTokens, maxTokens: maxTok, hitMaxTokens: hitMax, consecutive: consecutiveEmptyTurns + 1, prefixHash });
+        if (hitMax) {
+          runtimeState.coordMaxTok = Math.max(1024, Math.floor(maxTok / 2));
+          safePushUserMsg(messages, `[RECOVERY] 你的上一条回复把 ${maxTok} 个输出 token 全部用完，但正文为空（finish=stop）。下一次回复只做一个最小动作：一条命令或一句结论，不要复述计划。输出上限已临时降到 ${runtimeState.coordMaxTok}。`);
+          ln(`  ${A.y}○ Empty reply (${completionTokens} completion tokens ≈ output cap) — next call capped at ${runtimeState.coordMaxTok}${A.R}`);
+        }
+      }
       finalText += turnText;
       autonomousTokens = model.autonomousTokens;
       turnTokensSpent += Number(turnUsage?.totalTokens || 0);
@@ -1021,6 +1037,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 	      break;
 	    }
 	  }
+  runtimeState.coordMaxTok = cfgCoordMaxTok; // undo any temporary truncation cap
   // Persist ONLY this turn's new messages. `messages` starts with the whole
   // history, so pushing it wholesale duplicated the conversation every turn.
   // Find the input by reference because compression may shift indices.
