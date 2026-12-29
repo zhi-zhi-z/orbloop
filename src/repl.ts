@@ -649,6 +649,18 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   logEvent("PREFIX_HASH", { hash: prefixHash, length: prepared.prefixLength, dynamicLength: prepared.dynamicLength });
   logEvent("USER_INPUT", { text: input, raw: input });
   let finalText="",stepNum=0;
+  let llmCalls = 0; // model replies this turn (issue #58: `steps` used to be the only number reported)
+  let toolCallCount = 0; // individual tool invocations this turn
+  // One place that defines what the stop numbers mean, so a stop notice or a
+  // transcript line never reports `steps: 19` without saying what it counted.
+  const turnNumbers = () => ({ steps: stepNum, llmCalls, toolCalls: toolCallCount, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd });
+  const COUNTING = "steps = loop iterations (one model reply + its tool batch); llmCalls = model replies; toolCalls = individual tool invocations";
+  const stopNote = (pending: string[] = []) => [
+    `LLM 回复 ${llmCalls} 次 / 工具调用 ${toolCallCount} 个 / 循环步数 ${stepNum}`,
+    pending.length > 0
+      ? `最后一步未执行：模型要求调用 ${pending.slice(0, 6).join("、")}${pending.length > 6 ? ` 等 ${pending.length} 个` : ""}，本轮在该步被截断。`
+      : "没有待执行的工具调用（上一步的工具调用都已返回）。",
+  ].join("；");
   let consecutiveEmptyTurns = 0; // Loop escape detection
   let cleanExit = false; // P2: only learn from clean task completions
   let continuationNudges = 0; // bounded "you still have pending work" pushes
@@ -681,8 +693,8 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     const preLimit = turnLimitReason(turnLimits, { steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent }) || costLimitReason(costLimits, costState, turnCostUsd);
     if (preLimit) {
       ln(`  ${A.r}⛔ Turn stopped: ${preLimit}${A.R}`);
-      logEvent("TURN_LIMIT_EXCEEDED", { reason: preLimit, steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd });
-      errToChat(`本轮已停止：${preLimit}。可简化任务、拆分步骤，或调高 ORBLOOP_MAX_STEPS / ORBLOOP_TURN_TIMEOUT_MS / ORBLOOP_TURN_MAX_TOKENS / ORBLOOP_MAX_TURN_COST_USD。`);
+      logEvent("TURN_LIMIT_EXCEEDED", { reason: preLimit, ...turnNumbers(), pendingToolCalls: 0, counting: COUNTING });
+      errToChat(`本轮已停止：${preLimit}（${stopNote()}）。可简化任务、拆分步骤，或调高 ORBLOOP_MAX_STEPS / ORBLOOP_TURN_TIMEOUT_MS / ORBLOOP_TURN_MAX_TOKENS / ORBLOOP_MAX_TURN_COST_USD。`);
       break;
     }
     stepNum++;
@@ -801,6 +813,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         }
       } catch  (e){ /* compression must never break the loop */  reportError("repl", e); }
       if (stepNum > 1) ln(""); // visually separate each turn's LLM output block
+      llmCalls++;
       const model = await runModelCall({
         provider: runtimeState.services.provider,
         messages,
@@ -883,8 +896,11 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 
       if (postLimit) {
         ln(`  ${A.r}⛔ Turn stopped: ${postLimit}${A.R}`);
-        logEvent("TURN_LIMIT_EXCEEDED", { reason: postLimit, steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd });
-        errToChat(`本轮已停止：${postLimit}。可简化任务、拆分步骤，或调高 ORBLOOP_MAX_STEPS / ORBLOOP_TURN_TIMEOUT_MS / ORBLOOP_TURN_MAX_TOKENS / ORBLOOP_MAX_TURN_COST_USD。`);
+        // The reply that just came back may carry tool calls; the limit fires
+        // before the ACT phase, so those calls never ran. Say so (issue #58).
+        const pendingNames = toolCalls.map((tc: { name: string }) => String(tc.name).replace(/^orbloop:/, ""));
+        logEvent("TURN_LIMIT_EXCEEDED", { reason: postLimit, ...turnNumbers(), pendingToolCalls: pendingNames.length, pendingTools: pendingNames.slice(0, 8), counting: COUNTING });
+        errToChat(`本轮已停止：${postLimit}（${stopNote(pendingNames)}）。可简化任务、拆分步骤，或调高 ORBLOOP_MAX_STEPS / ORBLOOP_TURN_TIMEOUT_MS / ORBLOOP_TURN_MAX_TOKENS / ORBLOOP_MAX_TURN_COST_USD。`);
         break;
       }
 
@@ -967,6 +983,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         turn,
         saveSessionState,
       });
+      toolCallCount += toolCalls.length;
       // Explicit completion: the model called orbloop:finish_task. End the
       // turn now instead of spending another LLM call guessing from text.
       if (turn.finishRequested) {
