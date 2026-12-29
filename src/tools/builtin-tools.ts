@@ -25,7 +25,8 @@ export function safeDecode(buf: Buffer): string {
   }
   return utf8;
 }
-import { join, resolve, extname } from "node:path";
+import { join, resolve, extname, isAbsolute } from "node:path";
+import { homedir } from "node:os";
 import {
   isInsideSelectedWorkspace,
   isInsideWorkspace,
@@ -107,6 +108,107 @@ export function parseExitCodeList(raw: unknown): number[] {
   return text.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean)
     .map((s) => Number(s)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 255)
     .slice(0, 8);
+}
+
+// ---- Static path gate for shell commands (issue #36) ----
+// read/write/edit/ls/... run through guardRead/guardWrite; bash did not, so
+// `cat ~/.ssh/id_rsa`, `echo x > .env` and `echo x > .orbloop/state.json` were
+// only screened by the command classifier, which looks for dangerous patterns
+// rather than for the paths a command names. This gate resolves the targets a
+// command names literally and runs them through the same guards. Paths that
+// cannot be read statically (variables, subshells, globs) are NOT pretended to
+// be covered — the result says how many targets were checked.
+const SHELL_READ_VERBS = new Set(["cat", "head", "tail", "wc", "nl", "od", "strings", "grep", "egrep", "fgrep", "rg", "jq", "less", "more", "md5sum", "sha256sum", "file"]);
+const SHELL_WRITE_VERBS = new Set(["touch", "mkdir", "rm", "rmdir", "truncate", "tee", "cp", "mv", "install", "ln", "dd"]);
+const SHELL_DEVICE_TARGETS = new Set(["/dev/null", "/dev/tty", "/dev/stdout", "/dev/stderr", "/dev/zero", "/dev/stdin", "nul", "con", "nul:"]);
+
+function expandHomePath(tok: string): string {
+  if (tok === "~") return homedir();
+  if (tok.startsWith("~/")) return join(homedir(), tok.slice(2));
+  return tok;
+}
+
+function looksLikePath(tok: string): boolean {
+  if (!tok || tok.startsWith("-") || tok.startsWith("$") || tok.includes("$(") || tok.includes("`")) return false;
+  if (/^[0-9.]+[a-zA-Z%]?$/.test(tok)) return false; // sizes, counts, durations
+  return true;
+}
+
+function shellTokens(segment: string): string[] {
+  const toks: string[] = [];
+  let cur = "", q: string | null = null, started = false;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (q) { if (ch === q) q = null; else cur += ch; started = true; continue; }
+    if (ch === "\\") { cur += segment[i + 1] ?? ""; started = true; i++; continue; }
+    if (ch === "'" || ch === '"') { q = ch; started = true; continue; }
+    if (/\s/.test(ch)) { if (started) { toks.push(cur); cur = ""; started = false; } continue; }
+    cur += ch; started = true;
+  }
+  if (started) toks.push(cur);
+  return toks;
+}
+
+/** Literal write/read targets named by a shell command (best effort). */
+function shellPathTargets(command: string): { writes: string[]; reads: string[]; opaque: boolean } {
+  const writes: string[] = [], reads: string[] = [];
+  for (const seg of commandSegments(command)) {
+    // Redirections: `> f`, `>> f`, `2> f`, `&> f` — a target is a write. Quoted
+    // text is removed first so `git commit -m "a > b"` is not read as a write.
+    const bare = seg.replace(/"[^"]*"|'[^']*'/g, " ");
+    const redirect = /(?<!>)(?:>>?|\d>>?|&>)\s*([^\s;|&<>]+)/g;
+    for (const m of bare.matchAll(redirect)) if (m[1] && !m[1].startsWith("&")) writes.push(m[1]);
+    const toks = shellTokens(seg);
+    let vi = -1;
+    for (let i = 0; i < toks.length && i < 4; i++) {
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i])) continue; // FOO=bar
+      if (["sudo", "env", "time", "command", "nohup"].includes(toks[i])) continue;
+      vi = i; break;
+    }
+    if (vi < 0) continue;
+    const verb = toks[vi].toLowerCase();
+    const rest = toks.slice(vi + 1).filter((t) => !t.startsWith("-"));
+    if (SHELL_READ_VERBS.has(verb)) { for (const t of rest) if (looksLikePath(t)) reads.push(t); }
+    if (!SHELL_WRITE_VERBS.has(verb)) continue;
+    if (verb === "cp" || verb === "mv" || verb === "install" || verb === "ln") {
+      if (rest.length >= 2) writes.push(rest[rest.length - 1]);
+      if (verb === "cp" || verb === "install") reads.push(rest[0]);
+      continue;
+    }
+    if (verb === "dd") {
+      const of = rest.find((t) => t.startsWith("of="));
+      if (of) writes.push(of.slice(3));
+      continue;
+    }
+    for (const t of rest) if (looksLikePath(t)) writes.push(t);
+  }
+  const opaque = /\$\(|`|\*/.test(command);
+  return { writes, reads, opaque };
+}
+
+export async function guardBashPaths(command: string, cwd: string, ctx?: Record<string, unknown>): Promise<{ deny?: string; checked: number; opaque: boolean }> {
+  const { writes, reads, opaque } = shellPathTargets(command);
+  let checked = 0;
+  for (const raw of writes) {
+    const tok = expandHomePath(raw);
+    if (SHELL_DEVICE_TARGETS.has(tok.toLowerCase())) continue;
+    const abs = isAbsolute(tok) ? tok : resolve(cwd, tok);
+    checked++;
+    const deny = await guardWrite(abs, ctx);
+    if (deny) return { deny: `bash write target: ${deny}`, checked, opaque };
+  }
+  for (const raw of reads) {
+    const tok = expandHomePath(raw);
+    if (SHELL_DEVICE_TARGETS.has(tok.toLowerCase())) continue;
+    // Bare words are usually patterns (grep foo); bare *filenames* with a dot
+    // (`.env`) still hit the secret read check.
+    if (!/[/\\~]/.test(tok) && !isAbsolute(tok) && !/\./.test(tok)) continue;
+    const abs = isAbsolute(tok) ? tok : resolve(cwd, tok);
+    checked++;
+    const deny = await guardRead(abs, ctx);
+    if (deny) return { deny: `bash read target: ${deny}`, checked, opaque };
+  }
+  return { checked, opaque };
 }
 
 // ---- Pure-Node recursive grep (no external binary needed) ----
@@ -521,6 +623,13 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       const probeCommand = isProbeCommand(cmd);
       if (!bashEnabled) return { success: false, output: "", error: "BLOCKED: bash is disabled by config (virtualization.bash.enabled=false)" };
       const cwd = (a.cwd as string) || getSelectedWorkspace() || getWorkspaceRoot();
+      // Path gate: the read/write guards apply to paths this command names
+      // literally, same as read/write/edit tools (issue #36).
+      const pathGate = await guardBashPaths(cmd, cwd, ctx);
+      if (pathGate.deny) return { success: false, output: "", error: pathGate.deny };
+      const pathGateNote = pathGate.checked > 0
+        ? `[path gate: ${pathGate.checked} target(s) checked${pathGate.opaque ? "; targets built from variables/globs were not checked" : ""}]`
+        : "";
       // Pipelines: only the last segment's status reaches the caller, so a crash
       // in `node ... | tail -3` reads as exit 0. `set -o pipefail` (bash only) makes
       // the shell report the first failing segment instead.
@@ -696,7 +805,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
           }
 
           const description = desc !== cmd.slice(0, 60) ? `[${desc}]\n` : "";
-          const fullOutput = description + parts.join("\n");
+          const fullOutput = description + parts.join("\n") + (pathGateNote ? `\n${pathGateNote}` : "");
           const success = !timedOut && !killedByUser && (exitCode === 0 || probeExit || expectedExit || sigpipeOk);
           // Always include full output (stdout + stderr) so the LLM can diagnose failures
           resolve({
