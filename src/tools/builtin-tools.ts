@@ -67,6 +67,48 @@ function shellEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+// ---- Exit-code semantics (issue #60) ----
+// An exit code alone cannot tell "the command failed" from "the command ran and
+// its answer was no". And in `a | b`, the shell reports only b's status, so the
+// failure of a segment that actually did the work disappears. Both used to be
+// reported as plain success/failure with no hint about what the code meant.
+const PROBE_SEGMENT = /^(?:!|command\s+|sudo\s+|time\s+)?(?:grep|egrep|fgrep|rg|ag|ack|diff|cmp|test|\[|findstr)\b/;
+
+/** Split a command line on `;`, `&&`, `||` and single `|` (quotes/escapes respected). */
+function commandSegments(cmd: string): string[] {
+  const segments: string[] = [];
+  let cur = "", quote: string | null = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (quote) { cur += ch; if (ch === quote) quote = null; continue; }
+    if (ch === "'" || ch === '"' || ch === "`") { quote = ch; cur += ch; continue; }
+    if (ch === "\\") { cur += ch + (cmd[i + 1] ?? ""); i++; continue; }
+    if (ch === "|" && cmd[i + 1] === "|") { segments.push(cur); cur = ""; i++; continue; }
+    if (ch === "|" || ch === ";" || ch === "&") { segments.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  segments.push(cur);
+  return segments.map((s) => s.trim()).filter(Boolean);
+}
+
+function lastCommandSegment(cmd: string): string {
+  return commandSegments(cmd).pop() ?? "";
+}
+
+/** grep/rg/diff/cmp/test exit 1 = "no match / no difference", i.e. a valid answer. */
+export function isProbeCommand(cmd: string): boolean {
+  return PROBE_SEGMENT.test(lastCommandSegment(cmd).replace(/^\(+/, ""));
+}
+
+/** `expectedExitCodes` accepts "1,2", [1,2] or "1 2". */
+export function parseExitCodeList(raw: unknown): number[] {
+  if (raw === undefined || raw === null) return [];
+  const text = Array.isArray(raw) ? raw.join(",") : String(raw);
+  return text.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean)
+    .map((s) => Number(s)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 255)
+    .slice(0, 8);
+}
+
 // ---- Pure-Node recursive grep (no external binary needed) ----
 // Directory searches are the case that broke under a minimal PATH: the binary
 // tier failed, and the old fallback only scanned single files — so a directory
@@ -469,13 +511,21 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       { name: "command", type: T, required: true, description: "Shell command or pipeline to execute" },
       { name: "cwd", type: T, required: false, description: "Working directory (default: project root)" },
       { name: "timeout", type: N, required: false, description: "Max runtime in ms (default 120s). The command is killed when this expires; 60s of silence also kills it." },
+      { name: "expectedExitCodes", type: T, required: false, description: "Extra exit codes that still mean success, e.g. \"1\" for a probe you expected to answer 'no'. grep/rg/diff/cmp/test exit 1 is already treated as a negative answer." },
       { name: "description", type: T, required: false, description: "Brief description of what this command does (shown in UI)" },
     ], defaultVisibility: "Worker", dangerous: true, source: "builtin",
     execute: async (a: any, ctx?: any) => {
       const cmd = a.command as string;
       const desc = (a.description as string) || cmd.slice(0, 60);
+      const expectedCodes = parseExitCodeList(a.expectedExitCodes);
+      const probeCommand = isProbeCommand(cmd);
       if (!bashEnabled) return { success: false, output: "", error: "BLOCKED: bash is disabled by config (virtualization.bash.enabled=false)" };
       const cwd = (a.cwd as string) || getSelectedWorkspace() || getWorkspaceRoot();
+      // Pipelines: only the last segment's status reaches the caller, so a crash
+      // in `node ... | tail -3` reads as exit 0. `set -o pipefail` (bash only) makes
+      // the shell report the first failing segment instead.
+      const hasPipeline = commandSegments(cmd).length > 1;
+      const pipedCmd = hasPipeline ? `set -o pipefail\n${cmd}` : cmd;
 
       // Safety: classify via BashSandbox (rules merged with config permissions.dangerousCommands)
       if (bashClassifier) {
@@ -507,11 +557,13 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
           const env = { ...shellEnv(), PYTHONIOENCODING: "utf-8", LANG: "en_US.UTF-8" };
           if (process.platform === "win32") {
             const bash = gitBashPath();
-            if (bash) return spawn(bash, ["--noprofile", "--norc", "-c", cmd], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+            if (bash) return spawn(bash, ["--noprofile", "--norc", "-c", pipedCmd], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
             return spawn(cmdExe(), ["/d", "/s", "/c", `chcp 65001 >nul 2>nul & ${cmd}`], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
           }
           // detached on POSIX = own process group, so forceKill can kill the
-          // whole tree (the shell's grandchildren).
+          // whole tree (the shell's grandchildren). bash is used for pipelines so
+          // pipefail is available; plain `sh` has no equivalent.
+          if (hasPipeline) return spawn("bash", ["-c", pipedCmd], { cwd, shell: false, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
           return spawn(cmd, [], { cwd, shell: true, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
         })();
 
@@ -603,19 +655,36 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
           const parts: string[] = [];
           parts.push(`Exit: ${exitCode}${signal ? ` (${signal})` : ""}  |  ${(duration / 1000).toFixed(1)}s  |  ${stdout.length}B out  |  ${stderr.length}B err`);
 
+          // Say what the code MEANS instead of leaving success/failure to the caller.
+          const probeExit = exitCode === 1 && probeCommand;
+          const expectedExit = expectedCodes.includes(exitCode) && exitCode !== 0;
+          const sigpipeOk = exitCode === 141 && hasPipeline;
+          if (probeExit) parts.push(`[exit 1 = no match / no difference (grep|rg|diff|cmp|test family) — a negative answer, not a failure]`);
+          if (expectedExit) parts.push(`[exit ${exitCode} is in expectedExitCodes — treated as success]`);
+          if (sigpipeOk) parts.push(`[exit 141 = SIGPIPE: a downstream stage closed the pipe (e.g. | head) — treated as success]`);
+          if (hasPipeline) {
+            const segs = commandSegments(cmd);
+            parts.push(`[pipeline: ${segs.length} segments; exit code refers to the last one${segs.length > 1 ? ", and with pipefail to the first failing one" : ""}]`);
+          }
+          const outLines = stdout.split("\n");
+          let outTruncated = false, errTruncated = stderr.length > 2000;
+
           // Truncation: head 300 lines + tail 20 lines if too long
-          const stdoutLines = stdout.split("\n");
           const maxHead = 300;
-          if (stdoutLines.length > maxHead + 40) {
-            parts.push(stdoutLines.slice(0, maxHead).join("\n"));
-            parts.push(`... ${stdoutLines.length - maxHead - 20} lines truncated ...`);
-            parts.push(stdoutLines.slice(-20).join("\n"));
+          if (outLines.length > maxHead + 40) {
+            outTruncated = true;
+            parts.push(outLines.slice(0, maxHead).join("\n"));
+            parts.push(`[output TRUNCATED: ${outLines.length} lines total; kept first ${maxHead} + last 20 — a stack trace at the head is cut off here]`);
+            parts.push(`... ${outLines.length - maxHead - 20} lines truncated ...`);
+            parts.push(outLines.slice(-20).join("\n"));
           } else if (stdout.trim()) {
+            if (stdout.length > 8000) outTruncated = true;
             parts.push(redact(stdout.slice(0, 8000)));
           }
 
           if (stderr.trim()) {
             parts.push(`--- STDERR ---`);
+            if (errTruncated) parts.push(`[stderr TRUNCATED: ${stderr.length} chars, kept first 2000]`);
             parts.push(redact(stderr.slice(0, 2000)));
           }
 
@@ -628,11 +697,13 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
 
           const description = desc !== cmd.slice(0, 60) ? `[${desc}]\n` : "";
           const fullOutput = description + parts.join("\n");
+          const success = !timedOut && !killedByUser && (exitCode === 0 || probeExit || expectedExit || sigpipeOk);
           // Always include full output (stdout + stderr) so the LLM can diagnose failures
           resolve({
-            success: exitCode === 0 && !timedOut && !killedByUser,
+            success,
             output: fullOutput,
-            error: exitCode !== 0 ? `Exit ${exitCode}${timedOut ? " (timeout)" : ""}. Output:\n${fullOutput}` : undefined,
+            outputTruncated: outTruncated || errTruncated,
+            error: success ? undefined : `Exit ${exitCode}${timedOut ? " (timeout)" : ""}. Output:\n${fullOutput}`,
           });
         });
 
