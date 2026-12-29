@@ -82,7 +82,10 @@ export function turnStopNotice(p: {
   pendingTools?: string[];
 }): string {
   const where = turnStopReason(p.reason, p.steps, p.maxSteps);
-  const counts = `本轮计数：循环步数 ${p.steps} / LLM 回复 ${p.llmCalls} 次 / 工具调用 ${p.toolCalls} 个（${COUNTING}）`;
+  let counts = `本轮计数：循环步数 ${p.steps} / LLM 回复 ${p.llmCalls} 次 / 工具调用 ${p.toolCalls} 个`;
+  // The definition only earns its space when the numbers disagree — that is the
+  // case the user cannot reconcile on their own (e.g. steps 19 vs 17 replies).
+  if (p.steps !== p.llmCalls) counts += `（${COUNTING}）`;
   const phaseNote = p.phase === "pre" ? `第 ${p.steps + 1} 步未执行即停止` : pendingToolsNote(p.pendingTools ?? []);
   return `本轮已停止：${where}；${phaseNote}；${counts}。${LIMIT_HINT}`;
 }

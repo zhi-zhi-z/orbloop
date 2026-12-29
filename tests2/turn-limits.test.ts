@@ -19,8 +19,12 @@ const { addDailyCost } = await import("../src/runtime/daily-cost.js");
 
 const HINT = "。可简化任务、拆分步骤，或调高 ORBLOOP_MAX_STEPS / ORBLOOP_TURN_TIMEOUT_MS / ORBLOOP_TURN_MAX_TOKENS / ORBLOOP_MAX_TURN_COST_USD。";
 const COUNTING = "steps = loop iterations (one model reply + its tool batch); llmCalls = model replies; toolCalls = individual tool invocations";
+/** Three numbers only — no definition when steps === llmCalls. */
 const counts = (steps: number, llmCalls: number, toolCalls: number) =>
-  `本轮计数：循环步数 ${steps} / LLM 回复 ${llmCalls} 次 / 工具调用 ${toolCalls} 个（${COUNTING}）`;
+  `本轮计数：循环步数 ${steps} / LLM 回复 ${llmCalls} 次 / 工具调用 ${toolCalls} 个`;
+/** Same three numbers plus the counting definition (only when they disagree). */
+const countsWithDef = (steps: number, llmCalls: number, toolCalls: number) =>
+  `${counts(steps, llmCalls, toolCalls)}（${COUNTING}）`;
 
 /** Collect the chat-side stop notices queryLoop emits (engine `error` events). */
 function captureChat() {
@@ -172,7 +176,7 @@ test("stop reason carries the step counter; pre and post say what actually happe
   );
   assert.equal(
     turnStopNotice({ reason: "token budget exceeded (312450/300000)", steps: 19, maxSteps: 40, phase: "pre", llmCalls: 17, toolCalls: 14 }),
-    `本轮已停止：token budget exceeded (312450/300000) at step 19/40；第 20 步未执行即停止；${counts(19, 17, 14)}${HINT}`,
+    `本轮已停止：token budget exceeded (312450/300000) at step 19/40；第 20 步未执行即停止；${countsWithDef(19, 17, 14)}${HINT}`,
   );
   // post fires before the ACT phase: the reply exists, its tool calls do not run.
   assert.equal(
@@ -180,12 +184,39 @@ test("stop reason carries the step counter; pre and post say what actually happe
       reason: "token budget exceeded (312450/300000)", steps: 19, maxSteps: 40, phase: "post", llmCalls: 17, toolCalls: 14,
       pendingTools: ["bash", "read", "write", "grep", "glob"],
     }),
-    `本轮已停止：token budget exceeded (312450/300000) at step 19/40；模型回复已产出，但其中 5 个工具调用未执行（bash、read、write…）；${counts(19, 17, 14)}${HINT}`,
+    `本轮已停止：token budget exceeded (312450/300000) at step 19/40；模型回复已产出，但其中 5 个工具调用未执行（bash、read、write…）；${countsWithDef(19, 17, 14)}${HINT}`,
   );
   assert.equal(
     turnStopNotice({ reason: "token budget exceeded (312450/300000)", steps: 19, maxSteps: 40, phase: "post", llmCalls: 19, toolCalls: 24, pendingTools: [] }),
     `本轮已停止：token budget exceeded (312450/300000) at step 19/40；模型回复已产出，本轮没有待执行的工具调用；${counts(19, 19, 24)}${HINT}`,
   );
+});
+
+test("the counting definition appears only when steps and llmCalls disagree", () => {
+  const notice = (phase: "pre" | "post", steps: number, llmCalls: number, pendingTools: string[] = []) =>
+    turnStopNotice({ reason: "token budget exceeded (312450/300000)", steps, maxSteps: 40, phase, llmCalls, toolCalls: 14, pendingTools });
+  // Equal counts: three numbers, no definition — nothing to reconcile.
+  assert.equal(
+    notice("pre", 19, 19),
+    `本轮已停止：token budget exceeded (312450/300000) at step 19/40；第 20 步未执行即停止；${counts(19, 19, 14)}${HINT}`,
+  );
+  assert.equal(
+    notice("post", 19, 19, ["bash", "read"]),
+    `本轮已停止：token budget exceeded (312450/300000) at step 19/40；模型回复已产出，但其中 2 个工具调用未执行（bash、read）；${counts(19, 19, 14)}${HINT}`,
+  );
+  // Unequal counts: append the definition, in both phases.
+  assert.equal(
+    notice("pre", 19, 17),
+    `本轮已停止：token budget exceeded (312450/300000) at step 19/40；第 20 步未执行即停止；${countsWithDef(19, 17, 14)}${HINT}`,
+  );
+  assert.equal(
+    notice("post", 19, 17),
+    `本轮已停止：token budget exceeded (312450/300000) at step 19/40；模型回复已产出，本轮没有待执行的工具调用；${countsWithDef(19, 17, 14)}${HINT}`,
+  );
+  assert.doesNotMatch(notice("pre", 19, 19), /steps = loop iterations/);
+  assert.doesNotMatch(notice("post", 19, 19), /steps = loop iterations/);
+  assert.match(notice("pre", 19, 17), /steps = loop iterations/);
+  assert.match(notice("post", 19, 17), /steps = loop iterations/);
 });
 
 test("pending tool names normalize both the model and the registry spelling", () => {
@@ -214,8 +245,9 @@ test("pre-step stop notice says the step was never executed", async () => {
     assert.equal(calls, 0, "a pre-step stop must not call the model");
     assert.match(
       stopNoticeOf(chat.messages),
-      /^本轮已停止：daily cost budget exceeded .* at step 0\/50；第 1 步未执行即停止；本轮计数：循环步数 0 \/ LLM 回复 0 次 \/ 工具调用 0 个/,
+      /^本轮已停止：daily cost budget exceeded .* at step 0\/50；第 1 步未执行即停止；本轮计数：循环步数 0 \/ LLM 回复 0 次 \/ 工具调用 0 个。/,
     );
+    assert.doesNotMatch(stopNoticeOf(chat.messages), /steps = loop iterations/, "steps === llmCalls: no definition needed");
   } finally {
     runtimeState.persistentUsage.cost = savedCost;
     setEnv({ ORBLOOP_MAX_DAILY_COST_USD: undefined, ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
