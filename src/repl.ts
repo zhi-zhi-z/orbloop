@@ -99,7 +99,7 @@ import {
 } from "./runtime/startup-guidance.js";
 import { checkLatestRelease, updateCheckEnabled } from "./runtime/update-check.js";
 import { runToolBatch } from "./runtime/tool-batch.js";
-import { getTurnLimits, turnLimitReason } from "./runtime/turn-limits.js";
+import { getTurnLimits, turnLimitReason, turnStopNotice, turnStopReason } from "./runtime/turn-limits.js";
 import { getCostLimits, costLimitReason, estimateCostUsd, rollCostDay } from "./runtime/cost.js";
 import { readDailyCostRecovering, addDailyCost } from "./runtime/daily-cost.js";
 import { createRuntimeState, createTurnState, type ReadyRuntimeState } from "./runtime/state.js";
@@ -680,9 +680,11 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     syncDailyCost(costState, costLimits.maxDailyUsd); // another engine may have spent since our last check
     const preLimit = turnLimitReason(turnLimits, { steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent }) || costLimitReason(costLimits, costState, turnCostUsd);
     if (preLimit) {
-      ln(`  ${A.r}⛔ Turn stopped: ${preLimit}${A.R}`);
-      logEvent("TURN_LIMIT_EXCEEDED", { reason: preLimit, steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd });
-      errToChat(`本轮已停止：${preLimit}。可简化任务、拆分步骤，或调高 ORBLOOP_MAX_STEPS / ORBLOOP_TURN_TIMEOUT_MS / ORBLOOP_TURN_MAX_TOKENS / ORBLOOP_MAX_TURN_COST_USD。`);
+      // stepNum is still the count of finished steps here: this step never ran.
+      const stopReason = turnStopReason(preLimit, stepNum, turnLimits.maxSteps);
+      ln(`  ${A.r}⛔ Turn stopped: ${stopReason}${A.R}`);
+      logEvent("TURN_LIMIT_EXCEEDED", { reason: stopReason, steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd, phase: "pre" });
+      errToChat(turnStopNotice({ reason: preLimit, steps: stepNum, maxSteps: turnLimits.maxSteps, phase: "pre" }));
       break;
     }
     stepNum++;
@@ -882,9 +884,12 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       messages.push(tcForMsg.length>0?{role:"assistant",content:turnText||"",toolCalls:tcForMsg,...(turnUsage?{usage:turnUsage}:{})}:{role:"assistant",content:turnText||" ",...(turnUsage?{usage:turnUsage}:{})});
 
       if (postLimit) {
-        ln(`  ${A.r}⛔ Turn stopped: ${postLimit}${A.R}`);
-        logEvent("TURN_LIMIT_EXCEEDED", { reason: postLimit, steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd });
-        errToChat(`本轮已停止：${postLimit}。可简化任务、拆分步骤，或调高 ORBLOOP_MAX_STEPS / ORBLOOP_TURN_TIMEOUT_MS / ORBLOOP_TURN_MAX_TOKENS / ORBLOOP_MAX_TURN_COST_USD。`);
+        // stepNum was incremented for this step, so it did run — its result
+        // just never reaches the user.
+        const stopReason = turnStopReason(postLimit, stepNum, turnLimits.maxSteps);
+        ln(`  ${A.r}⛔ Turn stopped: ${stopReason}${A.R}`);
+        logEvent("TURN_LIMIT_EXCEEDED", { reason: stopReason, steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd, phase: "post" });
+        errToChat(turnStopNotice({ reason: postLimit, steps: stepNum, maxSteps: turnLimits.maxSteps, phase: "post" }));
         break;
       }
 

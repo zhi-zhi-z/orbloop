@@ -10,10 +10,25 @@ import { join } from "node:path";
 const HOME = mkdtempSync(join(tmpdir(), "ouro-turn-limits-"));
 process.env.ORBLOOP_DATA_HOME = HOME;
 
-await import("../src/repl.js");
+const repl = await import("../src/repl.js");
 const seam = (globalThis as any).__orbloopTest;
+const runtimeState = seam.state();
 const { runModelCall } = await import("../src/runtime/model-call.js");
-const { getTurnLimits, turnLimitReason } = await import("../src/runtime/turn-limits.js");
+const { getTurnLimits, turnLimitReason, turnStopNotice, turnStopReason } = await import("../src/runtime/turn-limits.js");
+const { addDailyCost } = await import("../src/runtime/daily-cost.js");
+
+const HINT = "。可简化任务、拆分步骤，或调高 ORBLOOP_MAX_STEPS / ORBLOOP_TURN_TIMEOUT_MS / ORBLOOP_TURN_MAX_TOKENS / ORBLOOP_MAX_TURN_COST_USD。";
+
+/** Collect the chat-side stop notices queryLoop emits (engine `error` events). */
+function captureChat() {
+  const messages: string[] = [];
+  repl.setEngineSink((ev: any) => { if (ev?.type === "error") messages.push(String(ev.message ?? "")); });
+  return { messages, stop() { repl.setEngineSink(null); } };
+}
+
+function stopNoticeOf(messages: string[]): string {
+  return messages.find((m) => m.startsWith("本轮已停止：")) ?? "";
+}
 
 function setEnv(env: Record<string, string | undefined>) {
   for (const [k, v] of Object.entries(env)) {
@@ -140,4 +155,81 @@ test("runModelCall has an explicit aborting timeout independent of the user sign
   );
   assert.ok(Date.now() - t0 < 1000, "timeout must not wait for SDK defaults");
   assert.equal(signalSeen.signal?.aborted, true, "provider signal is aborted on timeout");
+});
+
+test("stop reason carries the step counter; each phase says whether the step ran", () => {
+  assert.equal(
+    turnStopReason("token budget exceeded (312450/300000)", 19, 40),
+    "token budget exceeded (312450/300000) at step 19/40",
+  );
+  // A disabled step cap must not print a bogus denominator.
+  assert.equal(
+    turnStopReason("token budget exceeded (312450/300000)", 19, 0),
+    "token budget exceeded (312450/300000) at step 19",
+  );
+  assert.equal(
+    turnStopNotice({ reason: "token budget exceeded (312450/300000)", steps: 19, maxSteps: 40, phase: "pre" }),
+    `本轮已停止：token budget exceeded (312450/300000) at step 19/40；第 20 步未执行即停止${HINT}`,
+  );
+  assert.equal(
+    turnStopNotice({ reason: "token budget exceeded (312450/300000)", steps: 19, maxSteps: 40, phase: "post" }),
+    `本轮已停止：token budget exceeded (312450/300000) at step 19/40；第 19 步已执行完、结果未返回${HINT}`,
+  );
+});
+
+test("limit checks run in the documented order: steps → wall-clock → tokens", () => {
+  const limits = { maxSteps: 40, wallClockMs: 900_000, maxTokens: 300_000, llmCallTimeoutMs: 180_000 };
+  assert.equal(turnLimitReason(limits, { steps: 40, elapsedMs: 900_000, tokens: 300_000 }), "max steps reached (40)");
+  assert.equal(turnLimitReason(limits, { steps: 39, elapsedMs: 900_000, tokens: 300_000 }), "wall-clock budget exceeded (900000ms)");
+  assert.equal(turnLimitReason(limits, { steps: 39, elapsedMs: 0, tokens: 300_000 }), "token budget exceeded (300000/300000)");
+});
+
+test("pre-step stop notice says the step was never executed", async () => {
+  setEnv({ ORBLOOP_MAX_STEPS: "50", ORBLOOP_TURN_MAX_TOKENS: "0", ORBLOOP_TURN_TIMEOUT_MS: "0", ORBLOOP_LLM_TIMEOUT_MS: "0", ORBLOOP_MAX_DAILY_COST_USD: "1" });
+  const savedCost = { ...runtimeState.persistentUsage.cost };
+  runtimeState.persistentUsage.cost = { dayKey: "", dayUsd: 0, sessionUsd: 0 };
+  addDailyCost(1); // another engine already burned the whole shared day budget
+  try {
+    let calls = 0;
+    setupLoop({ call: () => { calls++; return (async function* () { yield { type: "text_delta", delta: "should not run" }; })(); } });
+    const chat = captureChat();
+    try { await seam.queryLoop("spend money"); } finally { chat.stop(); }
+    assert.equal(calls, 0, "a pre-step stop must not call the model");
+    assert.match(stopNoticeOf(chat.messages), /^本轮已停止：daily cost budget exceeded .* at step 0\/50；第 1 步未执行即停止/);
+  } finally {
+    runtimeState.persistentUsage.cost = savedCost;
+    setEnv({ ORBLOOP_MAX_DAILY_COST_USD: undefined, ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
+  }
+});
+
+test("post-step stop notice says the step ran but its result never returned", async () => {
+  setEnv({ ORBLOOP_MAX_STEPS: "50", ORBLOOP_TURN_MAX_TOKENS: "25", ORBLOOP_TURN_TIMEOUT_MS: "0", ORBLOOP_LLM_TIMEOUT_MS: "0" });
+  try {
+    const counter = { calls: 0, tools: 0 };
+    setupLoop(varyingToolProvider(counter));
+    const chat = captureChat();
+    try { await seam.queryLoop("spend tokens forever"); } finally { chat.stop(); }
+    assert.equal(counter.calls, 3, "10 tokens/call: crosses 25 at step 3");
+    assert.equal(
+      stopNoticeOf(chat.messages),
+      `本轮已停止：token budget exceeded (30/25) at step 3/50；第 3 步已执行完、结果未返回${HINT}`,
+    );
+  } finally {
+    setEnv({ ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
+  }
+});
+
+test("when steps and tokens both cross the cap, the notice reports steps only", async () => {
+  setEnv({ ORBLOOP_MAX_STEPS: "3", ORBLOOP_TURN_MAX_TOKENS: "25", ORBLOOP_TURN_TIMEOUT_MS: "0", ORBLOOP_LLM_TIMEOUT_MS: "0" });
+  try {
+    const counter = { calls: 0, tools: 0 };
+    setupLoop(varyingToolProvider(counter));
+    const chat = captureChat();
+    try { await seam.queryLoop("hit both caps"); } finally { chat.stop(); }
+    const notice = stopNoticeOf(chat.messages);
+    assert.equal(notice, `本轮已停止：max steps reached (3) at step 3/3；第 3 步已执行完、结果未返回${HINT}`);
+    assert.doesNotMatch(notice, /token budget/);
+  } finally {
+    setEnv({ ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
+  }
 });
