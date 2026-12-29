@@ -40,6 +40,42 @@ All notable changes to OrbLoop Agent. Dates are local (Asia/Shanghai).
 
 > **v1.25.13 — 自我介绍不再念日期 / four identity-and-logging truth fixes**: a single user message ("做一个自我介绍") exposed three places where the runtime told the model — or the user — something false: every Windows start printed two `[orbloop:error]` lines for an absent Git registry key (a v1.24.0 regression of a v1.14 silence contract); the instance-name default was `sessionId.slice(0, 8)`, which in `YYYYMMDD-HHmmss-xxxx` ids is always today's DATE, so the model introduced itself as `20261228`; and the `ROLE` section ("This defines WHO you are") injected that date as the only definition of self for a single-instance session. A fourth, dead `config.prompt.role` read is removed rather than wired. The same release also carries the system-prompt rewrite (six edits: honesty about what is settled vs open, a conflict-resolution rule, communication prose, an outside-the-workspace notice, and the worker's real limits) plus two review-verified fact fixes: the `delegate` tool description no longer implies a worker can write inside the workspace, and the never-read `config.agents.defaultWorkerBudget` key is gone (its 6 / 2000 / 120000 now live as named constants beside the loop that enforces them). No new tools or protocol surface.
 
+> **v1.25.14 — 首屏做减法 / the first screen says less**: the startup screen was a 6-line figlet wordmark, a separator rule, a version line, then `Coordinator:`/`Tools:` lines — nine lines of furniture before the prompt. It is now four lines and a blank one: `◉ OrbLoop v1.25.14` (the version dimmed behind the brand), the tagline `local-first coding agent · terminal + desktop`, one dim status line `当前工作区：<path>  ·  <Provider> · <model>` (long paths shortened in the middle, the last directory always readable, permission mode moved to `/status`), and exactly one 「试试」 line picked from what the directory holds. `◉`/`·` degrade by themselves (`◆`, then plain-text `orbloop`) when the console cannot print UTF-8 — no variable to set. The update check no longer runs on the startup path and no longer prints into the terminal: it fires in the background and surfaces only on the idle status bar or in the new `/status`, and `ORBLOOP_SKIP_UPDATE_CHECK=1` disables it; `ORBLOOP_NO_BANNER=1` hides the two banner lines (the banner is shown on every start, never auto-hidden after the first). The `figlet` dependency is gone.
+
+## [1.25.14] — 2026-12-29
+
+### 首屏 / First screen
+
+- **banner 两行**（`src/runtime/startup-guidance.ts`、`src/repl.ts`）：`bannerLines(version, tier)` 返回 wordmark（`◉ OrbLoop` + 弱化的 `v1.25.14`）与 tagline 两行，删掉 `bootstrap()` 里的 figlet 调用、9 色循环与 `═══` 分隔线；banner 之后固定一个空行。tagline 定为 `local-first coding agent · terminal + desktop`（去掉冠词 a，补上 desktop）。
+- **一行弱化状态行**：`statusLine(dir, provider, model, tier, 80)` = `当前工作区：<路径>  ·  <供应商> · <模型>`；供应商按自家拼写（`deepseek` → `DeepSeek`，未知只首字母大写），**不含权限模式**（ask / accept-edits / bypass 一律不出现）。原来 `bootstrap()` 里 `Coordinator: … | Worker: …` 一行与 `Tools: … | Skills: … | Project: …` 一行删除，信息全部搬进 `/status`。
+- **路径中间省略**（`shortenPath`）：超出预算时优先保留「盘符/根 + `…` + 最后两级目录」，放不下再退到「最后一级」，最后一级永远可见；`/status` 打印未省略的完整路径。预算由 80 列减去标签、分隔符与模型信息得出，下限 24 列。
+- **只给一个「试试」**（`trySuggestionLine` + `projectShape`）：目录为空（只有点文件 / `node_modules`）→「做一个单文件记账网页，双击就能打开」；有入口文件（`package.json` / `index.ts` / `main.py` / `go.mod` / `Cargo.toml` 等）→「解释这个项目的入口、依赖和启动方式」；有文件但没有入口 →「先看看这个目录里都有什么」。原来的三条并排示例与「首次会话才提示」的 `isFirstWorkspaceSession()` 门槛一起删除：这一行现在是首屏的一部分，每次启动都有。
+- **`◉` / `·` 的自动退路**（`glyphTier` / `firstScreenGlyphs`）三档由程序判断，没有任何用户配置项：UTF-8 控制台 → `◉` + `·`；Windows 老代码页（没有 Windows Terminal / VS Code / `TERM` 证据的真实 TTY）→ `◆` + `·`（`◉` 不在 936/437 里，`◆` 和 `·` 在）；`TERM=dumb`、`ORBLOOP_ASCII=1` 或 C/POSIX 等非 UTF-8 locale → 纯文本 `orbloop` + `|` + `...`。重定向的 stdout 按 UTF-8 字节处理。
+- **banner 可隐藏**：`ORBLOOP_NO_BANNER=1` 只隐藏那两行 wordmark/tagline，状态行与「试试」照常；默认每次启动都显示，不做「首次之后自动隐藏」，也不写任何状态文件。
+
+### 更新检查 / Update check
+
+- **后台发起，不占启动路径**（新增 `src/runtime/update-check.ts`）：原来的 `bootstrap()` 里 `await fetch(releases/latest, 5s)` 会同步等网络并把 `⚡ Update available` 直接打到屏幕上（可能插进正在输入的行）。现在 `void checkLatestRelease(VERSION)` 后台跑，结果只进 `runtimeState.updateNotice`，仅在 **idle 状态栏**（`renderStatusBar` 新增第三参数）或 `/status` 出现；已有版本比较（numeric、容忍 `v` 前缀、相等/更旧不算）与 `tag_name` 解析都是纯函数。
+- **开关**：`ORBLOOP_SKIP_UPDATE_CHECK=1` 完全跳过请求；仅交互终端（stdin 是 TTY）才发起——管道/脚本运行没人看状态栏，且未完成的 socket 会把事件循环拖住直到 EOF 退出（`drainAndExit()` 不调用 `process.exit`）。engine 模式照旧不检查（桌面自带 updater）。
+- **`/status`**（`src/cli/slash/runtime.ts`，新增命令）：完整工作区路径、`供应商 · 协调模型 · Worker 模型`、权限模式、工具/技能/文件计数、会话 id + 实例名 + 版本与更新提示。README 的 Slash Commands 表与 `/help` 同步。
+
+### 变更 / Changed
+
+- 依赖：`figlet` 从 `package.json` / `package-lock.json` 移除（banner 不再需要字形工具），生产依赖降到 `js-yaml` / `openai` / `tsx`。
+- `src/tools/builtin-tools.ts` 的 `toolCount` 导出随旧启动行一起删除（唯一消费者已删）。
+- 版本号 **1.25.14**（`package.json`、`package-lock.json`、`src/version.ts` 三处同步）：README 顶部 Current/Previous 段与 banner 代码块、`tests2/README.md` 的清单/计数/覆盖口径一并刷新。
+
+### 验证 / Verification
+
+- `tests2/readme-banner.test.ts` 重录并扩到 3 条：README 代码块与真实 REPL stdout 逐字节相等（仍不 trim、只去 ANSI），`TERM=dumb` 下整块 banner 退成 `orbloop v1.25.14` + `local-first coding agent | terminal + desktop`，`ORBLOOP_NO_BANNER=1` 下 banner 完全消失而状态行与「试试」仍在。
+- `tests2/startup-guidance.test.ts`：新增 banner 两行、三档字形检测、`shortenPath` 中间省略、`providerLabel`、状态栏更新提示、`projectShape` 三种「试试」的单元断言；**有三处期望值按本次需求改变**（不是放宽）：① 原来断言输出里只有一行 `当前工作区：<完整路径>`，现在断言它与 `statusLine(ws, "DeepSeek", "deepseek-v4-pro", "unicode")` 等式（路径中段省略是需求，完整路径由 `/status` 覆盖）；② 原「空目录首次启动给三条示例 / 第二次不再出现」改为「每次启动恰好一行「试试」且空目录文案固定」；③ OpenAI-only 与 legacy 两条用例原先靠 `Coordinator: openai/` 证明「用的是哪个 provider」，改为靠状态行的 `OpenAI · gpt-4o-mini` / `DeepSeek · deepseek-v4-`。原「空目录提示只出一次」的 `isFirstWorkspaceSession()` 用例随该函数删除。
+- 新增 `tests2/update-check.test.ts`（5 条）：开关只认 `1`、版本比较（含相等/更旧/短版本/垃圾串）、`tag_name` 解析、注入 fetch 下的「只报更新、HTTP 失败不抛」、请求必带 `AbortSignal`。
+- `tests2/slash-commands.test.ts` 新增 2 条：`/status` 打印完整路径（无 `…`）、模型对、权限模式、计数、更新提示；半初始化状态下不抛且不谎称「已是最新」。
+- `tests2/fixtures/turn-prompt-golden.json` **未改动**：首屏不进入系统提示词，`prompt-golden.test.ts` 三条仍逐字节通过。
+- `tests2/repl-eof.test.ts` 的版本断言与 `tests2/engine-stdout-purity.test.ts` 的 REPL-only 文案清单同步到新首屏（engine stdout 仍是纯 JSONL）。
+- 门禁（2026-12-29，本机 Windows 实测）：`typecheck` 0 error；`tests2` **702/702**（0 skip，v1.25.13 为 687）；legacy **15/15**；desktop **10/10**；`test:coverage` 全量 **85.82% lines / 76.88% branches / 86.47% functions**（v1.25.13 为 85.70/76.73/86.35），**67 个 per-module gate 全过**（`repl.ts` 72.81/76.40/90.38、`tui/render.ts` 80/72.72/85.71、`cli/slash/runtime.ts` 68.47/79.16/100、新增 `runtime/update-check.ts` 100/100/100）；`audit:imports` 0、`dead:check` 0、`audit:catches` 1（基线）、`audit:any` **462**（基线 463，只降不升）、`audit:prod` 0；`test:mutation` **11/11**；`test:soak`（loop 120 + group 20，14 项检查）全过。Linux 侧由 PR 的 CI job 实测（两平台 job 见 PR checks），本机无法替跑。
+
+
 ## [1.25.13] — 2026-12-28
 
 ### 提示词 / Prompt

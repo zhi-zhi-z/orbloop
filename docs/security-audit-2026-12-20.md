@@ -23,7 +23,7 @@ third-party penetration test.
 | 7 | P1 | Provider API keys/tokens inherited by child bash/search/git processes; secret outputs redacted only in some tools | `shellEnv()` strips `*_API_KEY/*_TOKEN/*_SECRET/*_PASSWORD` env vars from child tools; search/grep/git outputs redacted (bash already redacted stdout/stderr); tests |
 | 8 | P1 | `while(true)` had only soft gates; no step/wall-clock/turn-token cap; no explicit LLM timeout (SDK defaults; SDK retries) | `runtime/turn-limits.ts`: defaults max 40 steps, 15 min wall, 300k tokens, 180s per LLM call; env overrides `ORBLOOP_MAX_STEPS`, `ORBLOOP_TURN_TIMEOUT_MS`, `ORBLOOP_TURN_MAX_TOKENS`, `ORBLOOP_LLM_TIMEOUT_MS`; `TURN_LIMIT_EXCEEDED` event; per-call `AbortSignal.any` timeout; provider `maxRetries: 0`; tests |
 | 9 | P2 | `iconv-lite` used via `require()` in ESM and undeclared; effectively always threw | Node built-in `TextDecoder("gbk")`; test |
-| 10 | P2 | stale `dist/` made `npm start` run pre-refactor code; unused deps `adm-zip/docx/pptxgenjs`; permanently skipped `subtask-notice.test.ts` (9 tsc errors) | `start` = `tsx src/repl.ts`; stale `dist/` removed; unused deps uninstalled (`figlet` retained — dynamically imported in bootstrap); obsolete N/A spec removed |
+| 10 | P2 | stale `dist/` made `npm start` run pre-refactor code; unused deps `adm-zip/docx/pptxgenjs`; permanently skipped `subtask-notice.test.ts` (9 tsc errors) | `start` = `tsx src/repl.ts`; stale `dist/` removed; unused deps uninstalled (`figlet` was kept at the time — dynamically imported in bootstrap — and removed in v1.25.14 when the banner became two lines of text); obsolete N/A spec removed |
 
 ## Open findings — next security batches
 

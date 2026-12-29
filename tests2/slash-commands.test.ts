@@ -12,6 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRuntimeState } from "../src/runtime/state.js";
 import { dispatchSlash } from "../src/cli/slash/index.js";
+import { getWorkspaceRoot } from "../src/security/paths.js";
+import { canonicalPath } from "../bin/workspace-choice.js";
 import type { SlashContext } from "../src/cli/slash/context.js";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-slash-"));
@@ -197,6 +199,44 @@ test("/sandbox /metrics /diff /debug reuse", async () => {
   await run("/debug", ctx);
   assert.ok(out.some((l) => l.includes("Debug server already running")));
   assert.ok(out.some((l) => l.includes("token=tok")));
+});
+
+test("/status is where the facts the banner drops live (full path, model pair, permission)", async () => {
+  const { ctx, out, state } = makeCtx();
+  state.services.provider = { name: "deepseek" };
+  state.model = "deepseek-v4-pro";
+  state.workerModel = "deepseek-v4-flash";
+  state.permissionMode = "accept-edits";
+  state.sessionId = "20261229-000000-abcd";
+  state.instanceName = "demo-instance";
+  state.updateNotice = "↑ v1.25.15";
+  state.services.toolRegistry = { listAll: () => [{}, {}, {}] };
+  state.services.skillInstaller = { listInstalled: () => [{}] };
+  state.services.projectIndex = { fileCount: 7 };
+
+  assert.equal(await run("/status", ctx), true);
+  const text = out.join("\n");
+  // The FULL workspace path — the first screen deliberately shortens the middle.
+  assert.ok(text.includes(`工作区：${canonicalPath(getWorkspaceRoot())}`), text);
+  assert.equal(text.includes("…"), false, "no middle-ellipsis here; the full path is the point");
+  // Provider · model, and the worker model that no longer has a banner line.
+  assert.match(text, /DeepSeek [·|] deepseek-v4-pro [·|] Worker [·|] deepseek-v4-flash/);
+  // The permission mode lives here and only here on the first screen path.
+  assert.match(text, /权限：accept-edits/);
+  // The counts the removed "Tools: …" line used to print.
+  assert.match(text, /工具：3 built-in [·|] Skills 1 installed [·|] Project 7 files/);
+  assert.match(text, /20261229-000000-abcd/);
+  assert.match(text, /demo-instance/);
+  assert.match(text, /↑ v1\.25\.15 可用/);
+});
+
+test("/status never throws on a half-initialised state, and claims no update it did not confirm", async () => {
+  const { ctx, out } = makeCtx();
+  assert.equal(await run("/status", ctx), true);
+  const text = out.join("\n");
+  assert.match(text, /模型：unknown/);
+  assert.match(text, /工具：0 built-in [·|] Skills 0 installed [·|] Project 0 files/);
+  assert.equal(text.includes("可用"), false, "no background answer → no update claim");
 });
 
 test("/recipe list/run + workflow fallback + unknown suggestion", async () => {

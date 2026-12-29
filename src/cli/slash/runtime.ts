@@ -1,13 +1,35 @@
-// /switch, /diff, /sandbox, /metrics, /debug — local runtime/observability commands.
+// /status, /switch, /diff, /sandbox, /metrics, /debug — local runtime/observability commands.
 import { dataPath } from "../../data-home.js";
 import { GitIntegration } from "../../project/git.js";
 import { DebugServer } from "../../observability/debug-server.js";
 import { getWorkspaceRoot } from "../../security/paths.js";
 import { startConfigServer, openBrowser } from "../../web/config-server.js";
+import { canonicalPath } from "../../../bin/workspace-choice.js";
+import { VERSION } from "../../version.js";
+import { firstScreenGlyphs, glyphTier, providerLabel } from "../../runtime/startup-guidance.js";
 import type { SlashContext } from "./context.js";
 
 export async function handleRuntime(parsed: any, ctx: SlashContext): Promise<boolean> {
   const { log: ln, A, state } = ctx;
+  if (parsed.command === "/status") {
+    // Everything the first screen deliberately leaves out — the whole workspace
+    // path (the banner shows a middle-shortened one) and the permission mode
+    // (the banner never shows it) — plus the counts the old banner lines used
+    // to print.
+    const g = firstScreenGlyphs(glyphTier());
+    const light = ` ${g.sep} `;
+    const provider = providerLabel(state.services.provider?.name ?? "");
+    const tools = state.services.toolRegistry?.listAll().length ?? 0;
+    const skills = state.services.skillInstaller?.listInstalled().length ?? 0;
+    const files = state.services.projectIndex?.fileCount ?? 0;
+    ln(`  ${A.w}${A.B}Status${A.R}`);
+    ln(`  ${A.D}工作区：${canonicalPath(getWorkspaceRoot())}${A.R}`);
+    ln(`  ${A.D}模型：${provider}${light}${state.model || "unknown"}${light}Worker${light}${state.workerModel || state.model || "unknown"}${A.R}`);
+    ln(`  ${A.D}权限：${state.permissionMode}${A.R}`);
+    ln(`  ${A.D}工具：${tools} built-in${light}Skills ${skills} installed${light}Project ${files} files${A.R}`);
+    ln(`  ${A.D}会话：${state.sessionId}${light}实例 ${state.instanceName}${light}v${VERSION}${state.updateNotice ? `${light}${state.updateNotice} 可用` : ""}${A.R}`);
+    return true;
+  }
   if (parsed.command === "/switch") {
     try {
       const { port, url } = await startConfigServer();

@@ -34,7 +34,7 @@ import { createEofExitGuard } from "./cli/stdin-eof.js";
 import { WorkflowEngine } from "./orchestration/workflow-engine.js";
 import { SubtaskRegistry } from "./orchestration/subtasks.js";
 import { buildSessionTranscript, learnFromSession, SESSION_SUMMARY_SYSTEM } from "./recipes/session-learn.js";
-import { builtinTools, toolCount, setBashClassifier, classifyBashCommand, configureBashRuntime } from "./tools/builtin-tools.js";
+import { builtinTools, setBashClassifier, classifyBashCommand, configureBashRuntime } from "./tools/builtin-tools.js";
 import { resolveToolAlias } from "./tools/namespaces.js";
 import { McpClient } from "./mcp/client.js";
 import { mcpToolDangerous, mcpServerTrustLabel, sanitizeMcpDescription } from "./mcp/policy.js";
@@ -86,14 +86,18 @@ import { runModelCall } from "./runtime/model-call.js";
 import { recoverFromModelError } from "./runtime/model-recovery.js";
 import { modelEndpointContext } from "./llm/error-guidance.js";
 import {
-  workspaceLine,
+  bannerLines,
+  bannerSuppressed,
+  glyphTier,
+  providerLabel,
+  statusLine,
+  trySuggestionLine,
   workspaceDangerHint,
   nonInteractiveTerminalNotice,
-  emptyProjectHint,
   missingApiKeyHint,
   missingProviderHint,
-  isFirstWorkspaceSession,
 } from "./runtime/startup-guidance.js";
+import { checkLatestRelease, updateCheckEnabled } from "./runtime/update-check.js";
 import { runToolBatch } from "./runtime/tool-batch.js";
 import { getTurnLimits, turnLimitReason } from "./runtime/turn-limits.js";
 import { getCostLimits, costLimitReason, estimateCostUsd, rollCostDay } from "./runtime/cost.js";
@@ -525,7 +529,9 @@ function renderTodos():string{ return renderTodoPanel(runtimeState.todoList); }
 function status(state:string):void{
   if (state === "idle" || state === "reasoning") runtimeState.services.blackboard?.sync({ state: state as any });
   if (state !== "idle") return;
-  ln(renderStatusBar(runtimeState.ctxUsage));
+  // The update notice rides here, on a line drawn at idle — never in the
+  // middle of a prompt or a running turn.
+  ln(renderStatusBar(runtimeState.ctxUsage, undefined, runtimeState.updateNotice ?? undefined));
 }
 
 // ---- Ephemeral conversation memory (session-level, survives across queries) ----
@@ -1218,42 +1224,33 @@ export function createBashSandbox(): BashSandbox {
  * Startup guidance for the human REPL — never in engine mode: the desktop
  * child's stdout is the JSONL protocol, so not one byte may be added there.
  *
- * Prints `当前工作区：<abs>` (one line), plus — only when it matters — the
- * dangerous-workspace warning and the "stdin is not a real terminal" reminder.
- * All three reuse src/runtime/startup-guidance.ts so the wording lives in one
- * place, and none of them blocks startup: each ends with a command to retype.
+ * The first screen is fixed: banner (≤ 4 lines, suppressed by
+ * ORBLOOP_NO_BANNER=1), blank line, one dim status line
+ * (`当前工作区：<path> · <Provider> · <model>`), one 「试试」 line, blank line.
+ * The dangerous-workspace warning and the "stdin is not a real terminal"
+ * reminder come between the status line and the suggestion, only when they
+ * apply, and none of them blocks startup: each ends with a command to retype.
+ * All wording comes from src/runtime/startup-guidance.ts.
  */
 function printStartupGuidance(): void {
   if (ENGINE_MODE) return;
   const workspace = getSelectedWorkspace() ?? process.cwd();
-  ln(workspaceLine(workspace));
+  ln(statusLine(workspace, providerLabel(runtimeState.services.provider?.name ?? ""), runtimeState.model));
   for (const line of workspaceDangerHint(workspace)) ln(line);
   if (!process.stdin.isTTY) for (const line of nonInteractiveTerminalNotice()) ln(line);
-}
-
-/**
- * First-run examples, only for a brand-new session in a directory that holds no
- * project files. "Already shown" is derived from the existing session records
- * (scoped by workDir), so no new state/log file is created and the hint cannot
- * reappear on the next start in the same directory.
- */
-function printEmptyProjectHint(): void {
-  if (ENGINE_MODE) return;
-  if (runtimeState.services.projectIndex?.fileCount !== 0) return;
-  if (!isFirstWorkspaceSession(dataPath("sessions"), process.cwd(), runtimeState.sessionId)) return;
-  for (const line of emptyProjectHint()) ln(line);
+  // Exactly one thing to try, chosen from what the directory holds — the
+  // first-run-only gate is gone: the line is one dim row of the first screen.
+  ln(trySuggestionLine(workspace));
+  ln("");
 }
 
 export async function bootstrap(): Promise<EngineHandle> {
-  if (!ENGINE_MODE) {
-    const figlet = await import("figlet");
-    let art = ""; try { art = figlet.default.textSync("ORBLOOP", { font: "Big" }); } catch { art = "ORBLOOP"; }
-    const lines = art.split("\n").filter((l: string) => l.trim());
-    const colors = ["\x1b[35;1m", "\x1b[35;1m", "\x1b[36;1m", "\x1b[36;1m", "\x1b[34;1m", "\x1b[34;1m", "\x1b[35;1m", "\x1b[36;1m", "\x1b[34;1m"];
-    const D = "\x1b[2m";
-    for (let i = 0; i < lines.length; i++) ln(" " + colors[i % colors.length] + lines[i] + "\x1b[0m");
-    ln(`${D}  ═══════════════════════════════════════════════════════════════  \x1b[0m`);
-    ln(`\x1b[35;1m  OrbLoop\x1b[0m ${D}v${VERSION} — a local-first coding agent for your terminal\x1b[0m\n`);
+  if (!ENGINE_MODE && !bannerSuppressed()) {
+    // Two lines, not the old six-line figlet block: wordmark with the version
+    // dimmed behind it, plus the tagline. A legacy console gets `◆`/plain text
+    // from glyphTier() automatically — no variable for the user to set.
+    for (const line of bannerLines(VERSION, glyphTier())) ln(line);
+    ln("");
   }
 
   runtimeState.services.config=loadConfig();
@@ -1272,7 +1269,6 @@ export async function bootstrap(): Promise<EngineHandle> {
   // normal flow. Desktop always uses its cwd; there is no runtime workspace_set.
   setSelectedWorkspace(desktopWorkspaceFromCwd ? process.cwd() : (runtimeState.services.config.security?.workspaceRoot ?? getWorkspaceRoot()));
   setInjectionMode(runtimeState.services.config.security?.promptInjection ?? "tag");
-  printStartupGuidance();
   // P2: auto-learn recipes after complex tasks (default on)
   runtimeState.autoLearnEnabled = runtimeState.services.config.recipes?.autoLearn ?? true;
   runtimeState.sessionAutoLearnEnabled = runtimeState.services.config.recipes?.sessionAutoLearn ?? true;
@@ -1309,8 +1305,12 @@ export async function bootstrap(): Promise<EngineHandle> {
     process.exit(1);
   }
   runtimeState.services.provider=coordModel.provider;runtimeState.model=coordModel.model;
+  runtimeState.workerModel=workerModel.model;
   runtimeState.coordTemp=coordModel.temperature;runtimeState.coordMaxTok=coordModel.maxTokens;runtimeState.coordThinking=coordModel.thinking ?? "auto";
   runtimeState.coordCtxWin = coordModel.contextWindow && coordModel.contextWindow > 0 ? coordModel.contextWindow : 0;
+  // First screen: banner was already drawn above; the status line knows the
+  // workspace and the model only now, so it (plus 试试) is printed here.
+  printStartupGuidance();
   const caps=detectCapabilities();const sess=initSession(runtimeState.services.config,caps,process.cwd());runtimeState.sessionId=sess.meta.sessionId;
   // ---- Multi-instance coordination (blackboard + inbox) ----
   // Never derive the name from the session id: its first 8 chars are the DATE.
@@ -1356,7 +1356,6 @@ export async function bootstrap(): Promise<EngineHandle> {
   sessionGcTick("startup");
   setInterval(() => sessionGcTick("interval"), Math.max(1, runtimeState.services.config.garbageCollection.sweepIntervalMinutes || 60) * 60_000).unref?.();
   runtimeState.services.projectIndexer=new ProjectIndexer(process.cwd());runtimeState.services.projectIndex=runtimeState.services.projectIndexer.scan();
-  printEmptyProjectHint();
   runtimeState.services.checkpointManager=new CheckpointManager(sess.paths.sessionDir);
 
   runtimeState.services.toolRegistry=new ToolRegistry();
@@ -1699,8 +1698,9 @@ export async function bootstrap(): Promise<EngineHandle> {
   if (!ENGINE_MODE && process.env["WECHAT_CORP_ID"] && process.env["WECHAT_TOKEN"]) {
     ln(`${A.y}WeChat credentials detected but not started: run \`npm run wechat\` (dedicated read-only entry).${A.R}`);
   }
-  ln(`${A.D}Coordinator: ${coordModel.provider.name}/${coordModel.model} | Worker: ${workerModel.provider.name}/${workerModel.model}${A.R}`);
-  ln(`${A.D}Tools: ${toolCount} built-in | Skills: ${runtimeState.services.skillInstaller.listInstalled().length} installed | Project: ${runtimeState.services.projectIndex?.fileCount||0} files${A.R}`);
+  // The old "Coordinator: … | Worker: …" and "Tools: … | Skills: … | Project: …"
+  // lines are gone from the first screen: the model pair is the dim status line
+  // above, and all three counts live in /status.
   // Resume mode — supports partial ID matching
   const cliArgs = process.argv.slice(2);
   const isContinue = cliArgs[0] === "continue";
@@ -1781,13 +1781,18 @@ export async function bootstrap(): Promise<EngineHandle> {
       ln(`${A.g}⚡ Config changed on disk (restart to apply): ${newCoord.provider.name}/${newCoord.model}${A.R}`);
     } catch  (e){ /* keep old values */  reportError("repl", e); }
   }, process.cwd());
-  // Auto-update check — the desktop app ships its own updater; skip in engine
-  // mode (also avoids a network round-trip on every engine child boot).
-  if (!ENGINE_MODE) {
-    try {
-      const resp = await fetch("https://api.github.com/repos/zhi-zhi-z/orbloop/releases/latest", { signal: AbortSignal.timeout(5000) });
-      if (resp.ok) { const rj = await resp.json() as any; if (rj.tag_name && rj.tag_name !== `v${VERSION}`) ln(`${A.y}⚡ Update available: ${rj.tag_name}${A.R}`); }
-    } catch  (e){ /* network unavailable */  reportError("repl", e); }
+  // Auto-update check — fired in the background, never awaited: startup must not
+  // sit on the network, and the answer is only ever shown on a line drawn at
+  // idle (the status bar) or in /status, so it cannot land inside a prompt the
+  // user is typing. Interactive terminals only: a piped/scripted run has nobody
+  // watching a status bar, and an open socket would also hold the event loop
+  // open after stdin hits EOF (see drainAndExit). ORBLOOP_SKIP_UPDATE_CHECK=1
+  // skips the request entirely; the desktop ships its own updater, so engine
+  // mode skips it too.
+  if (!ENGINE_MODE && process.stdin.isTTY && updateCheckEnabled()) {
+    void checkLatestRelease(VERSION)
+      .then((tag) => { if (tag) runtimeState.updateNotice = `↑ ${tag}`; })
+      .catch((e) => reportError("update-check", e));
   }
 
   return {

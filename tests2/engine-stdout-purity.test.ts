@@ -17,7 +17,7 @@ import { isolatedEngineEnv } from "./helpers/isolated-env.js";
 import { cleanupTempDir, stopChild } from "./helpers/test-cleanup.js";
 
 /** Copy that only the human REPL may print. */
-const REPL_ONLY = ["当前工作区：", "  ✕ ", "  · 原因：", "  · 下一步：", "不会回显", "这个目录还没有项目文件"];
+const REPL_ONLY = ["当前工作区：", "  ✕ ", "  · 原因：", "  · 下一步：", "不会回显", "试试：", "OrbLoop v"];
 
 test("engine child stdout is pure JSONL — the REPL guidance never leaks in", { timeout: 180_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "orbloop-engine-purity-"));

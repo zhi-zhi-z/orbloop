@@ -2,14 +2,20 @@
 // Startup guidance — the three things a non-technical first-run user needs to
 // see, in plain language, in the first seconds of the REPL:
 //
-//   1. `当前工作区：<abs path>` — the invisible convention made visible.
+//   1. one dim status line: `当前工作区：<path>  ·  <Provider> · <model>` — the
+//      invisible workspace convention made visible, the middle of a long path
+//      shortened (the last directory always stays readable).
 //   2. a warning when that path is a dangerous workspace (disk root, C:\Windows,
 //      Program Files, the home directory itself, anywhere inside node_modules),
 //      WITHOUT blocking startup: the way out is `cd` + `orbloop`.
 //   3. a reminder that input is not echoed because stdin is not a real
 //      terminal (a pipe is still read — the echo is what is missing, and some
-//      editor panels do not forward keystrokes at all), plus a first-run
-//      example set for a project directory that has no files yet.
+//      editor panels do not forward keystrokes at all), plus exactly one
+//      「试试」line picked from what the directory actually holds.
+//
+// The banner itself (v1.25.14) is two lines: a wordmark with the version dimmed
+// behind the brand, and the tagline. Nothing else — the first screen is banner
+// (≤ 4 lines), blank, status line, 试试, blank, prompt.
 //
 // Rules these strings follow (enforced by tests2/startup-guidance.test.ts):
 //   * what you see → cause → one next step, always in that order, and the
@@ -17,17 +23,172 @@
 //   * ≤ 80 terminal columns per line (CJK counts as 2), no emoji pile-up;
 //   * one wording per condition (the danger hint asks checkWorkspaceChoice()
 //     which rule fired instead of re-deriving it here);
+//   * the console picks its own glyph set — a legacy Windows code page or a
+//     C/POSIX locale falls back to `◆` / plain-text `orbloop` automatically,
+//     never through a user-set variable;
 //   * never printed in engine mode (stdout there is the JSONL protocol).
 // =============================================================================
 
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { canonicalPath, checkWorkspaceChoice, isInsideNodeModules } from "../../bin/workspace-choice.js";
-import { sessionBelongsToWorkspace } from "../session/workspace-scope.js";
+import { displayWidth } from "../util/text-width.js";
+import { A } from "../tui/render.js";
 
-/** `当前工作区：<absolute path>` — one line, printed by every non-engine start. */
+/** `当前工作区：<absolute path>` — the path half of the dim status line. */
 export function workspaceLine(dir: string): string {
   return `当前工作区：${canonicalPath(dir)}`;
+}
+
+// ---- glyph tiers: the console decides, the user never configures -------------
+
+export type GlyphTier = "unicode" | "compat" | "ascii";
+
+export interface FirstScreenGlyphs {
+  /** Badge in front of the wordmark; empty in the plain-text tier. */
+  badge: string;
+  /** Separator inside a dim line (tagline, status line). */
+  sep: string;
+  /** Product name as printed. */
+  brand: string;
+  /** Ellipsis used when a path has to be shortened. */
+  ellipsis: string;
+}
+
+const GLYPHS: Record<GlyphTier, FirstScreenGlyphs> = {
+  // UTF-8 console (Windows Terminal, VS Code, CI, any UTF-8 locale): the mark
+  // the product is drawn with everywhere.
+  unicode: { badge: "◉", sep: "·", brand: "OrbLoop", ellipsis: "…" },
+  // Legacy Windows console (936/437 code page, no UTF-8 evidence): `◉` (U+25C9)
+  // is absent from those code pages, but `◆` and `·` are not.
+  compat: { badge: "◆", sep: "·", brand: "OrbLoop", ellipsis: "…" },
+  // Pure text: no glyph survives.
+  ascii: { badge: "", sep: "|", brand: "orbloop", ellipsis: "..." },
+};
+
+/**
+ * Which glyph set this console can actually print. Pure so every tier stays
+ * testable on any OS:
+ *   * `ORBLOOP_ASCII=1` / `TERM=dumb` → plain text;
+ *   * Windows: a redirected stdout (pipe/file) is UTF-8 bytes by definition;
+ *     a real console is UTF-8 when Windows Terminal / VS Code / a TERM-aware
+ *     shell reports itself, otherwise it is a legacy code page → `compat`;
+ *   * POSIX: a non-UTF-8, non-empty locale (C/POSIX/ISO-8859) → plain text.
+ */
+export function glyphTier(
+  env: Record<string, string | undefined> = process.env,
+  platform: NodeJS.Platform = process.platform,
+  isTTY: boolean = Boolean(process.stdout.isTTY),
+): GlyphTier {
+  if (env["ORBLOOP_ASCII"] === "1" || env["TERM"] === "dumb") return "ascii";
+  if (platform === "win32") {
+    if (!isTTY) return "unicode";
+    if (env["WT_SESSION"] || env["TERM_PROGRAM"] || env["TERM"] || env["CI"]) return "unicode";
+    return "compat";
+  }
+  const locale = env["LC_ALL"] || env["LC_CTYPE"] || env["LANG"];
+  if (locale && !/utf-?8/i.test(locale)) return "ascii";
+  return "unicode";
+}
+
+export function firstScreenGlyphs(tier: GlyphTier = glyphTier()): FirstScreenGlyphs {
+  return GLYPHS[tier];
+}
+
+/** `ORBLOOP_NO_BANNER=1` hides the two wordmark lines; nothing else changes. */
+export function bannerSuppressed(env: Record<string, string | undefined> = process.env): boolean {
+  return env["ORBLOOP_NO_BANNER"] === "1";
+}
+
+/** Product positioning, shared by the banner and the README banner block. */
+const TAGLINE_HEAD = "local-first coding agent";
+const TAGLINE_TAIL = "terminal + desktop";
+export const TAGLINE = `${TAGLINE_HEAD} · ${TAGLINE_TAIL}`;
+
+/**
+ * The banner: one wordmark line (version dimmed behind the brand) plus one
+ * tagline line. Two lines, never more — the six-line ASCII art is gone.
+ */
+export function bannerLines(version: string, tier: GlyphTier = glyphTier()): string[] {
+  const g = GLYPHS[tier];
+  const mark = g.badge ? `${g.badge} ${g.brand}` : g.brand;
+  return [
+    `${A.m}${A.B}${mark}${A.R} ${A.D}v${version}${A.R}`,
+    `${A.D}${TAGLINE_HEAD} ${g.sep} ${TAGLINE_TAIL}${A.R}`,
+  ];
+}
+
+// ---- one dim status line ------------------------------------------------------
+
+/** Below this the path stops being useful; the last directory still wins. */
+const MIN_PATH_COLUMNS = 24;
+
+/**
+ * Shorten an absolute path in the MIDDLE so the last directory stays readable:
+ * `D:\work\client\my-app` → `D:\…\client\my-app` (and `D:\…\my-app` if even
+ * that does not fit). The full path is printed by /status.
+ */
+export function shortenPath(abs: string, maxWidth: number, ellipsis: string = "…"): string {
+  if (displayWidth(abs) <= maxWidth) return abs;
+  const root = /^([A-Za-z]:[\\/]|[\\/]{1,2})/.exec(abs)?.[1] ?? "";
+  const dirs = abs.slice(root.length).split(/[\\/]+/).filter(Boolean);
+  if (dirs.length === 0) return abs;
+  const sep = root.includes("\\") ? "\\" : "/";
+  const candidates = [2, 1]
+    .filter((n) => dirs.length >= n)
+    .map((n) => `${root}${ellipsis}${sep}${dirs.slice(-n).join(sep)}`);
+  for (const c of candidates) if (displayWidth(c) <= maxWidth) return c;
+  // Last resort: keep the final directory visible even if it overflows the
+  // budget — a path whose tail you cannot read is worse than a wide line.
+  return candidates[candidates.length - 1] ?? abs;
+}
+
+const PROVIDER_LABELS: Record<string, string> = {
+  anthropic: "Anthropic",
+  azure: "Azure",
+  deepseek: "DeepSeek",
+  gemini: "Gemini",
+  google: "Google",
+  groq: "Groq",
+  moonshot: "Moonshot",
+  ollama: "Ollama",
+  openai: "OpenAI",
+  openrouter: "OpenRouter",
+  qwen: "Qwen",
+  siliconflow: "SiliconFlow",
+  zhipu: "Zhipu",
+};
+
+/** `deepseek` → `DeepSeek`: the supplier's own spelling on one dim line. */
+export function providerLabel(name: string): string {
+  const key = (name ?? "").trim();
+  if (!key) return "unknown";
+  return PROVIDER_LABELS[key.toLowerCase()] ?? key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+/**
+ * `当前工作区：<path>  ·  <Provider> · <model>` — the whole status line.
+ *
+ * No permission mode: ask / accept-edits / bypass belong to /status, where the
+ * full workspace path is printed too. One line, dim, ≤ 80 columns.
+ */
+export function statusLine(
+  dir: string,
+  provider: string,
+  model: string,
+  tier: GlyphTier = glyphTier(),
+  maxWidth: number = 80,
+): string {
+  const g = GLYPHS[tier];
+  const label = "当前工作区：";
+  const heavy = `  ${g.sep}  `;
+  const light = ` ${g.sep} `;
+  const tail = `${provider || "unknown"}${light}${model || "unknown"}`;
+  const budget = Math.max(
+    MIN_PATH_COLUMNS,
+    maxWidth - displayWidth(label) - displayWidth(heavy) - displayWidth(tail),
+  );
+  return `${A.D}${label}${shortenPath(canonicalPath(dir), budget, g.ellipsis)}${heavy}${tail}${A.R}`;
 }
 
 /**
@@ -94,14 +255,59 @@ export function nonInteractiveTerminalNotice(): string[] {
   ];
 }
 
-/** First-run examples for a project directory that contains no files yet. */
-export function emptyProjectHint(): string[] {
-  return [
-    "  · 这个目录还没有项目文件，可以直接照着问：",
-    '    "做一个记账网页，双击就能打开，不用装任何东西"',
-    '    "帮我用 Node.js 写一个 hello world，并运行它"',
-    '    "初始化一个 git 仓库，加一个 README 文件"',
-  ];
+/**
+ * One thing to try, picked from what the directory actually holds. Exactly one
+ * offer — three side-by-side examples made the first screen a menu.
+ *
+ *   * no visible files → the one example with a picture in it;
+ *   * an obvious entry file → explain the project through it;
+ *   * files, but no entry file → look around first.
+ */
+const SUGGESTION_EMPTY = "做一个单文件记账网页，双击就能打开";
+const SUGGESTION_ENTRY = "解释这个项目的入口、依赖和启动方式";
+const SUGGESTION_BROWSE = "先看看这个目录里都有什么";
+
+/** Entry files we can honestly call "the way in" for a project. */
+const ENTRY_FILES = new Set([
+  "Cargo.toml",
+  "CMakeLists.txt",
+  "Dockerfile",
+  "Makefile",
+  "app.py",
+  "build.gradle",
+  "build.gradle.kts",
+  "go.mod",
+  "index.js",
+  "index.mjs",
+  "index.ts",
+  "main.go",
+  "main.py",
+  "main.rs",
+  "package.json",
+  "pom.xml",
+  "pyproject.toml",
+  "requirements.txt",
+]);
+
+/** `empty` = nothing but dot-entries / node_modules; `entry` = has an entry file. */
+export function projectShape(dir: string): "empty" | "entry" | "browse" {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    // Unreadable is not empty: never promise an empty-directory example.
+    return "browse";
+  }
+  const visible = names.filter((n) => !n.startsWith(".") && n !== "node_modules");
+  if (visible.length === 0) return "empty";
+  return visible.some((n) => ENTRY_FILES.has(n)) ? "entry" : "browse";
+}
+
+/** The single 「试试」 line of the first screen. */
+export function trySuggestionLine(dir: string): string {
+  const shape = projectShape(dir);
+  const text = shape === "empty" ? SUGGESTION_EMPTY : shape === "entry" ? SUGGESTION_ENTRY : SUGGESTION_BROWSE;
+  return `${A.D}试试：${text}${A.R}`;
 }
 
 /**
@@ -169,29 +375,4 @@ export function missingProviderHint(
     "  →     models: [填服务商文档里的模型名]",
     "  · 说明：models 里的模型名每个服务商都不同，照它文档填",
   ];
-}
-
-/**
- * True when `workspace` has never run a session before — i.e. this boot is the
- * first session in this directory. Derived from the existing session records
- * (`~/.orbloop/sessions/<id>/meta.json`, scoped by workDir) so no new state file
- * is introduced; the current session is excluded because initSession() already
- * created it.
- */
-export function isFirstWorkspaceSession(
-  sessionsDir: string,
-  workspace: string,
-  currentSessionId: string,
-): boolean {
-  let ids: string[];
-  try {
-    ids = readdirSync(sessionsDir);
-  } catch {
-    return true; // no sessions directory yet → definitely the first one
-  }
-  for (const id of ids) {
-    if (id === currentSessionId) continue;
-    if (sessionBelongsToWorkspace(join(sessionsDir, id), workspace)) return false;
-  }
-  return true;
 }

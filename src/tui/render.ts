@@ -68,11 +68,21 @@ export function renderTodoPanel(todos: readonly TodoView[]): string {
     `\n${A.D}└──────────────────────────────────────────────────${A.R}`;
 }
 
-/** Right-aligned idle status bar; non-idle states emit nothing (blackboard sync stays in repl). */
-export function renderStatusBar(ctxUsage: number, columns: number = process.stdout.columns || 80): string {
+/**
+ * Right-aligned idle status bar; non-idle states emit nothing (blackboard sync
+ * stays in repl). `notice` is the optional trailing hint (currently the
+ * background update check) — it rides on a line that is already being drawn at
+ * idle instead of interrupting whatever the user is typing.
+ */
+export function renderStatusBar(
+  ctxUsage: number,
+  columns: number = process.stdout.columns || 80,
+  notice?: string,
+): string {
   const f = Math.floor(ctxUsage * 10);
   const bar = `${ctxUsage > 0.9 ? A.r : ctxUsage > 0.8 ? A.y : A.g}${"█".repeat(f)}${A.dim}${"░".repeat(10 - f)}${A.R}`;
-  const text = `${A.m}${A.B}◎${A.R} ${A.D}[idle]${A.R} ${bar}`;
+  const extra = notice ? ` ${A.y}${notice}${A.R}` : "";
+  const text = `${A.m}${A.B}◎${A.R} ${A.D}[idle]${A.R} ${bar}${extra}`;
   const plain = text.replace(/\x1b\[[0-9;]*m/g, "");
   const w = columns || 80;
   const pad = Math.max(0, w - plain.length - 1);

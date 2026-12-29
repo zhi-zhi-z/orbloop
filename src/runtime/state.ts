@@ -150,9 +150,13 @@ interface AccountingState {
 
 interface RuntimeIdentity {
   model: string;
+  /** Worker-tier model resolved at boot — /status names it; the banner does not. */
+  workerModel: string;
   sessionId: string;
   instanceName: string;
   isExiting: boolean;
+  /** `↑ v1.25.15` once a background check found a newer release; else null. */
+  updateNotice: string | null;
 }
 
 // ---- bootstrap services / config / connectors ----
@@ -340,9 +344,11 @@ export function createRuntimeState(): RuntimeState {
     _askChain: Promise.resolve(),
 
     model: "",
+    workerModel: "",
     sessionId: "",
     instanceName: "",
     isExiting: false,
+    updateNotice: null,
 
     services: createRuntimeServices(),
   };

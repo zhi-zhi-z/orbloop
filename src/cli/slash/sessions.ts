@@ -21,6 +21,7 @@ export async function handleHelp(parsed: any, ctx: SlashContext): Promise<boolea
   // Built-in commands
   ln(`  ${A.w}${A.B}Commands${A.R}\n`);
   ln(`  ${A.w}/help${A.R}           ${A.D}Show this help${A.R}`);
+  ln(`  ${A.w}/status${A.R}         ${A.D}Full workspace path, model pair, permission mode, counts${A.R}`);
   ln(`  ${A.w}/memory${A.R}         ${A.D}Memory stats (working + long-term)${A.R}`);
   ln(`  ${A.w}/sessions${A.R}       ${A.D}List recent sessions (💾 = resumable)${A.R}`);
   ln(`  ${A.w}/session <id>${A.R}    ${A.D}Disabled — exit and run: orbloop continue <id>${A.R}`);

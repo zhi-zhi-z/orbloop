@@ -35,6 +35,7 @@ export async function dispatchSlash(parsed: any, ctx: SlashContext): Promise<boo
     case "/group-sync":
     case "/send":
       return handleCoordination(parsed, ctx);
+    case "/status":
     case "/switch":
     case "/diff":
     case "/sandbox":

@@ -1031,5 +1031,3 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
   ], defaultVisibility: "all", dangerous: false, source: "builtin",
     execute: async () => ({ success: false, output: "", error: "Ask-user system not initialized." }) },
 ];
-
-export const toolCount = builtinTools.length;
