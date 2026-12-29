@@ -2,9 +2,12 @@
 // UI log (ORBLOOP_UI_LOG=1) — a trial feedback pack has to reconstruct the
 // screen the user saw, so these cases pin what makes that dependable:
 //   - off means nothing at all (no patch, no dir, no file, identical stdout);
-//   - on means byte-exact streams in one per-session file, flushed at exit;
+//   - on means byte-exact streams in one per-session file, flushed at exit
+//     *after* redaction: the screen keeps the credentials and the real path,
+//     the shipped file has placeholders (ui-log-redact.ts);
 //   - a disk that cannot be written never reaches the terminal;
-//   - one file stays below the collector's 300 KB tail-trim threshold;
+//   - one file stays below the collector's 300 KB tail-trim threshold, with and
+//     without redaction;
 //   - engine mode keeps stdout as JSONL (only stderr is recorded).
 // The tee patches process streams, so every case runs in its own child process
 // (tests2/helpers/ui-log-probe.ts) instead of inside the test runner.
@@ -13,7 +16,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { runTsx, REPO_ROOT } from "./helpers/tsx-spawn.js";
@@ -24,6 +27,10 @@ const PROBE = join(REPO_ROOT, "tests2", "helpers", "ui-log-probe.ts");
 /** Mirrors MAX_BYTES in src/observability/ui-log.ts. */
 const MAX_BYTES = 256 * 1024;
 const SESSION = "sess-ui-log";
+/** Mirrors PROBE_KEY in tests2/helpers/ui-log-probe.ts. */
+const PROBE_KEY = "A1b2C3d4E5f6G7h8I9j0";
+/** What the probe wrote as its home path; the same machine, so the same home. */
+const HOME_PATH = homedir();
 
 /** The terminal bytes the probe prints — unchanged by the tee, on or off. */
 function expectedStdout(installed: boolean): string {
@@ -133,5 +140,48 @@ test("one file stays under the collector's tail-trim threshold", { timeout: 120_
     assert.ok(text.endsWith("installed=true\n"), "still ends on a complete write");
   } finally {
     cleanupTempDir(home, "uilog-cap");
+  }
+});
+
+test("the file the maintainer gets carries no credential and no home path", { timeout: 120_000 }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "orbloop-uilog-redact-"));
+  try {
+    const r = await runProbe(home, "redact", true);
+    assert.equal(r.code, 0, r.stderr);
+    // The screen is the evidence: the tee must not soften what the user saw…
+    assert.ok(r.stdout.includes(PROBE_KEY), "terminal output must stay exactly as written");
+    // The probe splits the path inside a character, so the captured stdout decodes
+    // that one character as a replacement byte — the rest is the real path.
+    assert.ok(r.stdout.includes(`${HOME_PATH}\\`), "the terminal keeps the real path");
+    assert.ok(r.stdout.includes("报告.html"), "the terminal keeps the whole path");
+    // …but the file is shipped, so it may not carry either.
+    const text = readFileSync(logFile(home), "utf8");
+    assert.equal(text.includes(PROBE_KEY), false, "a key split across two writes must not survive");
+    assert.ok(text.includes("sk-***"), "the key keeps its shape, not its value");
+    assert.equal(text.includes(HOME_PATH), false, "the real home path must be gone");
+    assert.ok(text.includes("<home>\\项目\\报告.html"), `home path normalized despite the byte split: ${JSON.stringify(text.slice(0, 400))}`);
+    assert.equal(text.includes("\uFFFD"), false, "the character split across writes must not be lost");
+    assert.ok(text.includes("Authorization: ***"), "header value redacted");
+    assert.ok(text.includes("https://***@example.com/x"), "url userinfo redacted, host kept");
+  } finally {
+    cleanupTempDir(home, "uilog-redact");
+  }
+});
+
+test("redaction keeps the file below the collector's 300 KB tail-trim", { timeout: 120_000 }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "orbloop-uilog-redact-cap-"));
+  try {
+    const r = await runProbe(home, "redact-big", true);
+    assert.equal(r.code, 0, r.stderr);
+    const size = statSync(logFile(home)).size;
+    assert.ok(size <= MAX_BYTES + 200, `redacted ui log must stay below 300 KB, got ${size}`);
+    const text = readFileSync(logFile(home), "utf8");
+    assert.ok(text.includes("chunk-0399"), "the newest output has to survive");
+    assert.equal(text.includes(HOME_PATH), false, "every line's home path must be replaced");
+    assert.equal(text.includes(`sk-${"A".repeat(24)}`), false, "every line's key must be replaced");
+    assert.ok(text.includes("<home>\\项目\\报告.html"), "the home path keeps one spelling");
+    assert.ok(text.endsWith("installed=true\n"), "still ends on a complete write");
+  } finally {
+    cleanupTempDir(home, "uilog-redact-cap");
   }
 });

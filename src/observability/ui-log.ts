@@ -23,8 +23,11 @@
 //     into the stderr tee, so it is not used here);
 //   - it never writes back through process.stdout/stderr, so no recursion —
 //     the file is written with fs directly;
-//   - bytes are recorded verbatim: ANSI escapes are the evidence of what the
-//     screen looked like, and newlines are never rewritten;
+//   - the text is recorded verbatim — ANSI escapes are the evidence of what the
+//     screen looked like, and newlines are never rewritten — with one exception:
+//     every byte passes ui-log-redact.ts first, because the file is shipped to
+//     the maintainer. Credentials and the user's home path leave as fixed
+//     placeholders there, before anything reaches the file;
 //   - engine mode (ORBLOOP_ENGINE=1) keeps stdout pure JSONL, so the caller
 //     passes stdout:false and only stderr is recorded.
 //
@@ -36,6 +39,7 @@
 
 import { closeSync, mkdirSync, openSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dataPath } from "../data-home.js";
+import { UiLogRedactor } from "./ui-log-redact.js";
 
 /** Opt-in switch. Anything but "1" (including absent) means off. */
 const ENV_FLAG = "ORBLOOP_UI_LOG";
@@ -45,6 +49,8 @@ const MAX_BYTES = 256 * 1024;
 const FLUSH_BYTES = 16 * 1024;
 /** Flush cadence while output trickles (prompt echo, single status lines). */
 const FLUSH_INTERVAL_MS = 1000;
+/** Nothing to write this round (redaction held everything back). */
+const EMPTY = Buffer.alloc(0);
 
 /**
  * `process.stdout.write` as one flat signature. The tee has to forward the
@@ -84,6 +90,23 @@ function toBytes(chunk: unknown, encoding: unknown): Buffer | null {
   return null;
 }
 
+/**
+ * Length of the longest prefix of `buf` that ends on a UTF-8 character
+ * boundary. A write can split the three bytes of `张`; decoding each half on its
+ * own would turn it into U+FFFD and the home path would no longer be recognised
+ * — and a redaction miss is exactly what must not happen here.
+ */
+function completeUtf8Length(buf: Buffer): number {
+  const n = buf.length;
+  for (let back = 1; back <= 3 && back <= n; back++) {
+    const byte = buf[n - back];
+    if ((byte & 0xc0) === 0x80) continue; // continuation byte: keep looking
+    const need = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+    return need > back ? n - back : n;
+  }
+  return n;
+}
+
 class UiLog {
   private session = "";
   private filePath: string | null = null;
@@ -99,6 +122,10 @@ class UiLog {
   /** A failed write disables the log for the rest of the process. */
   private failed = false;
   private timer: ReturnType<typeof setInterval> | null = null;
+  /** Every byte written to the file takes this path (see ui-log-redact.ts). */
+  private redactor = new UiLogRedactor();
+  /** Trailing bytes of a character split across writes, held for the next flush. */
+  private carry: Buffer = Buffer.alloc(0);
 
   /**
    * Point the log at this session's file. Output produced before the session
@@ -108,7 +135,9 @@ class UiLog {
   useSession(sessionId: string): void {
     const id = safeSessionId(sessionId);
     if (!id || id === this.session) return;
+    // Both holds talk about the *old* file: give it its tail before switching.
     this.flush();
+    this.drain();
     this.closeFd();
     this.session = id;
     this.filePath = dataPath("logs", `ui-${id}.log`);
@@ -116,13 +145,15 @@ class UiLog {
     this.tail = Buffer.alloc(0);
     this.truncated = false;
     this.failed = false;
+    this.redactor = new UiLogRedactor();
+    this.carry = Buffer.alloc(0);
     if (!this.timer) {
       this.timer = setInterval(() => this.flush(), FLUSH_INTERVAL_MS);
       this.timer.unref?.();
     }
   }
 
-  /** Record bytes exactly as the terminal stream received them. Never throws. */
+  /** Record bytes the terminal stream received — redacted on the way to disk. Never throws. */
   observe(chunk: Buffer): void {
     if (this.failed) return;
     try {
@@ -148,22 +179,63 @@ class UiLog {
     }
     if (this.pendingBytes === 0 || !this.filePath) return;
     try {
-      const chunk = Buffer.concat(this.pending, this.pendingBytes);
+      const raw = Buffer.concat(this.pending, this.pendingBytes);
       this.pending.length = 0;
       this.pendingBytes = 0;
-      this.tail = this.tail.length > 0 ? Buffer.concat([this.tail, chunk]) : chunk;
-      if (this.tail.length > MAX_BYTES) {
-        this.tail = this.tail.subarray(this.tail.length - MAX_BYTES);
-        this.truncated = true;
-      }
-      if (this.fd === null) this.open();
-      if (this.truncated || this.fileBytes + chunk.length > MAX_BYTES) this.rewrite();
-      else {
-        writeSync(this.fd as number, chunk);
-        this.fileBytes += chunk.length;
-      }
+      this.write(this.redact(raw));
     } catch {
       this.fail();
+    }
+  }
+
+  /**
+   * End of the stream: the timer-driven flush still holds whatever could have
+   * become a secret, and `process.on("exit")` is the last chance to let it go.
+   */
+  shutdown(): void {
+    this.flush();
+    this.drain();
+  }
+
+  /**
+   * Decode and redact. The result is what may be written now: everything except
+   * a character split across writes (`carry`) and whatever the redactor holds
+   * back because a secret or a home path may still be growing.
+   */
+  private redact(raw: Buffer): Buffer {
+    const bytes = this.carry.length > 0 ? Buffer.concat([this.carry, raw]) : raw;
+    const usable = completeUtf8Length(bytes);
+    this.carry = Buffer.from(bytes.subarray(usable));
+    const text = this.redactor.push(bytes.subarray(0, usable).toString("utf8"));
+    return text.length > 0 ? Buffer.from(text, "utf8") : EMPTY;
+  }
+
+  /** Release the held tail. Only safe when nothing will follow it. */
+  private drain(): void {
+    if (this.failed || !this.filePath) return;
+    try {
+      const carry = this.carry.toString("utf8");
+      this.carry = Buffer.alloc(0);
+      const text = this.redactor.push(carry) + this.redactor.end();
+      if (text.length > 0) this.write(Buffer.from(text, "utf8"));
+    } catch {
+      this.fail();
+    }
+  }
+
+  /** Append (or re-write) the capped file with bytes that are already safe. */
+  private write(chunk: Buffer): void {
+    if (chunk.length === 0) return;
+    this.tail = this.tail.length > 0 ? Buffer.concat([this.tail, chunk]) : chunk;
+    if (this.tail.length > MAX_BYTES) {
+      this.tail = this.tail.subarray(this.tail.length - MAX_BYTES);
+      this.truncated = true;
+    }
+    if (this.fd === null) this.open();
+    if (this.truncated || this.fileBytes + chunk.length > MAX_BYTES) this.rewrite();
+    else {
+      writeSync(this.fd as number, chunk);
+      this.fileBytes += chunk.length;
     }
   }
 
@@ -264,8 +336,9 @@ export function installUiLog(opts: { stdout?: boolean } = {}): boolean {
   if (opts.stdout !== false) out.write = makeTee(out.write.bind(process.stdout) as unknown as WriteFn, log);
   err.write = makeTee(err.write.bind(process.stderr) as unknown as WriteFn, log);
   // Last chance for the tail of the screen: the exit hook runs after the event
-  // loop is drained, and flush() is synchronous, so no half-written line stays.
-  process.on("exit", () => log.flush());
+  // loop is drained, and shutdown() is synchronous, so no half-written line —
+  // and no secret the chunk boundary held back — stays behind.
+  process.on("exit", () => log.shutdown());
   active = log;
   return true;
 }
@@ -277,5 +350,5 @@ export function setUiLogSession(sessionId: string): void {
 
 /** Write pending output now; called from the CLI shutdown path. */
 export function flushUiLog(): void {
-  active?.flush();
+  active?.shutdown();
 }

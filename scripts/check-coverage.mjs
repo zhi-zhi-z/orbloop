@@ -50,6 +50,9 @@ export const THRESHOLDS = {
   "src/wechat/shared-runtime.ts": { lines: 75, branches: 60, functions: 90 },
   "src/security/headless-policy.ts": { lines: 95, branches: 90, functions: 95 },
   "src/security/redact.ts": { lines: 90, branches: 50, functions: 95 },
+  // The ui log ships to the maintainer, so its redaction rules are a security
+  // control: a silent gap here leaks a key, not a cosmetic line.
+  "src/observability/ui-log-redact.ts": { lines: 90, branches: 80, functions: 95 },
   "src/security/command-actions.ts": { lines: 80, branches: 65, functions: 85 },
   "src/security/jit-permissions.ts": { lines: 80, branches: 60, functions: 80 },
   // Cross-platform module: each runner necessarily misses the other OS's branch.

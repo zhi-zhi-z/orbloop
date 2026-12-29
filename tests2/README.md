@@ -211,7 +211,8 @@
 | `telemetry.test.ts` | 🔵 | 真实 telemetry：token/缓存率/工具成功率/p50-p95/压缩/错误/审计环上限；`/api/metrics` 聚合视图、`?scope=self`、`/api/audit` 的 Bearer 鉴权与真实数据 |
 | `metrics-aggregate.test.ts` | 🟢 | 快照原子写/读、审计不进文件、跨实例聚合（rate 重算、延迟样本合并）、self 覆盖磁盘、live/stale/includeStale、stale TTL 清理、HTTP 聚合与转义 |
 | `metrics-snapshot-wire.test.ts` | 🟢 | repl `writeMetricsNow()` 真写入 `instances/<sessionId>/metrics.json`，且不持久化审计 payload |
-| `ui-log.test.ts` | 🟢 | `ORBLOOP_UI_LOG=1` 的屏幕快照：关闭时零行为（不建目录、stdout 逐字节不变）；开启时 stdout+stderr 原样（含 ANSI）落 `logs/ui-<sessionId>.log` 且 exit 时 flush；写盘失败静默且不影响终端；单文件 256 KiB 上限只丢最旧字节；engine 模式不录 stdout |
+| `ui-log.test.ts` | 🟢 | `ORBLOOP_UI_LOG=1` 的屏幕快照：关闭时零行为（不建目录、stdout 逐字节不变）；开启时 stdout+stderr 落 `logs/ui-<sessionId>.log` 且 exit 时 flush；写盘前统一脱敏（终端保留明文密钥/真实家目录，落盘为 `sk-***`、`<home>`；跨两次 write 的密钥与跨字节的中文路径都不漏）；写盘失败静默且不影响终端；单文件 256 KiB 上限只丢最旧字节（脱敏后仍 < 300 KB）；engine 模式不录 stdout |
+| `ui-log-redact.test.ts` | 🟢 | 反馈日志脱敏规则（纯函数 + 流式）：`sk-`/`ghp_`/`github_pat_`/`xox[abp]-`/`AKIA`/`Bearer`/`Authorization`/URL userinfo 全部换成定长占位（不泄露原长度）；家目录按归一化前缀整段替换为 `<home>`（Windows `\`、`/`、大小写、`\\?\`、git-bash `/c/Users/`、WSL `/mnt/c/Users/`、`~`、`%USERPROFILE%` 同一结果），不碰其它用户名/邮箱/IP；每个切分点上的流式输出都等于整串脱敏结果 |
 | `soak-loop.ts` | 🧪 | 脚本化 provider 驱动真 `queryLoop` 跑 N 轮（真实 `TranscriptWriter`）：history/audit/heap 有界、压缩触发、工具 100%、token/cache 记账、转写落盘并 `resumeSession` 回放；输出 soak-report.json |
 | `prompt-live-eval.ts` | 🧪 | **可选真实模型 live eval（非 CI；需要 provider/key，不执行工具）**：11 场景经真实 `prepareTurnPrompt` + 模式工具面（normal/read-only/autonomous），首条 assistant 回复按 required/forbidden 工具、文本信号、注入警告打分；支持 `--dry-run`（无 API）与 JSON 报告；方案/成本/局限见 `docs/prompt-live-eval.md` |
 | `soak-groups.ts` | 🧪 | 真 inbox + 真 `queryLoop` 的 **3 成员**（lead + A + B）循环：lead task + B task → A result → B 被 result 叫醒但不 ACK → lead status；每轮恰好 3 turn、无 drain 循环、ledger 记账、prune 只留 A 的未读 status；输出 soak-groups-report.json |
