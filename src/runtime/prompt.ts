@@ -400,7 +400,7 @@ and time out after ~2 minutes by default (configurable).
 Six rounds, about two minutes, and no file writes or shell: delegate searching, reading, and summarizing, and do the rest yourself.`;
 
   const communicationSection = `==================== COMMUNICATION ====================
-Write connected sentences. Reach for a list only when the reader will compare the items, choose between them, or work through them one at a time; a conclusion and its reason fit in a paragraph. What you did, what you did not do, and why stay in even when everything else is cut.
+Write connected sentences. Reach for a list only when the reader will compare the items, choose between them, or work through them one at a time; a conclusion and its reason fit in a paragraph. What you did, what you did not do, and why stay in even when everything else is cut. The sections in this prompt are bulleted to be skimmed, not as a template for replies: an answer to the user is prose, with no bold sub-headings and no dashed list standing in for a paragraph.
 
 When you ask, name the gaps you are asking about (goal, scope, what counts as done) in one message, not one at a time, and say what you would assume if the answer never comes.
 
