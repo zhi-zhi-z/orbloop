@@ -82,7 +82,15 @@ import { sanitizeMessages } from "./session/message-sanitize.js";
 import { prepareTurnPrompt, TRUST_DATA_RULE } from "./runtime/prompt.js";
 import { buildEnvironmentContext, ENVIRONMENT_CONTEXT_OPEN } from "./runtime/environment-context.js";
 import { runPostTurn } from "./runtime/post-turn.js";
-import { runModelCall } from "./runtime/model-call.js";
+import { runModelCall, type ModelCallResult } from "./runtime/model-call.js";
+import {
+  isEmptyCompletion,
+  describeEmptyCompletion,
+  recoveryMaxTokens,
+  emptyRecoveryPrompt,
+  emptyAbortNotice,
+  EMPTY_TURN_ABORT_THRESHOLD,
+} from "./runtime/empty-completion.js";
 import { recoverFromModelError } from "./runtime/model-recovery.js";
 import { modelEndpointContext } from "./llm/error-guidance.js";
 import {
@@ -653,7 +661,11 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   // 17 model replies). These make the stop notice self-explanatory.
   let llmCalls = 0; // model replies this turn
   let toolCallCount = 0; // individual tool invocations that actually ran
-  let consecutiveEmptyTurns = 0; // Loop escape detection
+  let consecutiveEmptyTurns = 0; // Loop escape detection (issue #57)
+  // Output cap for the NEXT call only; set by the empty-completion recovery.
+  // Deliberately turn-local: writing runtimeState.coordMaxTok here would leak a
+  // degraded cap across turns and clobber a /model change made mid-turn.
+  let maxTokensOverride: number | null = null;
   let cleanExit = false; // P2: only learn from clean task completions
   let continuationNudges = 0; // bounded "you still have pending work" pushes
   const turn = createTurnState(); // finish_task + auto-verify control state
@@ -692,21 +704,9 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       break;
     }
     stepNum++;
-    // Loop escape: 3 consecutive empty turns → inject recovery nudge
-    if(consecutiveEmptyTurns >= 3){
-      if(recoveryAttempts < 3){
-        ln(`  ${A.y}⟳ Stuck (${consecutiveEmptyTurns} empty turns) — re-planning...${A.R}`);
-        logEvent("AGENT_STUCK", { agentId: "coordinator", reason: "empty_turns", turnCount: consecutiveEmptyTurns });
-        const failHint = failedStrategies.length > 0
-          ? `Failed approaches so far: ${failedStrategies.join("; ")}. Try something completely different.`
-          : "Consider a different approach.";
-        safePushUserMsg(messages,`[RECOVERY] Stuck after ${consecutiveEmptyTurns} empty turns. ${failHint} If the task is complete, output your final answer.`);
-        consecutiveEmptyTurns = 0; recoveryAttempts++; continue;
-      }
-      ln(`  ${A.r}✕ Stuck after ${recoveryAttempts} recoveries.${A.R}`);
-      errToChat('模型连续多次没有输出，本轮已停止。请换一种问法或再发一条消息重试。');
-      break;
-    }
+    // Empty replies are handled where they are detected (see the exit gate
+    // below), not here: recovery has to change the request shape on the FIRST
+    // empty reply, and one counter now both budgets recoveries and interrupts.
     // Repetitive pattern detection → hard stop. This used to be gated on
     // recoveryAttempts, but a productive turn reset that counter to 0 (L1365),
     // so the same tool+args could repeat forever. Consecutive identical calls
@@ -807,57 +807,70 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         }
       } catch  (e){ /* compression must never break the loop */  reportError("repl", e); }
       if (stepNum > 1) ln(""); // visually separate each turn's LLM output block
-      const model = await runModelCall({
-        provider: runtimeState.services.provider,
-        messages,
-        systemPrompt,
-        temperature: runtimeState.coordTemp,
-        maxTokens: runtimeState.coordMaxTok,
-        thinking: runtimeState.coordThinking,
-        tools: tools.length > 0 ? tools : undefined,
-        toolChoice: "auto",
-        prefixHash,
-        isAutonomous,
-        autonomousTokens,
-        setAbortCurrent: setAbortCurrentHook,
-        isGlobalAborted: () => runtimeState.globalLoopAborted,
-        callbacks: {
-          onStreamComplete: () => p("\n"),
-          onTextDelta: (d) => { p(d); runtimeState.tokenRate++; emitEngine({ type: "text_delta", delta: d }); },
-          onToolUseStart: (id, name) => { p(`\n  ${A.y}${A.B}▸${A.R} ${A.w}${name}${A.R} ${A.y}⟳${A.R}`); emitEngine({ type: "tool_use_start", id, name }); },
-          onToolUseStop: (id, name, args) => { emitEngine({ type: "tool_use_stop", id, name, args }); },
-          onUsage: (u) => {
-            const ctxWin = effectiveCoordCtxWin();
-            // Remember what the provider actually charged for this prompt: the
-            // next pre-call gate anchors on it (see gateTokens above), so local
-            // estimation is never the only input to the compaction decision.
-            if (u.promptTokens > 0) runtimeState.lastPromptTokens = u.promptTokens;
-            runtimeState.ctxUsage = Math.min(1, u.totalTokens / ctxWin);
-            // Over-window prompts used to be clamped to 1 and nothing else: the
-            // turn kept growing while every surface showed a comfortable 100%.
-            // Report it once, with both numbers, so the cause is visible.
-            if (u.promptTokens > ctxWin && !runtimeState.promptOverflowWarned) {
-              runtimeState.promptOverflowWarned = true;
-              logEvent("CONTEXT_PROMPT_OVER_WINDOW", {
-                promptTokens: u.promptTokens, ctxWin, totalTokens: u.totalTokens, model: runtimeState.model,
-              });
-              ln(`  ${A.y}⚠ prompt usage ${u.promptTokens} tokens exceeds the ${ctxWin}-token window (${runtimeState.model || "unknown model"}) — compaction cannot shrink a prompt the estimator never saw; check provider usage accounting.${A.R}`);
-            }
-            emitEngine({ type: "usage", totalTokens: u.totalTokens, promptTokens: u.promptTokens, completionTokens: u.completionTokens, ...(u.cacheHitTokens > 0 ? { cacheHitTokens: u.cacheHitTokens } : {}), ...(u.cacheMissTokens > 0 ? { cacheMissTokens: u.cacheMissTokens } : {}), ctxUsage: runtimeState.ctxUsage, ctxWin });
+      // Effective output cap for THIS call. A recovery override only ever
+      // lowers the cap the user configured, so a mid-turn /model change keeps
+      // winning; the override itself is cleared in `finally` below.
+      const callMaxTokens = maxTokensOverride === null
+        ? runtimeState.coordMaxTok
+        : Math.min(maxTokensOverride, runtimeState.coordMaxTok);
+      let model!: ModelCallResult;
+      try {
+        model = await runModelCall({
+          provider: runtimeState.services.provider,
+          messages,
+          systemPrompt,
+          temperature: runtimeState.coordTemp,
+          maxTokens: callMaxTokens,
+          thinking: runtimeState.coordThinking,
+          tools: tools.length > 0 ? tools : undefined,
+          toolChoice: "auto",
+          prefixHash,
+          isAutonomous,
+          autonomousTokens,
+          setAbortCurrent: setAbortCurrentHook,
+          isGlobalAborted: () => runtimeState.globalLoopAborted,
+          callbacks: {
+            onStreamComplete: () => p("\n"),
+            onTextDelta: (d) => { p(d); runtimeState.tokenRate++; emitEngine({ type: "text_delta", delta: d }); },
+            onToolUseStart: (id, name) => { p(`\n  ${A.y}${A.B}▸${A.R} ${A.w}${name}${A.R} ${A.y}⟳${A.R}`); emitEngine({ type: "tool_use_start", id, name }); },
+            onToolUseStop: (id, name, args) => { emitEngine({ type: "tool_use_stop", id, name, args }); },
+            onUsage: (u) => {
+              const ctxWin = effectiveCoordCtxWin();
+              // Remember what the provider actually charged for this prompt: the
+              // next pre-call gate anchors on it (see gateTokens above), so local
+              // estimation is never the only input to the compaction decision.
+              if (u.promptTokens > 0) runtimeState.lastPromptTokens = u.promptTokens;
+              runtimeState.ctxUsage = Math.min(1, u.totalTokens / ctxWin);
+              // Over-window prompts used to be clamped to 1 and nothing else: the
+              // turn kept growing while every surface showed a comfortable 100%.
+              // Report it once, with both numbers, so the cause is visible.
+              if (u.promptTokens > ctxWin && !runtimeState.promptOverflowWarned) {
+                runtimeState.promptOverflowWarned = true;
+                logEvent("CONTEXT_PROMPT_OVER_WINDOW", {
+                  promptTokens: u.promptTokens, ctxWin, totalTokens: u.totalTokens, model: runtimeState.model,
+                });
+                ln(`  ${A.y}⚠ prompt usage ${u.promptTokens} tokens exceeds the ${ctxWin}-token window (${runtimeState.model || "unknown model"}) — compaction cannot shrink a prompt the estimator never saw; check provider usage accounting.${A.R}`);
+              }
+              emitEngine({ type: "usage", totalTokens: u.totalTokens, promptTokens: u.promptTokens, completionTokens: u.completionTokens, ...(u.cacheHitTokens > 0 ? { cacheHitTokens: u.cacheHitTokens } : {}), ...(u.cacheMissTokens > 0 ? { cacheMissTokens: u.cacheMissTokens } : {}), ctxUsage: runtimeState.ctxUsage, ctxWin });
+            },
+            onTokenSummary: (tokens) => ln(`  ${A.dim}⧗ turn: ${tokens} tokens${A.R}`),
+            onCacheSummary: (hit, miss) => {
+              const denom = hit + miss;
+              const pct = denom > 0 ? Math.round((hit / denom) * 100) : 0;
+              ln(`  ${A.dim}⧗ prefix cache: ${hit}/${denom} (${pct}%)${A.R}`);
+            },
           },
-          onTokenSummary: (tokens) => ln(`  ${A.dim}⧗ turn: ${tokens} tokens${A.R}`),
-          onCacheSummary: (hit, miss) => {
-            const denom = hit + miss;
-            const pct = denom > 0 ? Math.round((hit / denom) * 100) : 0;
-            ln(`  ${A.dim}⧗ prefix cache: ${hit}/${denom} (${pct}%)${A.R}`);
-          },
-        },
-        logEvent,
-        telemetry,
-        persistentUsage: runtimeState.persistentUsage,
-        persistUsageMeta,
-        timeoutMs: turnLimits.llmCallTimeoutMs,
-      });
+          logEvent,
+          telemetry,
+          persistentUsage: runtimeState.persistentUsage,
+          persistUsageMeta,
+          timeoutMs: turnLimits.llmCallTimeoutMs,
+        });
+      } finally {
+        // Converge here even when the call throws: a throw must not leave the
+        // reduced cap armed for the next call / next iteration.
+        maxTokensOverride = null;
+      }
       if (model.aborted) { ln(`  ${A.y}Interrupted${A.R}`); break; }
       llmCalls++;
       const { turnText, toolCalls, turnUsage } = model;
@@ -899,11 +912,44 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         break;
       }
 
-      // Exit Gate: no tools AND turnText is non-empty → candidate for completion.
+      // Exit Gate: no tools → the model either finished speaking or said
+      // nothing at all. An empty reply (no text, no tool call) is a
+      // protocol-level failure, not a finished turn: providers can report
+      // finishReason "stop" while billing a full max_tokens of invisible
+      // reasoning, and the turn must not just log that and spin again (#57).
       // A plan with pending items is NOT complete: nudge the model back to work
       // instead of returning a half-finished answer to the user.
       if(toolCalls.length===0){
         const pending = runtimeState.todoList.filter(t => t.status !== "completed" && t.status !== "cancelled");
+        if (isEmptyCompletion(turnText, toolCalls)) {
+          consecutiveEmptyTurns++;
+          const diag = describeEmptyCompletion({
+            turnText, toolCalls, finishReason: model.finishReason, usage: turnUsage, maxTokens: callMaxTokens,
+          });
+          logEvent("EMPTY_COMPLETION", { ...diag, streak: consecutiveEmptyTurns, prefixHash });
+          ln(`  ${A.y}○ Empty completion ${consecutiveEmptyTurns}/${EMPTY_TURN_ABORT_THRESHOLD} (finish=${diag.finishReason}, completion=${diag.completionTokens ?? "n/a"}/${diag.maxTokens || "n/a"}${diag.nearLimit ? ", at cap" : ""}, prompt=${diag.promptTokens ?? "n/a"})${A.R}`);
+          if (consecutiveEmptyTurns >= EMPTY_TURN_ABORT_THRESHOLD) {
+            // Real stuck loop: stop instead of logging AGENT_STUCK and idling on.
+            logEvent("AGENT_STUCK", { agentId: "coordinator", reason: "empty_turns", turnCount: consecutiveEmptyTurns, finishReason: diag.finishReason, completionTokens: diag.completionTokens, maxTokens: diag.maxTokens });
+            ln(`  ${A.r}✕ Stopped: ${consecutiveEmptyTurns} consecutive empty replies.${A.R}`);
+            errToChat(emptyAbortNotice({ streak: consecutiveEmptyTurns, diagnostics: diag }));
+            break;
+          }
+          // Recovery starts on the FIRST empty reply: this retry gets a smaller
+          // output cap (turn-local, see callMaxTokens) plus one concrete
+          // instruction, instead of waiting three rounds for a generic hint.
+          maxTokensOverride = recoveryMaxTokens(callMaxTokens);
+          safePushUserMsg(messages, emptyRecoveryPrompt({
+            streak: consecutiveEmptyTurns,
+            diagnostics: diag,
+            nextMaxTokens: maxTokensOverride,
+            failedStrategies,
+          }));
+          continue;
+        }
+        // A visible reply breaks the empty streak even when the plan is still
+        // unfinished: the nudge below is progress, not another empty turn.
+        consecutiveEmptyTurns = 0;
         if (pending.length > 0 && continuationNudges < 3) {
           const list = pending.map(t => `${t.id}. ${t.content}`).join("; ");
           ln(`  ${A.y}⟳ ${pending.length} task(s) still pending — continuing...${A.R}`);
@@ -911,17 +957,11 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
           continuationNudges++;
           continue;
         }
-        if(turnText.trim().length > 0){
-          cleanExit = pending.length === 0; // incomplete plans are not "clean"
-          if (pending.length > 0) {
-            errToChat(`模型多次停止，但仍有 ${pending.length} 个未完成任务：${pending.map(t => t.content).join("；")}`);
-          }
-          break;
-        } else {
-          consecutiveEmptyTurns++;
-          ln(`  ${A.y}○ Empty turn${A.R}`);
-          continue;
+        cleanExit = pending.length === 0; // incomplete plans are not "clean"
+        if (pending.length > 0) {
+          errToChat(`模型多次停止，但仍有 ${pending.length} 个未完成任务：${pending.map(t => t.content).join("；")}`);
         }
+        break;
       }
       consecutiveEmptyTurns = 0; recoveryAttempts = 0; continuationNudges = 0; // Reset on productive turn
 

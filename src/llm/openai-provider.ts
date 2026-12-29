@@ -13,6 +13,7 @@ import type {
   ToolUseStartChunk,
   ToolUseDeltaChunk,
   ToolUseStopChunk,
+  FinishChunk,
   UsageChunk,
   ThinkingMode,
 } from "./types.js";
@@ -176,6 +177,14 @@ export class OpenAiProvider implements LlmProvider {
         }
       }
 
+      // ---- Finish reason ----
+      // Forwarded as its own chunk so callers can tell a clipped/empty reply
+      // (finish_reason "length", or "stop" with nothing emitted) apart from a
+      // normal end — the usage numbers alone cannot distinguish them (#57).
+      if (finishReason) {
+        yield { type: "finish", finishReason: normalizeFinishReason(finishReason) } as FinishChunk;
+      }
+
       // ---- Usage ----
       if (usage) {
         yield mapUsage(usage);
@@ -193,6 +202,22 @@ export class OpenAiProvider implements LlmProvider {
 }
 
 // ---- Helpers ------------------------------------------------------------
+
+/**
+ * Map a vendor `finish_reason` onto our four terminal reasons. Unknown values
+ * (e.g. `content_filter`) are reported as "error": they end the completion
+ * without producing a usable answer, which the empty-completion path must see
+ * as abnormal rather than as a normal stop.
+ */
+export function normalizeFinishReason(raw: unknown): FinishChunk["finishReason"] {
+  switch (raw) {
+    case "stop": return "stop";
+    case "tool_calls":
+    case "function_call": return "tool_calls";
+    case "length": return "length";
+    default: return "error";
+  }
+}
 
 /**
  * Map the explicit thinking mode (plus the legacy tools rule) to the provider's

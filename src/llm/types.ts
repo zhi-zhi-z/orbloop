@@ -10,6 +10,7 @@ type ChunkType =
   | "tool_use_start"
   | "tool_use_delta"
   | "tool_use_stop"
+  | "finish"
   | "usage";
 
 export interface TextDeltaChunk {
@@ -52,11 +53,23 @@ export interface UsageChunk {
   cacheMissTokens?: number;
 }
 
+/**
+ * Terminal chunk: the provider's own reason for ending this completion.
+ * Emitted once per stream, after the deltas. Without it an empty reply is
+ * indistinguishable from a clipped one (issue #57: finishReason "stop" with a
+ * full max_tokens of invisible reasoning).
+ */
+export interface FinishChunk {
+  type: "finish";
+  finishReason: "stop" | "tool_calls" | "length" | "error";
+}
+
 export type LlmChunk =
   | TextDeltaChunk
   | ToolUseStartChunk
   | ToolUseDeltaChunk
   | ToolUseStopChunk
+  | FinishChunk
   | UsageChunk;
 
 // ---- Call Params ------------------------------------------------------------

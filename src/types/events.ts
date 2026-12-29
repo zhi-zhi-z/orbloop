@@ -13,6 +13,7 @@ export type EventType =
   | "PERMISSION_RESOLVED"
   | "SYSTEM_ERROR"
   | "AGENT_STUCK"
+  | "EMPTY_COMPLETION"
   | "LLM_INVALID_REQUEST"
   | "CONFIG_RELOAD"
   | "TERMINAL_RESIZE"
@@ -136,6 +137,28 @@ interface AgentStuckEvent extends BaseEvent {
     reason: "repetitive" | "empty_turns";
     turnCount: number;
     detail?: string;
+  };
+}
+
+/**
+ * A completion that produced no text and no tool call (#57). Providers can
+ * report finishReason "stop" while spending the whole max_tokens budget on
+ * invisible output, so the event carries what was actually reported.
+ */
+interface EmptyCompletionEvent extends BaseEvent {
+  type: "EMPTY_COMPLETION";
+  payload: {
+    finishReason: "stop" | "tool_calls" | "length" | "error" | "unknown";
+    /** null = provider reported no usage for this call. */
+    completionTokens: number | null;
+    promptTokens: number | null;
+    maxTokens: number;
+    /** completionTokens reached the output cap (the reply was clipped). */
+    nearLimit: boolean;
+    usageReported: boolean;
+    /** Consecutive empty replies so far in this turn. */
+    streak: number;
+    prefixHash?: string;
   };
 }
 
@@ -367,6 +390,7 @@ export type OrbloopEvent =
   | PermissionResolvedEvent
   | SystemErrorEvent
   | AgentStuckEvent
+  | EmptyCompletionEvent
   | LlmInvalidRequestEvent
   | ConfigReloadEvent
   | TerminalResizeEvent

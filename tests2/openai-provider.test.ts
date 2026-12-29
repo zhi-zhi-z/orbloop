@@ -12,7 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { OpenAiProvider, mapUsage, thinkingField } from "../src/llm/openai-provider.js";
+import { OpenAiProvider, mapUsage, thinkingField, normalizeFinishReason } from "../src/llm/openai-provider.js";
 import { classifyError } from "../src/llm/retry.js";
 import type { LlmCallParams, LlmChunk } from "../src/llm/types.js";
 
@@ -128,6 +128,29 @@ test("yields one text_delta per content chunk with a monotonically increasing in
 
     // A "stop" finish with no accumulated tool calls must not fabricate one.
     assert.equal(chunks.some((c) => c.type === "tool_use_stop"), false);
+
+    // The provider's own terminal reason is forwarded (#57): an empty reply
+    // whose finish reason is "stop" must be distinguishable from "length".
+    assert.deepEqual(chunks.filter((c) => c.type === "finish"), [{ type: "finish", finishReason: "stop" }]);
+  } finally {
+    await stub.close();
+  }
+});
+
+test("finish reason is forwarded even when the reply is empty and clipped (length)", async () => {
+  const stub = await startStub((res) => {
+    res.writeHead(200, sseHeaders);
+    // The #57 shape: no content, no tool call, completion pinned at max_tokens.
+    sse(res, chunk([{ index: 0, delta: { role: "assistant" }, finish_reason: "length" }]));
+    sse(res, chunk([], { usage: { prompt_tokens: 1000, completion_tokens: 8192, total_tokens: 9192 } }));
+    done(res);
+  });
+  try {
+    const chunks = await collect(makeProvider(stub.baseUrl).call(callParams({ maxTokens: 8192 })));
+    assert.deepEqual(chunks, [
+      { type: "finish", finishReason: "length" },
+      { type: "usage", promptTokens: 1000, completionTokens: 8192, totalTokens: 9192 },
+    ]);
   } finally {
     await stub.close();
   }
@@ -324,6 +347,15 @@ test("usage: providers without cache data keep the fields absent", () => {
   const u = mapUsage({ prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 });
   assert.equal(u.cacheHitTokens, undefined);
   assert.equal(u.cacheMissTokens, undefined);
+});
+
+test("normalizeFinishReason: known reasons pass through, everything else is 'error'", () => {
+  assert.equal(normalizeFinishReason("stop"), "stop");
+  assert.equal(normalizeFinishReason("tool_calls"), "tool_calls");
+  assert.equal(normalizeFinishReason("function_call"), "tool_calls");
+  assert.equal(normalizeFinishReason("length"), "length");
+  assert.equal(normalizeFinishReason("content_filter"), "error");
+  assert.equal(normalizeFinishReason(undefined), "error");
 });
 
 test("thinking: explicit disabled is honored even without tools", () => {

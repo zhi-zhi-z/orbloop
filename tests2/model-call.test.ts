@@ -105,6 +105,47 @@ test("successful stream: request fields, callbacks order, usage/telemetry/persis
   assert.deepEqual(persisted.last, res.turnUsage);
 });
 
+test("finish chunk: provider finishReason is surfaced (empty reply clipped at the cap)", async () => {
+  const { input, logEvents } = baseInput({
+    maxTokens: 8192,
+    provider: {
+      call: () => (async function* () {
+        yield { type: "finish", finishReason: "length" };
+        yield { type: "usage", totalTokens: 9192, promptTokens: 1000, completionTokens: 8192 };
+      })(),
+    },
+  });
+  const res: any = await runModelCall(input);
+  assert.equal(res.aborted, false);
+  assert.equal(res.turnText, "");
+  assert.deepEqual(res.toolCalls, []);
+  assert.equal(res.finishReason, "length", "an empty clipped reply must not look like a normal stop");
+  assert.equal(logEvents[0][1].finishReason, "length");
+  assert.equal(logEvents[0][1].usage.completionTokens, 8192);
+});
+
+test("finish chunk: last finish reason wins; no finish chunk falls back to the call shape", async () => {
+  const { input } = baseInput({
+    provider: {
+      call: () => (async function* () {
+        yield { type: "finish", finishReason: "stop" };
+        yield { type: "finish", finishReason: "error" };
+        yield { type: "text_delta", delta: "partial" };
+      })(),
+    },
+  });
+  const res: any = await runModelCall(input);
+  assert.equal(res.finishReason, "error");
+
+  const { input: bare } = baseInput({
+    tools: [],
+    provider: { call: () => (async function* () { /* provider sent nothing */ })() },
+  });
+  const bareRes: any = await runModelCall(bare);
+  assert.equal(bareRes.finishReason, "stop", "derived without a finish chunk");
+  assert.equal(bareRes.turnText, "");
+});
+
 test("no usage: no summary logs, no turnUsage/persistence, telemetry still records zeros", async () => {
   let capturedReq: any;
   const { input, events, abortCalls, logEvents, llmCalls, persisted } = baseInput({

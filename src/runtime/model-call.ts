@@ -63,6 +63,8 @@ interface ModelCallSuccess {
   turnText: string;
   toolCalls: any[];
   turnUsage: any;
+  /** Provider's terminal reason; derived from the calls when it sent none. */
+  finishReason: "stop" | "tool_calls" | "length" | "error";
   llmMs: number;
   autonomousTokens: number;
 }
@@ -91,6 +93,7 @@ export async function runModelCall(input: ModelCallInput): Promise<ModelCallResu
 
   let turnText = "";
   const toolCalls: any[] = [];
+  let providerFinishReason: ModelCallSuccess["finishReason"] | undefined;
   let turnTokens = 0, turnPromptTokens = 0, turnCompletionTokens = 0, turnCacheHitTokens = 0, turnCacheMissTokens = 0;
 
   try {
@@ -124,6 +127,11 @@ export async function runModelCall(input: ModelCallInput): Promise<ModelCallResu
           toolCalls.push({ id, name, args });
           input.logEvent("TOOL_CALL", { id, name, args });
           input.callbacks.onToolUseStop(id, name, args);
+        }
+        if (c.type === "finish") {
+          // Keep the provider's own verdict: an empty reply with "stop" is the
+          // #57 signature, and only the provider can say it was "length".
+          providerFinishReason = c.finishReason;
         }
         if (c.type === "usage") {
           const totalTokens = (c as any).totalTokens || 0;
@@ -190,7 +198,12 @@ export async function runModelCall(input: ModelCallInput): Promise<ModelCallResu
       cacheMissTokens: turnCacheMissTokens,
       durationMs: llmMs,
     });
-    input.logEvent("LLM_RESPONSE_COMPLETE", { fullText: turnText, finishReason: toolCalls.length > 0 ? "tool_calls" : "stop", prefixHash: input.prefixHash, ...(turnUsage ? { usage: turnUsage } : {}) });
+    // Derived fallback only for providers that never send a finish chunk: the
+    // call shape still tells tool_calls apart from a plain stop.
+    const resolvedFinishReason: ModelCallSuccess["finishReason"] = providerFinishReason
+      ?? (toolCalls.length > 0 ? "tool_calls" : "stop");
+
+    input.logEvent("LLM_RESPONSE_COMPLETE", { fullText: turnText, finishReason: resolvedFinishReason, prefixHash: input.prefixHash, ...(turnUsage ? { usage: turnUsage } : {}) });
 
     if (turnUsage) {
       const pu = input.persistentUsage;
@@ -210,7 +223,7 @@ export async function runModelCall(input: ModelCallInput): Promise<ModelCallResu
     let autonomousTokens = input.autonomousTokens;
     if (input.isAutonomous && turnUsage) autonomousTokens += turnUsage.totalTokens;
 
-    return { aborted: false, turnText, toolCalls, turnUsage, llmMs, autonomousTokens };
+    return { aborted: false, turnText, toolCalls, turnUsage, finishReason: resolvedFinishReason, llmMs, autonomousTokens };
   } catch (e) {
     input.setAbortCurrent(null);
     throw e;
