@@ -73,7 +73,7 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
     if (auto === true && !explicitOnly) {
       if (state.permissionMode === "bypass") state.permissionCache.add("*");
       else state.permissionCache.add(toolName);
-      grantJitToken("session", state.permissionMode === "bypass" ? "*" : toolName.replace(/_/g, ":"), `Permission mode: ${state.permissionMode}`);
+      grantJitToken("session", state.permissionMode === "bypass" ? "*" : toolName.replace(/_/g, ":"), state.permissionMode === "bypass" ? "Permission mode: bypass (ALL tools)" : `Permission mode: ${state.permissionMode}`);
       return true;
     }
     // Engine mode (desktop): delegate the prompt instead of reading stdin. Maps the
@@ -87,7 +87,7 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
         grantJitToken("one-shot", toolName.replace(/_/g, ":"), "Granted via desktop (caution)");
         return true;
       }
-      if (decision === "all") { state.permissionCache.add("*"); grantJitToken("session", "*", "Granted via desktop (all)"); return true; }
+      if (decision === "all") { state.permissionCache.add("*"); grantJitToken("session", "*", `Granted via desktop: ALL tools (prompted for: ${toolName})`); return true; }
       if (decision === "session") { state.permissionCache.add(toolName); grantJitToken("session", toolName.replace(/_/g, ":"), "Granted via desktop (always)"); return true; }
       if (decision === true) { grantJitToken("one-shot", toolName.replace(/_/g, ":"), "Granted via desktop"); return true; }
       return false;
@@ -133,12 +133,14 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
           }
         } else if (first === "A") {
           state.permissionCache.add("*"); // wildcard = allow all
-          grantJitToken("session", "*", `User granted: ${shortName}`);
-          ln(`  ${A.g}✓ Allow all this session${A.R}`); cleanup(true);
+          grantJitToken("session", "*", `User granted ALL tools (prompted for: ${shortName})`);
+          ln(`  ${A.g}✓ Allowing ALL tools this session (1 hour, every tool incl. write/edit/bash)${A.R}`);
+          cleanup(true);
         } else if (first === "a") {
           state.permissionCache.add(toolName);
           grantJitToken("session", toolName.replace(/_/g, ":"), `User granted: ${shortName}`);
-          ln(`  ${A.g}✓ Always allow ${shortName}${A.R}`); cleanup(true);
+          ln(`  ${A.g}✓ Always allowing ${shortName} this session — other tools still ask${A.R}`);
+          cleanup(true);
         } else if (first === "y" || first === "\r" || first === "\n" || ch === "") {
           grantJitToken("one-shot", toolName.replace(/_/g, ":"), `User granted: ${shortName}`);
           cleanup(true);

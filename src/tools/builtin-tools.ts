@@ -25,7 +25,8 @@ export function safeDecode(buf: Buffer): string {
   }
   return utf8;
 }
-import { join, resolve, extname } from "node:path";
+import { join, resolve, extname, isAbsolute } from "node:path";
+import { homedir } from "node:os";
 import {
   isInsideSelectedWorkspace,
   isInsideWorkspace,
@@ -65,6 +66,149 @@ function shellEnv(): NodeJS.ProcessEnv {
     if (/(?:^|_)(?:API_?KEY|SECRET|TOKEN|PASSWORD)(?:_|$)/i.test(k)) delete env[k];
   }
   return env;
+}
+
+// ---- Exit-code semantics (issue #60) ----
+// An exit code alone cannot tell "the command failed" from "the command ran and
+// its answer was no". And in `a | b`, the shell reports only b's status, so the
+// failure of a segment that actually did the work disappears. Both used to be
+// reported as plain success/failure with no hint about what the code meant.
+const PROBE_SEGMENT = /^(?:!|command\s+|sudo\s+|time\s+)?(?:grep|egrep|fgrep|rg|ag|ack|diff|cmp|test|\[|findstr)\b/;
+
+/** Split a command line on `;`, `&&`, `||` and single `|` (quotes/escapes respected). */
+function commandSegments(cmd: string): string[] {
+  const segments: string[] = [];
+  let cur = "", quote: string | null = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (quote) { cur += ch; if (ch === quote) quote = null; continue; }
+    if (ch === "'" || ch === '"' || ch === "`") { quote = ch; cur += ch; continue; }
+    if (ch === "\\") { cur += ch + (cmd[i + 1] ?? ""); i++; continue; }
+    if (ch === "|" && cmd[i + 1] === "|") { segments.push(cur); cur = ""; i++; continue; }
+    if (ch === "|" || ch === ";" || ch === "&") { segments.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  segments.push(cur);
+  return segments.map((s) => s.trim()).filter(Boolean);
+}
+
+function lastCommandSegment(cmd: string): string {
+  return commandSegments(cmd).pop() ?? "";
+}
+
+/** grep/rg/diff/cmp/test exit 1 = "no match / no difference", i.e. a valid answer. */
+export function isProbeCommand(cmd: string): boolean {
+  return PROBE_SEGMENT.test(lastCommandSegment(cmd).replace(/^\(+/, ""));
+}
+
+/** `expectedExitCodes` accepts "1,2", [1,2] or "1 2". */
+export function parseExitCodeList(raw: unknown): number[] {
+  if (raw === undefined || raw === null) return [];
+  const text = Array.isArray(raw) ? raw.join(",") : String(raw);
+  return text.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean)
+    .map((s) => Number(s)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 255)
+    .slice(0, 8);
+}
+
+// ---- Static path gate for shell commands (issue #36) ----
+// read/write/edit/ls/... run through guardRead/guardWrite; bash did not, so
+// `cat ~/.ssh/id_rsa`, `echo x > .env` and `echo x > .orbloop/state.json` were
+// only screened by the command classifier, which looks for dangerous patterns
+// rather than for the paths a command names. This gate resolves the targets a
+// command names literally and runs them through the same guards. Paths that
+// cannot be read statically (variables, subshells, globs) are NOT pretended to
+// be covered — the result says how many targets were checked.
+const SHELL_READ_VERBS = new Set(["cat", "head", "tail", "wc", "nl", "od", "strings", "grep", "egrep", "fgrep", "rg", "jq", "less", "more", "md5sum", "sha256sum", "file"]);
+const SHELL_WRITE_VERBS = new Set(["touch", "mkdir", "rm", "rmdir", "truncate", "tee", "cp", "mv", "install", "ln", "dd"]);
+const SHELL_DEVICE_TARGETS = new Set(["/dev/null", "/dev/tty", "/dev/stdout", "/dev/stderr", "/dev/zero", "nul", "con", "nul:", "/dev/stdin"]);
+
+function expandHomePath(tok: string): string {
+  if (tok === "~") return homedir();
+  if (tok.startsWith("~/")) return join(homedir(), tok.slice(2));
+  return tok;
+}
+
+function looksLikePath(tok: string): boolean {
+  if (!tok || tok.startsWith("-") || tok.startsWith("$") || tok.includes("$(") || tok.includes("`")) return false;
+  if (/^[0-9.]+[a-zA-Z%]?$/.test(tok)) return false; // sizes, counts, durations
+  return true;
+}
+
+function shellTokens(segment: string): string[] {
+  const toks: string[] = [];
+  let cur = "", q: string | null = null, started = false;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (q) { if (ch === q) q = null; else cur += ch; started = true; continue; }
+    if (ch === "\\") { cur += segment[i + 1] ?? ""; started = true; i++; continue; }
+    if (ch === "'" || ch === '"') { q = ch; started = true; continue; }
+    if (/\s/.test(ch)) { if (started) { toks.push(cur); cur = ""; started = false; } continue; }
+    cur += ch; started = true;
+  }
+  if (started) toks.push(cur);
+  return toks;
+}
+
+/** Literal write/read targets named by a shell command (best effort). */
+function shellPathTargets(command: string): { writes: string[]; reads: string[]; opaque: boolean } {
+  const writes: string[] = [], reads: string[] = [];
+  for (const seg of commandSegments(command)) {
+    // Redirections: `> f`, `>> f`, `2> f`, `&> f` — a target is a write. Quoted
+    // text is removed first so `git commit -m "a > b"` is not read as a write.
+    const bare = seg.replace(/"[^"]*"|'[^']*'/g, " ");
+    const redirect = /(?<!>)(?:>>?|\d>>?|&>)\s*([^\s;|&<>]+)/g;
+    for (const m of bare.matchAll(redirect)) if (m[1] && !m[1].startsWith("&")) writes.push(m[1]);
+    const toks = shellTokens(seg);
+    let vi = -1;
+    for (let i = 0; i < toks.length && i < 4; i++) {
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i])) continue; // FOO=bar
+      if (["sudo", "env", "time", "command", "nohup"].includes(toks[i])) continue;
+      vi = i; break;
+    }
+    if (vi < 0) continue;
+    const verb = toks[vi].toLowerCase();
+    const rest = toks.slice(vi + 1).filter((t) => !t.startsWith("-"));
+    if (SHELL_READ_VERBS.has(verb)) { for (const t of rest) if (looksLikePath(t)) reads.push(t); }
+    if (!SHELL_WRITE_VERBS.has(verb)) continue;
+    if (verb === "cp" || verb === "mv" || verb === "install" || verb === "ln") {
+      if (rest.length >= 2) writes.push(rest[rest.length - 1]);
+      if (verb === "cp" || verb === "install") reads.push(rest[0]);
+      continue;
+    }
+    if (verb === "dd") {
+      const of = rest.find((t) => t.startsWith("of="));
+      if (of) writes.push(of.slice(3));
+      continue;
+    }
+    for (const t of rest) if (looksLikePath(t)) writes.push(t);
+  }
+  const opaque = /\$\(|`|\*/.test(command);
+  return { writes, reads, opaque };
+}
+
+export async function guardBashPaths(command: string, cwd: string, ctx?: Record<string, unknown>): Promise<{ deny?: string; checked: number; opaque: boolean }> {
+  const { writes, reads, opaque } = shellPathTargets(command);
+  let checked = 0;
+  for (const raw of writes) {
+    const tok = expandHomePath(raw);
+    if (SHELL_DEVICE_TARGETS.has(tok.toLowerCase())) continue;
+    const abs = isAbsolute(tok) ? tok : resolve(cwd, tok);
+    checked++;
+    const deny = await guardWrite(abs, ctx);
+    if (deny) return { deny: `bash write target: ${deny}`, checked, opaque };
+  }
+  for (const raw of reads) {
+    const tok = expandHomePath(raw);
+    if (SHELL_DEVICE_TARGETS.has(tok.toLowerCase())) continue;
+    // Bare words are usually patterns (grep foo); bare *filenames* with a dot
+    // (`.env`) still hit the secret read check.
+    if (!/[/\\~]/.test(tok) && !isAbsolute(tok) && !/\./.test(tok)) continue;
+    const abs = isAbsolute(tok) ? tok : resolve(cwd, tok);
+    checked++;
+    const deny = await guardRead(abs, ctx);
+    if (deny) return { deny: `bash read target: ${deny}`, checked, opaque };
+  }
+  return { checked, opaque };
 }
 
 // ---- Pure-Node recursive grep (no external binary needed) ----
@@ -469,13 +613,28 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       { name: "command", type: T, required: true, description: "Shell command or pipeline to execute" },
       { name: "cwd", type: T, required: false, description: "Working directory (default: project root)" },
       { name: "timeout", type: N, required: false, description: "Max runtime in ms (default 120s). The command is killed when this expires; 60s of silence also kills it." },
+      { name: "expectedExitCodes", type: T, required: false, description: "Extra exit codes that still mean success, e.g. \"1\" for a probe you expected to answer 'no'. grep/rg/diff/cmp/test exit 1 is already treated as a negative answer." },
       { name: "description", type: T, required: false, description: "Brief description of what this command does (shown in UI)" },
     ], defaultVisibility: "Worker", dangerous: true, source: "builtin",
     execute: async (a: any, ctx?: any) => {
       const cmd = a.command as string;
       const desc = (a.description as string) || cmd.slice(0, 60);
+      const expectedCodes = parseExitCodeList(a.expectedExitCodes);
+      const probeCommand = isProbeCommand(cmd);
       if (!bashEnabled) return { success: false, output: "", error: "BLOCKED: bash is disabled by config (virtualization.bash.enabled=false)" };
       const cwd = (a.cwd as string) || getSelectedWorkspace() || getWorkspaceRoot();
+      // Path gate: the read/write guards apply to paths this command names
+      // literally, same as read/write/edit tools (issue #36).
+      const pathGate = await guardBashPaths(cmd, cwd, ctx);
+      if (pathGate.deny) return { success: false, output: "", error: pathGate.deny };
+      const pathGateNote = pathGate.checked > 0
+        ? `[path gate: ${pathGate.checked} target(s) checked${pathGate.opaque ? "; targets built from variables/globs were not checked" : ""}]`
+        : "";
+      // Pipelines: only the last segment's status reaches the caller, so a crash
+      // in `node ... | tail -3` reads as exit 0. `set -o pipefail` (bash only) makes
+      // the shell report the first failing segment instead.
+      const hasPipeline = commandSegments(cmd).length > 1;
+      const pipedCmd = hasPipeline ? `set -o pipefail\n${cmd}` : cmd;
 
       // Safety: classify via BashSandbox (rules merged with config permissions.dangerousCommands)
       if (bashClassifier) {
@@ -507,11 +666,13 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
           const env = { ...shellEnv(), PYTHONIOENCODING: "utf-8", LANG: "en_US.UTF-8" };
           if (process.platform === "win32") {
             const bash = gitBashPath();
-            if (bash) return spawn(bash, ["--noprofile", "--norc", "-c", cmd], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+            if (bash) return spawn(bash, ["--noprofile", "--norc", "-c", pipedCmd], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
             return spawn(cmdExe(), ["/d", "/s", "/c", `chcp 65001 >nul 2>nul & ${cmd}`], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
           }
           // detached on POSIX = own process group, so forceKill can kill the
-          // whole tree (the shell's grandchildren).
+          // whole tree (the shell's grandchildren). bash is used for pipelines so
+          // pipefail is available; plain `sh` has no equivalent.
+          if (hasPipeline) return spawn("bash", ["-c", pipedCmd], { cwd, shell: false, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
           return spawn(cmd, [], { cwd, shell: true, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
         })();
 
@@ -603,19 +764,36 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
           const parts: string[] = [];
           parts.push(`Exit: ${exitCode}${signal ? ` (${signal})` : ""}  |  ${(duration / 1000).toFixed(1)}s  |  ${stdout.length}B out  |  ${stderr.length}B err`);
 
+          // Say what the code MEANS instead of leaving success/failure to the caller.
+          const probeExit = exitCode === 1 && probeCommand;
+          const expectedExit = expectedCodes.includes(exitCode) && exitCode !== 0;
+          const sigpipeOk = exitCode === 141 && hasPipeline;
+          if (probeExit) parts.push(`[exit 1 = no match / no difference (grep|rg|diff|cmp|test family) — a negative answer, not a failure]`);
+          if (expectedExit) parts.push(`[exit ${exitCode} is in expectedExitCodes — treated as success]`);
+          if (sigpipeOk) parts.push(`[exit 141 = SIGPIPE: a downstream stage closed the pipe (e.g. | head) — treated as success]`);
+          if (hasPipeline) {
+            const segs = commandSegments(cmd);
+            parts.push(`[pipeline: ${segs.length} segments; exit code refers to the last one${segs.length > 1 ? ", and with pipefail to the first failing one" : ""}]`);
+          }
+          const outLines = stdout.split("\n");
+          let outTruncated = false, errTruncated = stderr.length > 2000;
+
           // Truncation: head 300 lines + tail 20 lines if too long
-          const stdoutLines = stdout.split("\n");
           const maxHead = 300;
-          if (stdoutLines.length > maxHead + 40) {
-            parts.push(stdoutLines.slice(0, maxHead).join("\n"));
-            parts.push(`... ${stdoutLines.length - maxHead - 20} lines truncated ...`);
-            parts.push(stdoutLines.slice(-20).join("\n"));
+          if (outLines.length > maxHead + 40) {
+            outTruncated = true;
+            parts.push(outLines.slice(0, maxHead).join("\n"));
+            parts.push(`[output TRUNCATED: ${outLines.length} lines total; kept first ${maxHead} + last 20 — a stack trace at the head is cut off here]`);
+            parts.push(`... ${outLines.length - maxHead - 20} lines truncated ...`);
+            parts.push(outLines.slice(-20).join("\n"));
           } else if (stdout.trim()) {
+            if (stdout.length > 8000) outTruncated = true;
             parts.push(redact(stdout.slice(0, 8000)));
           }
 
           if (stderr.trim()) {
             parts.push(`--- STDERR ---`);
+            if (errTruncated) parts.push(`[stderr TRUNCATED: ${stderr.length} chars, kept first 2000]`);
             parts.push(redact(stderr.slice(0, 2000)));
           }
 
@@ -625,14 +803,17 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
           if (killedByUser) {
             parts.push(`[INTERRUPTED by user]`);
           }
+          if (pathGateNote) parts.push(pathGateNote);
 
           const description = desc !== cmd.slice(0, 60) ? `[${desc}]\n` : "";
           const fullOutput = description + parts.join("\n");
+          const success = !timedOut && !killedByUser && (exitCode === 0 || probeExit || expectedExit || sigpipeOk);
           // Always include full output (stdout + stderr) so the LLM can diagnose failures
           resolve({
-            success: exitCode === 0 && !timedOut && !killedByUser,
+            success,
             output: fullOutput,
-            error: exitCode !== 0 ? `Exit ${exitCode}${timedOut ? " (timeout)" : ""}. Output:\n${fullOutput}` : undefined,
+            outputTruncated: outTruncated || errTruncated,
+            error: success ? undefined : `Exit ${exitCode}${timedOut ? " (timeout)" : ""}. Output:\n${fullOutput}`,
           });
         });
 
