@@ -1,6 +1,6 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-28 状态：`tests2` **679 条：679 通过 / 0 跳过 / 0 失败**；
+> 2026-12-30 状态：`tests2` **781 条：781 通过 / 0 跳过 / 0 失败**；
 > `tests/` **15/15 通过**；`desktop/tests` **10/10 通过**（8 条真实 engine 子进程 + 2 条静态 spec/renderer 检查）；`tsc --noEmit` 通过；`test:soak` 通过；`npm run test:coverage`（含 per-module gates + raw CJS/ESM guard）与 `npm run test:mutation` 通过；验收标准见 [../docs/stability-acceptance-2026-12-26.md](../docs/stability-acceptance-2026-12-26.md)。
 
 ## 为什么这样组织
@@ -199,7 +199,11 @@
 | `model-recovery.test.ts` | 🟢 | v1.7.0 Phase 7：auth/balance 致命；transient 1s→2s→4s 退避 + 最多 3 次 + 失败记忆；context 回滚压缩；content 策略切换消息 |
 | `slash-commands.test.ts` | 🟢 | Phase 6 slash 域模块：help/memory/skills/sessions/tasks/history/instances/groups/send/sandbox/metrics/diff/debug/recipe/workflow fallback/unknown 建议 |
 | `security-seams.test.ts` | 🟢 | 安全缝：每轮仅 1 条 USER_INPUT；junction/symlink realpath 守卫；`.git/.orbloop/.claude/.env` 保护与 rm 大小写；git/search/grep/find 无 shell 注入；密钥 env 剥离与输出脱敏；GBK TextDecoder |
-| `turn-limits.test.ts` | 🟢 | 硬步数/墙钟/token 上限；换工具循环也会停；runModelCall 显式 timeout 中止 provider signal |
+| `turn-limits.test.ts` | 🟢 | 硬步数/墙钟/token 上限；换工具循环也会停；runModelCall 显式 timeout 中止 provider signal；v1.25.15：停止原因带 `at step N/M`、pre/post 两种时机分口径（`post` 点名未执行的工具）、steps / LLM 回复 / 工具调用三计数（只在两者不等时追加定义串）、`TURN_LIMIT_EXCEEDED` 带 `llmCalls`/`toolCalls`/`pendingToolCalls`/`phase` |
+| `bash-path-gate.test.ts` | 🟢 | v1.25.15：bash 的字面路径门——重定向/写类/读类目标解析成绝对路径、引号里的 `>` 不算写、`/dev/null` 等设备名不打扰、裸词不当路径；`.git`/`.orbloop`/`.env` 与越界读写被拒且**不弹第二个窗**、工作区内递归删除放行、含受保护段仍拒并给出替代做法；`node -e`/`bash -c`/`sed -i`/`find -delete`/`xargs`/`$( )`/通配符各报一条缺口，纯静态命令静默，拒绝时也保留缺口行 |
+| `bash-exit-semantics.test.ts` | 🟢 | v1.25.15：`interpretExit()` 一个口径——`;` / `&&` / `||` 是语句、`|` 才是管道；probe（grep/rg/diff/cmp/test + head/tail/wc 等透明过滤器）exit 1 是「答案是否」，含可失败程序的管道不是 probe；SIGPIPE 141 良性；运行时崩溃栈即使 exit 0 也降级，`cat crash.log` 不降级；`expectedExitCodes` 只标注、绝不翻转 success |
+| `empty-completion.test.ts` | 🔵 | v1.25.15：空响应判定（无正文 + 无工具调用，纯空白算空）、诊断（`finishReason`/`completionTokens`/`nearLimit`，provider 未回报 usage 记 null 而不是 0）、`recoveryMaxTokens` 减半且不低于下限不超过原值、`[RECOVERY]` 与中断提示的文案要素 |
+| `empty-completion-recovery.test.ts` | 🟢 | v1.25.15：真 `queryLoop`——顶到上限的空回复被记录且重试改变形状、无 usage 也照样纠偏、纠偏后上限复原且下一轮干净、异常路径由 `finally` 清空 override、中途 `/model` 改的上限压过纠偏值、连续三次空响应中断本轮并给出下一步 |
 
 > 安全相关的跨文件断言还在：`subtasks-security.test.ts`（注入守卫、工作区写/读门禁）、
 > `concurrency-sandbox.test.ts`（危险命令）、`auto-verify.test.ts`（失败输出不污染上下文）。
@@ -319,19 +323,19 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：Windows **702 / 702 pass / 0 skip / 0 fail**（2026-12-29；v1.25.14 本机实测）；Linux 由 CI job 实测（v1.25.12 基线为 676/679 pass + 3 条平台条件跳过：2 条 Windows-only console、1 条 system layer path 为 `/etc`；v1.25.13 / v1.25.14 新增用例全部跨平台，无 Windows-only 断言）。
+- `tests2`：Windows **781 / 781 pass / 0 skip / 0 fail**（2026-12-30；v1.25.15 本机实测）；Linux 由 CI job 实测（v1.25.12 基线为 676/679 pass + 3 条平台条件跳过：2 条 Windows-only console、1 条 system layer path 为 `/etc`；v1.25.13 / v1.25.14 / v1.25.15 新增用例全部跨平台，无 Windows-only 断言）。
 - `desktop/tests`：**10 / 10 pass**（8 条真实 engine 子进程 + 2 条静态检查；不进入 `tests2`/c8 计数；CI Windows+Linux 跑 `npm run test:desktop`，Electron GUI 不跑）。
 - `tests`：**15 / 15 pass**（删除 `tests/assembler.test.ts` 后）。
 - `test:soak`：默认 120 轮 + 20 个 3 成员 group cycles（=60 turns）通过；实测 loop 20/60/120/500 轮、group 5/20 cycles（CI 60+20 cycles、nightly 500+50 cycles）；120 轮含 transcript 822 行/318KB 且 resume 480 msgs；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
 - **没有用 skip 掩盖失败**：剩余 5 条 N/A 规格（`subtasks.test.ts` 3 条 scout、`task-tree.test.ts` 1 条 scout replay、`workflow-engine.test.ts` 1 条 `pitfalls`）已在 v1.8.0 删除；此前过时的 `subtask-notice.test.ts` 已于 v1.4.0 删除。没有用 skip 掩盖失败。
 
-## 覆盖率基线（2026-12-29，v1.25.14）
+## 覆盖率基线（2026-12-30，v1.25.15）
 
 `npm run test:coverage`（c8，跑全部 `tests2`，输出 `coverage/` + text/json summary；nightly 上传 artifact）。**这是风险基线，不是全局门槛**：
 
-- 全量：**85.82% lines / 76.88% branches / 86.47% functions**（v1.25.14，702 tests；2026-12-29 Windows 实测，分支覆盖率有 ±0.01 抖动；另 10 条 desktop 测试，其中 8 条真实 engine 子进程）。历史 c8 下降的根因不是 worker 丢失：`file-lock.test.ts` 临时 `.ts` child 在包外被 tsx 编成 CJS，与 ESM 测试运行产生同一 URL 的两份 source map，c8 按 last-reported 随机取一份；现改为 `.mts` + `file://` import，并由 `check-coverage.mjs` 对 raw c8 报告中的 CJS wrapper 直接 fail。
-- 关键模块：`config-server.ts` 98.32% / 75.47% / 93.33%；`session-gc.ts` 96.34% / 77.67% / 100%；`message-sanitize.ts` 95.65% / 88% / 100%；`resume.ts` 97.51% / 72.34% / 100%；`auto-receipt.ts` 100% / 91.66% / 100%；`permission-mode.ts` 100% / 94.73% / 100%；`openai-provider.ts` 91.05% / 76.38% / 88.88%；`builtin-tools.ts` 84.63% / 69.93% / 100%；`runtime/prompt.ts` 99.19% / 85.53% / 100%；`runtime/environment-context.ts` 100% / 82.92% / 100%；`runtime/post-turn.ts` 99.16% / 86.11% / 100%；`runtime/model-call.ts` 98.63% / 90.9% / 100%；`runtime/tool-batch.ts` 97.79% / 80.89% / 100%；`runtime/state.ts` 100% / 100% / 100%；`runtime/turn-limits.ts` 100% / 94.73% / 100%；`security/paths.ts` 98.89% / 93.93% / 100%；`security/egress.ts` 88.32% / 61.06% / 100%；`mcp/policy.ts` 100% / 100% / 100%；`cli/skill-installer.ts` 78.61% / 78.75% / 73.68%；`cli/slash/index.ts` 100% / 89.65% / 100%；`repl.ts` 72.81% / 76.40% / 90.38%；`session/control.ts` 84.54% / 57.14% / 100%；`util/error-report.ts` 100% / 96.92% / 100%；`engine.ts` 81.41% / 48.46% / 76.47%；`runtime/startup-guidance.ts` 100% / 90.58% / 100%（v1.25.14 新增字形三档分支，未设 gate）；`llm/factory.ts` 92.5% / 81.25% / 100%。
-- **per-module gates**（`scripts/check-coverage.mjs`，`npm run test:coverage` 末尾执行；PR + nightly 都执行）共 **67** 个模块；低于门槛即失败。`repl.ts` 已纳入（lines 60 / branches 65 / functions 70 ratchet，实际 72.81/76.40/90.38）；`engine.ts` 70/35/60（实际 81.41/48.46/76.47）；`coordination/file-lock.ts`（raised 90/60/90，实际 95.9/68.18/100）与 `util/error-report.ts`（raised 95/90/95，实际 100/96.96/100）已从原 60/55/70 与 80/75/55 恢复并上调（raw CJS/ESM guard 同步防止复发）；v1.25.0 新增 `security/permission-summary.ts`（85/70/80）与 `session/file-diff.ts`（90/80/90）；WeChat HTTP handler 由真实回调测试覆盖（`wechat/server.ts` gate 80/40/80；实际 86.6/62.13/92.85；file-send/markdown/error 分支仍待补）；另含 `mcp/output.ts`（85/70/85）、`tui/render.ts`、`tools/output.ts`、`security/permission-ask.ts`、`runtime/tool-handlers.ts`、`session/control.ts`、`bin/workspace-choice.js` 相关路径校验（经 paths.ts 测试）及实验模块低基线 gates。
+- 全量：**86.60% lines / 77.45% branches / 87.13% functions**（v1.25.15，781 tests；2026-12-30 Windows 实测，分支覆盖率有 ±0.01 抖动；另 10 条 desktop 测试，其中 8 条真实 engine 子进程）。历史 c8 下降的根因不是 worker 丢失：`file-lock.test.ts` 临时 `.ts` child 在包外被 tsx 编成 CJS，与 ESM 测试运行产生同一 URL 的两份 source map，c8 按 last-reported 随机取一份；现改为 `.mts` + `file://` import，并由 `check-coverage.mjs` 对 raw c8 报告中的 CJS wrapper 直接 fail。
+- 关键模块：`config-server.ts` 98.32% / 75.47% / 93.33%；`session-gc.ts` 96.34% / 77.67% / 100%；`message-sanitize.ts` 95.65% / 88% / 100%；`resume.ts` 97.51% / 72.34% / 100%；`auto-receipt.ts` 100% / 91.66% / 100%；`permission-mode.ts` 100% / 94.73% / 100%；`openai-provider.ts` 92.35% / 80% / 90%；`builtin-tools.ts` 84.4% / 71.29% / 94.44%；`runtime/prompt.ts` 99.19% / 85.53% / 100%；`runtime/environment-context.ts` 100% / 82.92% / 100%；`runtime/post-turn.ts` 99.16% / 86.11% / 100%；`runtime/model-call.ts` 98.71% / 91.2% / 100%；`runtime/tool-batch.ts` 97.79% / 80.89% / 100%；`runtime/state.ts` 100% / 100% / 100%；`runtime/turn-limits.ts` 100% / 94.11% / 100%；`security/paths.ts` 98.63% / 91.59% / 100%；`security/egress.ts` 88.32% / 61.06% / 100%；`mcp/policy.ts` 100% / 100% / 100%；`cli/skill-installer.ts` 78.61% / 78.75% / 73.68%；`cli/slash/index.ts` 100% / 93.1% / 100%；`repl.ts` 74.44% / 77.89% / 91.34%；`session/control.ts` 84.54% / 57.14% / 100%；`util/error-report.ts` 100% / 96.96% / 100%；`engine.ts` 81.41% / 48.46% / 76.47%；`runtime/startup-guidance.ts` 100% / 90.58% / 100%（v1.25.14 新增字形三档分支，未设 gate）；`observability/ui-log.ts` 91.52% / 68.49% / 95.65%（v1.25.15 新增，未设 gate）；`observability/ui-log-redact.ts` 97.65% / 87.23% / 100%（v1.25.15 新增 gate：这份日志要寄给维护者，脱敏规则是安全控制）；`llm/factory.ts` 92.5% / 81.25% / 100%。
+- **per-module gates**（`scripts/check-coverage.mjs`，`npm run test:coverage` 末尾执行；PR + nightly 都执行）共 **68** 个模块；低于门槛即失败。`repl.ts` 已纳入（lines 60 / branches 65 / functions 70 ratchet，实际 74.44/77.89/91.34）；`engine.ts` 70/35/60（实际 81.41/48.46/76.47）；`coordination/file-lock.ts`（raised 90/60/90，实际 95.9/68.18/100）与 `util/error-report.ts`（raised 95/90/95，实际 100/96.96/100）已从原 60/55/70 与 80/75/55 恢复并上调（raw CJS/ESM guard 同步防止复发）；v1.25.0 新增 `security/permission-summary.ts`（85/70/80）与 `session/file-diff.ts`（90/80/90）；WeChat HTTP handler 由真实回调测试覆盖（`wechat/server.ts` gate 80/40/80；实际 86.6/62.13/92.85；file-send/markdown/error 分支仍待补）；另含 `mcp/output.ts`（85/70/85）、`tui/render.ts`、`tools/output.ts`、`security/permission-ask.ts`、`runtime/tool-handlers.ts`、`session/control.ts`、`bin/workspace-choice.js` 相关路径校验（经 paths.ts 测试）及实验模块低基线 gates。
 - `repl.ts` 自 v1.23.0 起已是硬 gate（lines 60 / branches 65 / functions 70 ratchet）；后续抽出的模块各自设 per-module 门槛（见上）。
 
 ## 已知缺口（下一批要补）

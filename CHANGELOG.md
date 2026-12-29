@@ -42,6 +42,44 @@ All notable changes to OrbLoop Agent. Dates are local (Asia/Shanghai).
 
 > **v1.25.14 — 首屏做减法 / the first screen says less**: the startup screen was a 6-line figlet wordmark, a separator rule, a version line, then `Coordinator:`/`Tools:` lines — nine lines of furniture before the prompt. It is now four lines and a blank one: `◉ OrbLoop v1.25.14` (the version dimmed behind the brand), the tagline `local-first coding agent · terminal + desktop`, one dim status line `当前工作区：<path>  ·  <Provider> · <model>` (long paths shortened in the middle, the last directory always readable, permission mode moved to `/status`), and exactly one 「试试」 line picked from what the directory holds. `◉`/`·` degrade by themselves (`◆`, then plain-text `orbloop`) when the console cannot print UTF-8 — no variable to set. The update check no longer runs on the startup path and no longer prints into the terminal: it fires in the background and surfaces only on the idle status bar or in the new `/status`, and `ORBLOOP_SKIP_UPDATE_CHECK=1` disables it; `ORBLOOP_NO_BANNER=1` hides the two banner lines (the banner is shown on every start, never auto-hidden after the first). The `figlet` dependency is gone.
 
+> **v1.25.15 — 反馈包能看见屏幕，失败与边界说得清 / trial-issue fixes, no new surface**: 自 v1.25.14 以来合入的 8 个修复，全部是让失败、停止与边界说实话，没有新增工具或协议；唯一新增的开关是默认关闭的 `ORBLOOP_UI_LOG=1`（不设置时零行为）。`ORBLOOP_UI_LOG=1` 时终端真实输出（stdout + stderr，含 ANSI）落到 `data/logs/ui-<sessionId>.log`，单文件 256 KiB、溢出只丢最旧字节并留一行标记，采集脚本直接收；同一份日志**落盘前**先脱敏（密钥形状换定长占位，家目录整段归一化为 `<home>`），终端仍是明文——反馈包带得走屏幕，带不走凭据与真实路径。本轮停止提示写成 `at step N/M`，pre/post 两种时机分开措辞，并同时报 循环步数 / LLM 回复 / 工具调用 三个计数。模型空响应不再当正常结束：按 `finishReason` + 空正文 + 无工具调用判定，**第一次就纠偏**（输出上限减半 + `[RECOVERY]` 提示），连续 3 次中断本轮。`bash` 补上两层：命令里写明的读写/删除目标走与文件工具同一套路径判定（受保护段与系统路径拒绝，`$(...)`/变量/通配符/xargs 这类只报缺口、不宣称覆盖），退出码与管道语义统一到一处（probe 的 exit 1 是「答案是否」、管道加 `pipefail`、崩溃栈即使 exit 0 也降级、`expectedExitCodes` 只标注）。另有授权提示写明范围与后果、审计记录触发工具名，以及提示词声明「分节是扫读用的，不是回复模板」。
+
+## [1.25.15] — 2026-12-30
+
+### 反馈日志 / Feedback log
+
+- **屏幕快照可选落盘**（新增 `src/observability/ui-log.ts`，#61）：试用反馈包只 copy 了 data 目录里的 transcript，而 transcript 不记录用户到底看到了什么。`ORBLOOP_UI_LOG=1` 时把 `process.stdout.write` / `process.stderr.write` 的真实内容 tee 到 `<data home>/logs/ui-<sessionId>.log`（一个会话一个文件）：ANSI 转义、readline 提示符与回显、流式模型文本、bash 实时输出、`[orbloop:error]` 行都在里面。关闭时 `installUiLog()` 只查一次环境变量就返回——不 patch、不分配、不建目录，stdout 逐字节不变。写文件用 `fs` 直写、不回灌 stdout/stderr（无递归）；单次 16 KiB 或 1 秒 flush，退出时 flush。单文件上限 **256 KiB**，溢出只丢最旧字节并写一行 `[orbloop] ui log capped at … bytes — oldest output dropped`，因此整份文件仍在采集脚本「>300 KB 只留最后 200 行」的阈值之内。engine 模式（`ORBLOOP_ENGINE=1`）不录 stdout（stdout 必须保持纯 JSONL），只录 stderr。写盘失败静默降级为关闭日志：终端不受影响，且不走 `reportError()`（它会回灌 stderr 造成递归）。
+- **落盘前统一脱敏**（新增 `src/observability/ui-log-redact.ts`，#77）：这份文件是要发给维护者的，所以终端照旧显示明文、写进文件的每一个字节先过一遍脱敏。密钥形状（`sk-`、`ghp_`、`github_pat_`、`xox[abp]-`、`AKIA`、`Bearer`、`Authorization:`、URL userinfo）换成**定长**占位（`sk-***` / `***` / `Bearer ***` / `scheme://***@host`），占位既不泄露原文也不反映原值长度；家目录按归一化前缀整段替换为 `<home>`（Windows `\`、`/`、大小写、`\\?\` 长路径、git-bash `/c/Users/`、WSL `/mnt/c/Users/`、`~`、`%USERPROFILE%` 都落到同一形状），其它用户名、邮箱、IP 不动。规则是流式的：跨两次 `write()` 的密钥、跨字节边界的中文路径、每一个可能切分点上的输出都等于整串脱敏的结果（测试逐切分点验证）。
+
+### 停止与空响应 / Stop notice & empty replies
+
+- **停止提示带步数与阶段**（`src/runtime/turn-limits.ts`、`src/repl.ts`，#70）：原来只打 `max steps reached`，用户对着 transcript 里的 17 条模型回复无法解释 `steps 19`。现在统一写成 `<reason> at step N/M`，并把时机分开：`pre`（第 N 步还没开始就停）与 `post`（模型回复已产出、其工具调用被丢弃，会点名未执行的工具）。同一行同时报三个计数 `循环步数 / LLM 回复 / 工具调用`，只在 `steps !== llmCalls` 时才追加计数定义串。`TURN_LIMIT_EXCEEDED` 事件同步带上 `llmCalls` / `toolCalls` / `pendingToolCalls` / `phase`，事后审计与用户看到的数字是同一套。
+- **空响应不再当正常结束**（新增 `src/runtime/empty-completion.ts`，`src/llm/types.ts` 新增 `finish` chunk，`src/llm/openai-provider.ts` 透传 `finish_reason`，`src/runtime/model-call.ts` 把原因带回来，#75）：provider 可以在 `finishReason: "stop"`、completion 顶满 max_tokens 的情况下交出一个空回复（token 全花在不可见推理上），旧代码把它当成「模型没话说」。判定改为 `finishReason` + 空正文（纯空白算空）+ 无工具调用三者合一，`content_filter` 之类未知原因归 `error` 而不是 `stop`；命中后记 `EMPTY_COMPLETION` 事件（带 `finishReason` / `completionTokens` / `promptTokens` / `maxTokens` / `nearLimit` / `usageReported` / `streak`），并且**第一次就纠偏**：本次调用输出上限减半（下限 256），注入 `[RECOVERY]` 提示——点名 provider 报了什么、本轮已经失败的策略，只要求一个最小动作或一句话结论。同一个计数既管纠偏也管中断：连续 3 次空响应停止本轮，`emptyAbortNotice()` 给出三条可执行的下一步（换模型或调小 max tokens、把任务缩成一句话、`/rewind` 回到出错前）。临时上限是 turn 局部的（`min(override, 配置值)`、`finally` 清空），不写进 `runtimeState.coordMaxTok`，中途 `/model` 不会被上一轮的空响应污染。
+
+### bash 边界 / bash boundaries
+
+- **路径门**（新增 `src/tools/bash-path-gate.ts`，`src/security/paths.ts` 新增 `judgeBashDeletePath`，#74）：`read`/`write`/`edit` 的目标一直走 `guardRead`/`guardWrite`，`bash` 只过命令分类器（看危险模式，不看路径），于是 `cat ~/.ssh/id_rsa`、`echo x > .env`、`echo x > .git/config` 都没被当作路径判定过。现在命令里**写明的**目标走同一套判定：`>` / `>>` / `&>`、`tee`/`cp`/`mv`/`ln`/`install`/`dd`/`rm`/`rmdir`/`unlink`/`mkdir`/`touch`/`truncate`、`sed -i`、`find … -delete`，以及 `cat`/`head`/`tail`/`grep`/`rg` 的字面读操作数；工作区外的目标与受保护段/系统路径**直接拒绝并写明原因**，不再追一次「要不要写到工作区外」的询问（bash 自己的授权提示已经问过，连问两次只会让人分不清哪一层在拦）。引号内文本先剥掉，所以 `git commit -m "a > b"` 不会被读成写入。**不宣称覆盖**：`node -e` / `python -c` / `bash -c`、`$(...)`/反引号、变量、通配符、`xargs` 这些静态看不见的目标只打一行缺口说明，既不静默放行也不假装检查过。`<environment_context>` 里那句 `shell_filesystem_sandbox: no` 同步改成两层描述（分类器 + 字面路径门），不再只说自己没有沙箱。
+- **退出码与管道语义**（新增 `src/tools/exit-semantics.ts`，`src/tools/builtin-tools.ts`，#73）：只有一个地方能说「这个状态码对成功意味着什么」——`interpretExit()`。规则：① `;` `&&` `||` `&` 是语句分隔，只有最后一条语句的状态码到手，`;` 链**不是**管道；② 最后一条语句是 `|` 管道时给 bash 加 `set -o pipefail`，状态码归第一个失败的段（`sh`/dash 没有 pipefail，只有 bash 存在时才上；Windows 的 cmd.exe 没有对应语义，以崩溃栈兜底）；③ probe（`grep`/`rg`/`diff`/`cmp`/`test` 等 + `head`/`tail`/`wc` 等透明过滤器）的 exit 1 是「答案是否」，不再判失败，而 `node build.js | grep err` 因为含可真实失败的段，不算 probe；④ 管道里的 141（SIGPIPE）是良性；⑤ 运行时程序（node/python/npm/jest/…）输出里的崩溃栈签名，即使 exit 0 也降级为失败（`cat crash.log` 因为 head 程序不是运行时，不受影响）；⑥ 模型声明的 `expectedExitCodes` 只作为状态旁边的标注，**永不**翻转成败（工具层没有审计出口，让不可信输入消音失败正是这个 issue 要堵的事）。
+
+### 授权与提示词 / Permissions & prompt
+
+- **授权提示写明范围与后果**（`src/security/permission-ask.ts`，#71）：`[a]lways` 与 `[A]ll` 原来只写一个词，按下之后发生什么要靠猜。现在分别写明「只放行这个工具，其它工具仍会询问」与「本会话（1 小时）放行**所有**工具，含 write/edit/bash」。审计记录同时补上触发这次提示的工具名：`tool:"*"` 配一句 `User granted: curl` 事后无法回溯是哪个工具把权限要到手的，现在记 `User granted ALL tools (prompted for: curl)`；桌面端的授权路径一并改。
+- **提示词声明分节不是回复模板**（`src/runtime/prompt.ts`，#72）：`COMMUNICATION` 段补一句——这份提示词里的分节是为扫读，不是回答的形状：给用户的答复是行文，不套加粗小标题、不用短横线列表代替段落。
+
+### 变更 / Changed
+
+- 版本号 **1.25.15**（`package.json`、`package-lock.json`、`src/version.ts` 三处同步）：README 顶部 Current/Previous 段与 banner 代码块（`readme-banner.test.ts` 要求逐字节相等）、`tests2/README.md` 的清单/计数/覆盖口径一并刷新。
+- `scripts/check-coverage.mjs` 新增 per-module gate：`src/observability/ui-log-redact.ts`（lines 90 / branches 80 / functions 95）——这份文件是要寄出去的，脱敏漏一条等于泄一个密钥，不是文案问题；gate 总数 **67 → 68**。
+- `src/types/events.ts` 新增 `EMPTY_COMPLETION` 事件类型；`LLM_RESPONSE_COMPLETE` 的 `finishReason` 改为 provider 自己报的值（provider 没报时仍按调用形状推导）。
+
+### 验证 / Verification
+
+- **门禁（2026-12-30，本机 Windows 实测）**：`typecheck` 0 error；`tests2` **781/781**（0 skip / 0 fail，v1.25.14 为 702）；legacy **15/15**；desktop **10/10**；`test:coverage` 全量 **86.60% lines / 77.45% branches / 87.13% functions**（v1.25.14 为 85.82/76.88/86.47），**68 个 per-module gate 全过**；`audit:imports` 0、`dead:check` 0、`audit:catches` 1（基线）、`audit:any` **462**（基线 463，只降不升）、`audit:prod` 0；`test:mutation` **11/11**。
+- **新增模块覆盖**：`observability/ui-log.ts` 91.52/68.49/95.65（未设 gate）、`observability/ui-log-redact.ts` 97.65/87.23/100（新 gate）、`tools/bash-path-gate.ts` 96.75/81.5/100、`tools/exit-semantics.ts` 100/86.58/100、`runtime/empty-completion.ts` 100/86/100；`repl.ts` 72.81/76.40/90.38 → 74.44/77.89/91.34、`security/paths.ts` 98.63/91.59/100、`security/permission-ask.ts` 92.68/87.3/100、`runtime/turn-limits.ts` 100/94.11/100。
+- **新增测试**：`ui-log.test.ts`（按键开关零行为、stdout 逐字节不变、exit flush、写盘失败静默、256 KiB 上限只丢最旧字节、engine 不录 stdout）、`ui-log-redact.test.ts`（密钥形状、家目录各种写法归一化为同一形状、每个切分点的流式等价）、`empty-completion.test.ts` + `empty-completion-recovery.test.ts`（判定、诊断、上限减半、`[RECOVERY]` 内容、首次纠偏、连续三次中断）、`bash-path-gate.test.ts`（重定向/复制/删除/`sed -i`/`find -delete` 的目标、受保护段的拒绝话术、缺口行、引号内 `>` 不算写入）、`bash-exit-semantics.test.ts`（`;` 链、pipefail、probe 边界、SIGPIPE 141、崩溃栈降级、`expectedExitCodes` 不翻转）；`turn-limits` / `model-call` / `openai-provider` / `permission-ask` 各有增补用例。
+- `tests2/fixtures/turn-prompt-golden.json` 的四个变体同步重录：唯一变化是 `COMMUNICATION` 段新增的一句，以及 `<environment_context>` 里 `shell_filesystem_sandbox` 那行的两层描述；其余提示词字节未动。
+- Linux 侧由 PR 的 CI job 实测（两平台 job 见 PR checks），本机无法替跑。
+
 ## [1.25.14] — 2026-12-29
 
 ### 首屏 / First screen
