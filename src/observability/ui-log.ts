@@ -71,15 +71,16 @@ function safeSessionId(sessionId: string): string {
  * reject it anyway — we just don't log it).
  */
 function toBytes(chunk: unknown, encoding: unknown): Buffer | null {
-  if (typeof chunk === "string") {
-    const enc = typeof encoding === "string" ? (encoding as BufferEncoding) : "utf8";
-    try {
+  try {
+    if (typeof chunk === "string") {
+      const enc = typeof encoding === "string" ? (encoding as BufferEncoding) : "utf8";
       return Buffer.from(chunk, enc);
-    } catch {
-      return Buffer.from(chunk, "utf8");
     }
+    if (chunk instanceof Uint8Array) return Buffer.from(chunk);
+  } catch {
+    // Nothing to record beats disturbing the terminal.
+    return null;
   }
-  if (chunk instanceof Uint8Array) return Buffer.from(chunk);
   return null;
 }
 
@@ -134,7 +135,11 @@ class UiLog {
     }
   }
 
-  /** Hand everything pending to the file. Never throws. */
+  /**
+   * Hand everything pending to the file. Never throws — including from the
+   * `process.on("exit")` hook, where a throw would surface after the event loop
+   * is gone. Every step (concat included) stays inside the guard.
+   */
   flush(): void {
     if (this.failed) {
       this.pending.length = 0;
@@ -142,15 +147,15 @@ class UiLog {
       return;
     }
     if (this.pendingBytes === 0 || !this.filePath) return;
-    const chunk = Buffer.concat(this.pending, this.pendingBytes);
-    this.pending.length = 0;
-    this.pendingBytes = 0;
-    this.tail = this.tail.length > 0 ? Buffer.concat([this.tail, chunk]) : chunk;
-    if (this.tail.length > MAX_BYTES) {
-      this.tail = this.tail.subarray(this.tail.length - MAX_BYTES);
-      this.truncated = true;
-    }
     try {
+      const chunk = Buffer.concat(this.pending, this.pendingBytes);
+      this.pending.length = 0;
+      this.pendingBytes = 0;
+      this.tail = this.tail.length > 0 ? Buffer.concat([this.tail, chunk]) : chunk;
+      if (this.tail.length > MAX_BYTES) {
+        this.tail = this.tail.subarray(this.tail.length - MAX_BYTES);
+        this.truncated = true;
+      }
       if (this.fd === null) this.open();
       if (this.truncated || this.fileBytes + chunk.length > MAX_BYTES) this.rewrite();
       else {
@@ -232,9 +237,12 @@ class UiLog {
 
 function makeTee(original: WriteFn, log: UiLog): WriteFn {
   return function tee(chunk, encoding, callback) {
+    // Terminal first: if the stream rejects these bytes (EPIPE, bad encoding)
+    // they never reached the screen, so they must not show up in the log either.
+    const ok = original(chunk, encoding, callback);
     const bytes = toBytes(chunk, encoding);
     if (bytes) log.observe(bytes);
-    return original(chunk, encoding, callback);
+    return ok;
   };
 }
 
