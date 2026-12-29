@@ -113,6 +113,7 @@ import { readTranscriptSummary } from "./session/transcript-summary.js";
 import { GitIntegration } from "./project/git.js";
 import { TelemetryCollector } from "./observability/telemetry.js";
 import { pruneStaleMetrics } from "./observability/metrics-registry.js";
+import { installUiLog, setUiLogSession, flushUiLog } from "./observability/ui-log.js";
 import { Blackboard } from "./coordination/blackboard.js";
 import { Inbox, noteKind, type InboxKind } from "./coordination/inbox.js";
 import { Responder } from "./coordination/responder.js";
@@ -1139,6 +1140,8 @@ function drainAndExit(): void {
   for (const t of keepAliveTimers) { try { clearInterval(t); } catch  (e){ reportError("repl", e); } }
   keepAliveTimers.length = 0;
   try { runtimeState.services._mainRl?.close(); } catch  (e){ reportError("repl", e); }
+  // Last screen bytes written by the drain above must reach the ui log whole.
+  flushUiLog();
   process.exitCode = 0;
 }
 
@@ -1160,6 +1163,10 @@ async function slash(input:string):Promise<boolean>{
 
 // ---- Main ----
 async function main():Promise<void>{
+  // UI tee first: everything below prints, and runRepl() hands the stream to
+  // readline — after that createInterface the prompt/echo would be missed.
+  // No-op unless ORBLOOP_UI_LOG=1 (see observability/ui-log.ts).
+  installUiLog({ stdout: !ENGINE_MODE });
   // Fast CLI commands — no REPL startup needed
   const cliArg=process.argv[2];
   if(cliArg==="sessions"){
@@ -1245,6 +1252,9 @@ function printStartupGuidance(): void {
 }
 
 export async function bootstrap(): Promise<EngineHandle> {
+  // Same tee as main(): the desktop engine child enters here directly. Engine
+  // mode keeps stdout as the JSONL protocol, so only stderr is recorded there.
+  installUiLog({ stdout: !ENGINE_MODE });
   if (!ENGINE_MODE && !bannerSuppressed()) {
     // Two lines, not the old six-line figlet block: wordmark with the version
     // dimmed behind it, plus the tagline. A legacy console gets `◆`/plain text
@@ -1312,6 +1322,10 @@ export async function bootstrap(): Promise<EngineHandle> {
   // workspace and the model only now, so it (plus 试试) is printed here.
   printStartupGuidance();
   const caps=detectCapabilities();const sess=initSession(runtimeState.services.config,caps,process.cwd());runtimeState.sessionId=sess.meta.sessionId;
+  // Now there is a session to name the file after (data/logs/ui-<id>.log); the
+  // banner and first screen printed before this line are still pending in the
+  // tee and land here in order.
+  setUiLogSession(runtimeState.sessionId);
   // ---- Multi-instance coordination (blackboard + inbox) ----
   // Never derive the name from the session id: its first 8 chars are the DATE.
   runtimeState.instanceName = resolveInstanceName(process.env["ORBLOOP_INSTANCE_NAME"], (runtimeState.services.config as any).coordination?.name);
