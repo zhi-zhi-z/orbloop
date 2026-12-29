@@ -649,19 +649,6 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   logEvent("PREFIX_HASH", { hash: prefixHash, length: prepared.prefixLength, dynamicLength: prepared.dynamicLength });
   logEvent("USER_INPUT", { text: input, raw: input });
   let finalText="",stepNum=0;
-  let llmCalls = 0; // model replies this turn (issue #58: `steps` used to be the only number reported)
-  let toolCallCount = 0; // individual tool invocations this turn
-  // One place that defines what the stop numbers mean, so a stop notice or a
-  // transcript line never reports `steps: 19` without saying what it counted.
-  const turnNumbers = () => ({ steps: stepNum, llmCalls, toolCalls: toolCallCount, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd });
-  const COUNTING = "steps = loop iterations (one model reply + its tool batch); llmCalls = model replies; toolCalls = individual tool invocations";
-  const cfgCoordMaxTok = runtimeState.coordMaxTok; // restored after the turn (a truncation reply may lower it)
-  const stopNote = (pending: string[] = []) => [
-    `LLM 回复 ${llmCalls} 次 / 工具调用 ${toolCallCount} 个 / 循环步数 ${stepNum}`,
-    pending.length > 0
-      ? `最后一步未执行：模型要求调用 ${pending.slice(0, 6).join("、")}${pending.length > 6 ? ` 等 ${pending.length} 个` : ""}，本轮在该步被截断。`
-      : "没有待执行的工具调用（上一步的工具调用都已返回）。",
-  ].join("；");
   let consecutiveEmptyTurns = 0; // Loop escape detection
   let cleanExit = false; // P2: only learn from clean task completions
   let continuationNudges = 0; // bounded "you still have pending work" pushes
@@ -694,8 +681,8 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     const preLimit = turnLimitReason(turnLimits, { steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent }) || costLimitReason(costLimits, costState, turnCostUsd);
     if (preLimit) {
       ln(`  ${A.r}⛔ Turn stopped: ${preLimit}${A.R}`);
-      logEvent("TURN_LIMIT_EXCEEDED", { reason: preLimit, ...turnNumbers(), pendingToolCalls: 0, counting: COUNTING });
-      errToChat(`本轮已停止：${preLimit}（${stopNote()}）。可简化任务、拆分步骤，或调高 ORBLOOP_MAX_STEPS / ORBLOOP_TURN_TIMEOUT_MS / ORBLOOP_TURN_MAX_TOKENS / ORBLOOP_MAX_TURN_COST_USD。`);
+      logEvent("TURN_LIMIT_EXCEEDED", { reason: preLimit, steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd });
+      errToChat(`本轮已停止：${preLimit}。可简化任务、拆分步骤，或调高 ORBLOOP_MAX_STEPS / ORBLOOP_TURN_TIMEOUT_MS / ORBLOOP_TURN_MAX_TOKENS / ORBLOOP_MAX_TURN_COST_USD。`);
       break;
     }
     stepNum++;
@@ -814,7 +801,6 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         }
       } catch  (e){ /* compression must never break the loop */  reportError("repl", e); }
       if (stepNum > 1) ln(""); // visually separate each turn's LLM output block
-      llmCalls++;
       const model = await runModelCall({
         provider: runtimeState.services.provider,
         messages,
@@ -868,21 +854,6 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       });
       if (model.aborted) { ln(`  ${A.y}Interrupted${A.R}`); break; }
       const { turnText, toolCalls, turnUsage } = model;
-      // An empty reply with the output budget fully spent is a truncation, not a
-      // normal end (issue #57): the same request would come back empty again.
-      // Mark it, and make the next request ask for less instead of resting on
-      // `finishReason: stop`.
-      if (turnText.trim().length === 0 && toolCalls.length === 0) {
-        const completionTokens = Number((turnUsage as any)?.completionTokens || 0);
-        const maxTok = Number(runtimeState.coordMaxTok || 0);
-        const hitMax = maxTok > 0 && completionTokens >= maxTok * 0.95;
-        logEvent("EMPTY_COMPLETION", { completionTokens, maxTokens: maxTok, hitMaxTokens: hitMax, consecutive: consecutiveEmptyTurns + 1, prefixHash });
-        if (hitMax) {
-          runtimeState.coordMaxTok = Math.max(1024, Math.floor(maxTok / 2));
-          safePushUserMsg(messages, `[RECOVERY] 你的上一条回复把 ${maxTok} 个输出 token 全部用完，但正文为空（finish=stop）。下一次回复只做一个最小动作：一条命令或一句结论，不要复述计划。输出上限已临时降到 ${runtimeState.coordMaxTok}。`);
-          ln(`  ${A.y}○ Empty reply (${completionTokens} completion tokens ≈ output cap) — next call capped at ${runtimeState.coordMaxTok}${A.R}`);
-        }
-      }
       finalText += turnText;
       autonomousTokens = model.autonomousTokens;
       turnTokensSpent += Number(turnUsage?.totalTokens || 0);
@@ -912,11 +883,8 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 
       if (postLimit) {
         ln(`  ${A.r}⛔ Turn stopped: ${postLimit}${A.R}`);
-        // The reply that just came back may carry tool calls; the limit fires
-        // before the ACT phase, so those calls never ran. Say so (issue #58).
-        const pendingNames = toolCalls.map((tc: { name: string }) => String(tc.name).replace(/^orbloop:/, ""));
-        logEvent("TURN_LIMIT_EXCEEDED", { reason: postLimit, ...turnNumbers(), pendingToolCalls: pendingNames.length, pendingTools: pendingNames.slice(0, 8), counting: COUNTING });
-        errToChat(`本轮已停止：${postLimit}（${stopNote(pendingNames)}）。可简化任务、拆分步骤，或调高 ORBLOOP_MAX_STEPS / ORBLOOP_TURN_TIMEOUT_MS / ORBLOOP_TURN_MAX_TOKENS / ORBLOOP_MAX_TURN_COST_USD。`);
+        logEvent("TURN_LIMIT_EXCEEDED", { reason: postLimit, steps: stepNum, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd });
+        errToChat(`本轮已停止：${postLimit}。可简化任务、拆分步骤，或调高 ORBLOOP_MAX_STEPS / ORBLOOP_TURN_TIMEOUT_MS / ORBLOOP_TURN_MAX_TOKENS / ORBLOOP_MAX_TURN_COST_USD。`);
         break;
       }
 
@@ -999,7 +967,6 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         turn,
         saveSessionState,
       });
-      toolCallCount += toolCalls.length;
       // Explicit completion: the model called orbloop:finish_task. End the
       // turn now instead of spending another LLM call guessing from text.
       if (turn.finishRequested) {
@@ -1037,7 +1004,6 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 	      break;
 	    }
 	  }
-  runtimeState.coordMaxTok = cfgCoordMaxTok; // undo any temporary truncation cap
   // Persist ONLY this turn's new messages. `messages` starts with the whole
   // history, so pushing it wholesale duplicated the conversation every turn.
   // Find the input by reference because compression may shift indices.
