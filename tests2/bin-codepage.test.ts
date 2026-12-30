@@ -17,14 +17,16 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { join, win32 } from "node:path";
 
 import { buildChildEnv } from "../bin/path-env.js";
 import { buildSpawnOptions, buildTsxLaunch, setConsoleUtf8 } from "../bin/launch.js";
 import { REPO_ROOT } from "./helpers/tsx-spawn.js";
 import { isolatedProcessEnv } from "./helpers/isolated-env.js";
 import { cleanupTempDir } from "./helpers/test-cleanup.js";
-import { codePagePathRef, writeCodePageWrapper } from "./helpers/console-codepage-probe.mjs";
+// The wrapper helpers are pure and have their own file: console-codepage-probe.mjs
+// is a script (it runs `chcp` at load time), so it must never be imported.
+import { codePagePathRef, writeCodePageWrapper } from "./helpers/console-codepage-wrapper.mjs";
 
 const isWindows = process.platform === "win32";
 const PROBE = join(REPO_ROOT, "tests2", "helpers", "console-codepage-probe.mjs");
@@ -167,10 +169,12 @@ test("bin/orbloop.js keeps passing argv and exit codes through under a 936 conso
 });
 
 test("wrapper paths: relative ASCII inline, anything else through the environment", () => {
-  // Same drive, ASCII only → written into the script as a relative path.
-  const inline = codePagePathRef(join("C:\\tmp", "cp-root"), "C:\\repo\\bin\\orbloop.js", "CP_X");
-  assert.equal(inline.literal, join("..", "..", "repo", "bin", "orbloop.js"));
-  assert.equal(isAbsolute(inline.literal), false, "the inline form must stay relative");
+  // Windows path rules on purpose: the script is only ever read by cmd.exe. With
+  // POSIX `path.relative` these two `C:\` paths would "relativize" into
+  // `../../C:\repo\…`, i.e. an inline path that proves nothing on Linux.
+  const inline = codePagePathRef(win32.join("C:\\tmp", "cp-root"), "C:\\repo\\bin\\orbloop.js", "CP_X");
+  assert.equal(inline.literal, win32.join("..", "..", "repo", "bin", "orbloop.js"));
+  assert.equal(win32.isAbsolute(inline.literal), false, "the inline form must stay relative");
   assert.deepEqual(inline.env, {}, "no environment indirection needed here");
 
   // A localized path can never be inlined: cmd.exe would re-read the UTF-8 bytes
@@ -179,11 +183,9 @@ test("wrapper paths: relative ASCII inline, anything else through the environmen
   assert.equal(localized.literal, "%CP_X%", "non-ASCII must not reach the script");
   assert.deepEqual(localized.env, { CP_X: "C:\\Users\\张三\\orbloop\\bin\\orbloop.js" });
 
-  if (isWindows) {
-    // Different drive: `path.relative` degrades to an absolute path, the other
-    // way the "it is relative" assumption breaks silently.
-    const crossDrive = codePagePathRef("C:\\tmp\\cp-root", "D:\\repo\\bin\\orbloop.js", "CP_X");
-    assert.equal(crossDrive.literal, "%CP_X%", "a cross-drive path must not be inlined");
-    assert.deepEqual(crossDrive.env, { CP_X: "D:\\repo\\bin\\orbloop.js" });
-  }
+  // Different drive: `relative` degrades to an absolute path, the other way the
+  // "it is relative" assumption breaks silently.
+  const crossDrive = codePagePathRef("C:\\tmp\\cp-root", "D:\\repo\\bin\\orbloop.js", "CP_X");
+  assert.equal(crossDrive.literal, "%CP_X%", "a cross-drive path must not be inlined");
+  assert.deepEqual(crossDrive.env, { CP_X: "D:\\repo\\bin\\orbloop.js" });
 });
