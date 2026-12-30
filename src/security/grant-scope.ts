@@ -12,6 +12,11 @@
 /** Tools a session-wide ("all") grant must never auto-cover (issue #59). */
 export const SESSION_ALL_EXCLUDED_TOOL_KEYS = ["write", "edit", "rm", "bash"] as const;
 
+/** Examples of dangerous tools an "all other tools" grant DOES cover. The prompt
+ *  must say so: `curl`/`docker`/`db`/`groups` have side effects, so the grant is
+ *  not "read-only" and must not read like that. */
+export const SESSION_ALL_INCLUDED_EXAMPLE_KEYS = ["curl", "docker", "db", "groups"] as const;
+
 /** What the user actually approved: every (non-excluded) tool, or one exact tool. */
 type GrantScopeKind = "all" | "tool";
 
@@ -49,6 +54,11 @@ export function wildcardGrantCovers(toolName: string, excluded?: readonly string
 /** Human list of the carve-outs; the prompt line and the audit reason both use it. */
 export function excludedToolKeysText(sep = " / "): string {
   return SESSION_ALL_EXCLUDED_TOOL_KEYS.join(sep);
+}
+
+/** Human list of the side-effecting tools the grant still covers. */
+export function includedToolKeysText(sep = " / "): string {
+  return SESSION_ALL_INCLUDED_EXAMPLE_KEYS.join(sep);
 }
 
 /** `orbloop_bash` → `orbloop:bash` (the fqn form JIT tokens and tools use). */

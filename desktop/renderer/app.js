@@ -610,12 +610,16 @@ function renderModal() {
 function renderPermissionModal(req) {
   const s = req.summary || fallbackSummary(req);
   const explicitOnly = !!(req.explicitOnly ?? s.explicitOnly);
-  // Issue #59: "all tools" is a second, dedicated dialog; it names the carve-outs
-  // and cannot be answered with the ordinary "allow once" button.
+  // Issue #59: "all other tools" is a second, dedicated dialog; it names both what
+  // it covers (side-effecting curl/docker/db/groups) and what it spares, and cannot
+  // be answered with the ordinary "allow once" button.
   const confirmAll = !!req.confirmAll;
   const excludedTools = Array.isArray(req.excludedTools) && req.excludedTools.length
     ? req.excludedTools.join(" / ")
     : "write / edit / rm / bash";
+  const includedExamples = Array.isArray(req.includedExamples) && req.includedExamples.length
+    ? req.includedExamples.join(" / ")
+    : "curl / docker / db / groups";
   const root = $("modal-root");
   const countdown = h("span", { class: "countdown", id: "perm-countdown" });
   const buttons = [];
@@ -631,14 +635,15 @@ function renderPermissionModal(req) {
   const deny = h("button", { class: "btn-deny", text: "拒绝（Esc）", onclick: () => finish(false) });
   if (confirmAll) {
     const cancel = h("button", { class: "btn-deny", text: "取消（Esc）", onclick: () => finish(false) });
-    const confirm = h("button", { class: "btn-allow all", text: "确认放开全部工具", onclick: () => finish(true, "all") });
+    const confirm = h("button", { class: "btn-allow all", text: "确认放开其它所有工具", onclick: () => finish(true, "all") });
     buttons.push(cancel, confirm);
     const body = h("div", { class: "modal-body" },
-      h("div", { class: "caution-box", text: `确认范围：本会话 1 小时内除 ${excludedTools} 之外的所有工具；${excludedTools} 仍会逐次询问。` }),
+      h("div", { class: "caution-box", text: `确认范围：本会话 1 小时内的所有工具，但 ${excludedTools} 除外——这四类仍逐次询问。` }),
+      h("div", { class: "caution-box", text: `含 ${includedExamples} 等有副作用的工具（会真的联网、跑容器、改数据库、切换自治）；mkdir 这类未标记危险的写操作本来就不询问。` }),
     );
-    const dialog = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": "确认放开全部工具" },
+    const dialog = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": "确认放开其它所有工具" },
       h("div", { class: "modal-head" },
-        h("div", {}, h("div", { class: "modal-title", text: "确认放开全部工具？" }), h("div", { class: "modal-sub", text: `由 ${String(req.tool || "工具")} 的授权请求触发` })),
+        h("div", {}, h("div", { class: "modal-title", text: "确认放开「其它所有工具」？" }), h("div", { class: "modal-sub", text: `由 ${String(req.tool || "工具")} 的授权请求触发；本会话 1 小时内有效` })),
         h("span", { class: "risk-badge dangerous", text: "CONFIRM" }),
       ),
       body,
@@ -661,10 +666,10 @@ function renderPermissionModal(req) {
     const sess = h("button", { class: "btn-allow session", text: "本会话允许此工具", onclick: () => finish(true, "session") });
     buttons.push(sess);
     foot.append(sess);
-    // Issue #59: no "all tools" offer while write/edit/rm/bash ask (and the
+    // Issue #59: no "all other tools" offer while write/edit/rm/bash ask (and the
     // engine sends allowAll:false for them); choosing it opens a confirm dialog.
     if (req.allowAll !== false) {
-      const all = h("button", { class: "btn-allow all", text: "本会话全部允许（需再确认）", onclick: () => finish(true, "all") });
+      const all = h("button", { class: "btn-allow all", text: "其它所有工具（本会话，需再确认）", onclick: () => finish(true, "all") });
       buttons.push(all);
       foot.append(all);
     }

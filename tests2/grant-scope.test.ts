@@ -4,8 +4,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   SESSION_ALL_EXCLUDED_TOOL_KEYS,
+  SESSION_ALL_INCLUDED_EXAMPLE_KEYS,
   allToolsGrantScope,
   excludedToolKeysText,
+  includedToolKeysText,
   isSessionAllExcluded,
   shortToolName,
   toolFqn,
@@ -18,6 +20,11 @@ test("the carve-out set is exactly write/edit/rm/bash and it is what the text li
   assert.deepEqual([...SESSION_ALL_EXCLUDED_TOOL_KEYS], ["write", "edit", "rm", "bash"]);
   assert.equal(excludedToolKeysText(), "write / edit / rm / bash");
   assert.equal(excludedToolKeysText(", "), "write, edit, rm, bash");
+  // The grant is NOT read-only: curl/docker/db/groups are covered, and the prompt
+  // has to say so instead of reading like "all read-only tools".
+  assert.deepEqual([...SESSION_ALL_INCLUDED_EXAMPLE_KEYS], ["curl", "docker", "db", "groups"]);
+  assert.equal(includedToolKeysText(), "curl / docker / db / groups");
+  assert.equal(includedToolKeysText("、"), "curl、docker、db、groups");
 });
 
 test("tool names normalize across orbloop_/orbloop:/adapter prefixes", () => {

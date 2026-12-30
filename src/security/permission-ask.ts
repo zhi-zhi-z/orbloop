@@ -17,6 +17,7 @@ import {
   SESSION_ALL_EXCLUDED_TOOL_KEYS,
   allToolsGrantScope,
   excludedToolKeysText,
+  includedToolKeysText,
   isSessionAllExcluded,
   shortToolName,
   toolFqn,
@@ -63,6 +64,7 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
   const stdout = deps.stdout ?? process.stdout;
   const ln = deps.write;
   const excluded = excludedToolKeysText();
+  const included = includedToolKeysText();
 
   /** Issue a signed JIT token with the provenance/scope the user just saw. */
   function grantJitToken(
@@ -141,11 +143,11 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
         return true;
       }
       if (decision === "all") {
-        // "all tools" is never offered for write/edit/rm/bash (they are the class
-        // a session grant must not cover). A client that answers "all" for one of
-        // them anyway is denied rather than granted wider than the dialog showed.
+        // "all other tools" is never offered for write/edit/rm/bash (they are the
+        // class a session grant must not cover). A client that answers "all" for one
+        // of them anyway is denied rather than granted wider than the dialog showed.
         if (protectedTool) {
-          ln(`  ${A.r}✗ ${shortToolName(toolName)} 需要单独授权；全部工具授权不含 ${excluded}${A.R}`);
+          ln(`  ${A.r}✗ ${shortToolName(toolName)} 需要单独授权；「其它所有工具」授权不含 ${excluded}${A.R}`);
           return false;
         }
         // Second, explicit confirmation (issue #59): one click must never unlock
@@ -155,11 +157,11 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
         try { confirmed = await delegate(toolName, args, caution, false, true); }
         catch (e) { reportError("security.permission-ask", e); return false; }
         if (confirmed !== "all") {
-          ln(`  ${A.r}✗ 全部工具授权未确认，已拒绝本次调用${A.R}`);
+          ln(`  ${A.r}✗ 「其它所有工具」授权未确认，已拒绝本次调用${A.R}`);
           return false;
         }
-        grantAllTools(toolName, `Granted via desktop: ALL tools except ${excluded} (prompted for: ${shortToolName(toolName)})`, SESSION_ALL_EXCLUDED_TOOL_KEYS);
-        ln(`  ${A.g}✓ 已允许 全部工具（本会话，1 小时；${excluded} 仍会逐次询问）${A.R}`);
+        grantAllTools(toolName, `Granted via desktop: ALL other tools (session) except ${excluded} (prompted for: ${shortToolName(toolName)})`, SESSION_ALL_EXCLUDED_TOOL_KEYS);
+        ln(`  ${A.g}✓ 已允许 其它所有工具（本会话，1 小时；含 ${included}，${excluded} 仍逐次询问）${A.R}`);
         return true;
       }
       if (decision === "session") {
@@ -188,9 +190,9 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
       stdout.write(explicitOnly
         ? `  ${A.y}[y]${A.R}es (this once; caution always confirms) / ${A.r}[n]${A.R}o: `
         : protectedTool
-          // write/edit/rm/bash: no "all tools" offer — that grant spares them anyway.
-          ? `  ${A.y}[y]${A.R}es / ${A.g}[a]${A.R}lways this tool（仅此工具；全部工具授权不含本工具） / ${A.r}[n]${A.R}o: `
-          : `  ${A.y}[y]${A.R}es / ${A.g}[a]${A.R}lways this tool（仅此工具，其它工具仍会询问） / ${A.B}[A]${A.R}ll tools this session（需再确认一次；${excluded} 仍会逐次询问） / ${A.r}[n]${A.R}o: `);
+          // write/edit/rm/bash: no "all other tools" offer — that grant spares them anyway.
+          ? `  ${A.y}[y]${A.R}es / ${A.g}[a]${A.R}lways this tool（仅此工具；[A] 的授权不含本工具） / ${A.r}[n]${A.R}o: `
+          : `  ${A.y}[y]${A.R}es / ${A.g}[a]${A.R}lways this tool（仅此工具） / ${A.B}[A]${A.R} 其它所有工具（本会话；含 ${included}，但 ${excluded} 除外，需再确认） / ${A.r}[n]${A.R}o: `);
       const wasRaw = stdin.isRaw;
       stdin.setRawMode(true);
       stdin.resume();
@@ -208,14 +210,15 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
         const ch = buf.toString().trim();
         const first = ch[0] || "";
         const isYes = first === "y" || first === "\r" || first === "\n" || ch === "";
-        // Stage 2 of [A]: the first keypress only prints the scope and waits.
+        // Stage 2 of [A]: only a literal `y` confirms. Enter/Space (which trim to
+        // "") must cancel — the prompt says "按 y 确认，其它任意键取消" (#59 review).
         if (confirmingAll) {
-          if (isYes || first === "A") {
-            grantAllTools(toolName, `User granted ALL tools except ${excluded} (prompted for: ${shortName})`, SESSION_ALL_EXCLUDED_TOOL_KEYS);
-            ln(`  ${A.g}✓ 已允许 全部工具（本会话，1 小时；${excluded} 仍会逐次询问）${A.R}`);
+          if (first === "y" || first === "Y") {
+            grantAllTools(toolName, `User granted ALL other tools (session) except ${excluded} (prompted for: ${shortName})`, SESSION_ALL_EXCLUDED_TOOL_KEYS);
+            ln(`  ${A.g}✓ 已允许 其它所有工具（本会话，1 小时；含 ${included}，${excluded} 仍逐次询问）${A.R}`);
             cleanup(true);
           } else {
-            ln(`  ${A.r}✗ 已取消：全部工具授权未确认，本次调用被拒绝${A.R}`);
+            ln(`  ${A.r}✗ 已取消：「其它所有工具」授权未确认，本次调用被拒绝${A.R}`);
             cleanup(false);
           }
           return;
@@ -229,17 +232,18 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
           }
         } else if (first === "A") {
           if (protectedTool) {
-            // Nothing is granted: an "all tools" choice cannot cover this tool, so
-            // the prompt stays open and asks for [a] (this tool) or [y] instead.
-            ln(`  ${A.r}✗ 全部工具授权不含 ${excluded}；请按 ${A.y}[a]${A.R} 仅授权本工具，或 ${A.y}[y]${A.R} 仅本次${A.R}`);
+            // Nothing is granted: an "all other tools" choice cannot cover this tool,
+            // so the prompt stays open and asks for [a] (this tool) or [y] instead.
+            ln(`  ${A.r}✗ 「其它所有工具」授权不含 ${excluded}；请按 ${A.y}[a]${A.R} 仅授权本工具，或 ${A.y}[y]${A.R} 仅本次${A.R}`);
             return;
           }
           // Issue #59: [A] is a two-step choice — one keypress must not widen the
-          // grant to every tool. Nothing is cached or signed until stage 2.
+          // grant. Nothing is cached or signed until stage 2 answers a literal `y`.
           confirmingAll = true;
-          ln(`\n  ${A.y}⚠ 确认放开全部工具？${A.R}`);
-          ln(`  ${A.D}范围：本会话 1 小时内除 ${excluded} 之外的所有工具；${excluded} 仍会逐次询问。${A.R}`);
-          stdout.write(`  ${A.y}[y]${A.R} 确认放开全部工具 / 其它任意键取消: `);
+          ln(`\n  ${A.y}⚠ 确认放开「其它所有工具」？${A.R}`);
+          ln(`  ${A.D}范围：本会话 1 小时内的所有工具，但 ${excluded} 除外——这四类仍逐次询问。${A.R}`);
+          ln(`  ${A.D}含 ${included} 等有副作用的工具（会真的联网、跑容器、改数据库、切换自治）；mkdir 这类未标记危险的写操作本来就不询问。${A.R}`);
+          stdout.write(`  按 ${A.y}y${A.R} 确认（大写 Y 同） / 回车、空格、其它任意键取消: `);
         } else if (first === "a") {
           grantSingleTool(toolName, "session", `User granted: ${shortName} (this tool only)`);
           ln(`  ${A.g}✓ 已允许 ${shortName}（本会话，仅此工具；其它工具仍会询问）${A.R}`); cleanup(true);

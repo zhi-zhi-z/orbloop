@@ -145,8 +145,8 @@ test("desktop all-tools is refused unless the confirm dialog also answers all, a
   const confirmed = await run(["all", "all"]);
   assert.equal(confirmed.ok, true);
   assert.deepEqual(confirmed.requested.at(-1).excludedTools, [...SESSION_ALL_EXCLUDED_TOOL_KEYS]);
-  assert.match(confirmed.requested.at(-1).reason, /ALL tools except write \/ edit \/ rm \/ bash/);
-  assert.match(confirmed.printed, /✓ 已允许 全部工具（本会话，1 小时；write \/ edit \/ rm \/ bash 仍会逐次询问）/);
+  assert.match(confirmed.requested.at(-1).reason, /ALL other tools \(session\) except write \/ edit \/ rm \/ bash/);
+  assert.match(confirmed.printed, /✓ 已允许 其它所有工具（本会话，1 小时；含 curl \/ docker \/ db \/ groups，write \/ edit \/ rm \/ bash 仍逐次询问）/);
   // "all" while write/bash ask is refused outright: that grant does not cover them.
   const write = await run(["all", "all"], "orbloop_write");
   assert.equal(write.ok, false);
@@ -254,9 +254,13 @@ test("[A] needs a second explicit confirm; first keypress grants nothing (#59)",
   assert.equal(state.permissionCache.has("*"), false, "nothing is cached before the confirmation");
   assert.equal(jit.size, 0, "nothing is signed before the confirmation");
   assert.equal(requested.length, 0, "nothing is audited before the confirmation");
-  assert.match(out.join("\n"), /确认放开全部工具？/);
-  assert.match(out.join("\n"), /范围：本会话 1 小时内除 write \/ edit \/ rm \/ bash 之外的所有工具/);
-  assert.match(out.join("\n"), /lways this tool（仅此工具，其它工具仍会询问）/, "the a/A keys read differently");
+  assert.match(out.join("\n"), /确认放开「其它所有工具」？/);
+  assert.match(out.join("\n"), /范围：本会话 1 小时内的所有工具，但 write \/ edit \/ rm \/ bash 除外/);
+  assert.match(out.join("\n"), /含 curl \/ docker \/ db \/ groups 等有副作用的工具/);
+  assert.match(out.join("\n"), /mkdir 这类未标记危险的写操作本来就不询问/);
+  assert.match(out.join("\n"), /按 .*y.* 确认（大写 Y 同） \/ 回车、空格、其它任意键取消/, "the confirm keys are stated literally");
+  assert.match(out.join("\n"), /\[A\].*其它所有工具（本会话；含 curl \/ docker \/ db \/ groups/, "the offer names what it covers");
+  assert.match(out.join("\n"), /lways this tool（仅此工具）/, "the a/A keys read differently");
   stdin.emit("data", Buffer.from("y"));
   assert.equal(await pending, true);
   assert.equal(state.permissionCache.has("*"), true);
@@ -264,8 +268,28 @@ test("[A] needs a second explicit confirm; first keypress grants nothing (#59)",
   assert.equal(requested.at(-1).grantedScope, "all");
   assert.equal(requested.at(-1).triggerTool, "orbloop_curl");
   assert.deepEqual(requested.at(-1).excludedTools, [...SESSION_ALL_EXCLUDED_TOOL_KEYS]);
-  assert.equal(requested.at(-1).reason, "User granted ALL tools except write / edit / rm / bash (prompted for: curl)");
-  assert.match(out.join("\n"), /✓ 已允许 全部工具（本会话，1 小时；write \/ edit \/ rm \/ bash 仍会逐次询问）/);
+  assert.equal(requested.at(-1).reason, "User granted ALL other tools (session) except write / edit / rm / bash (prompted for: curl)");
+  assert.match(out.join("\n"), /✓ 已允许 其它所有工具（本会话，1 小时；含 curl \/ docker \/ db \/ groups，write \/ edit \/ rm \/ bash 仍逐次询问）/);
+});
+
+test("[A] confirm accepts only a literal y: Enter, Space, newline and empty input all cancel (#59 review)", async () => {
+  delete process.env.ORBLOOP_CAUTION_POLICY;
+  // Enter/Space trim to "" and used to fall through `isYes` — i.e. a stray <CR>
+  // after [A] granted every tool, while the prompt said "其它任意键取消".
+  for (const key of ["\r", " ", "\n", "", "\t", "n", "q"]) {
+    const r = await press("orbloop_curl", ["A", key]);
+    assert.equal(r.ok, false, `confirm key ${JSON.stringify(key)} must cancel`);
+    assert.equal(r.state.permissionCache.size, 0, `confirm key ${JSON.stringify(key)}: no cache entry`);
+    assert.equal(r.jit.size, 0, `confirm key ${JSON.stringify(key)}: no token`);
+    assert.equal(r.requested.length, 0, `confirm key ${JSON.stringify(key)}: no audit line`);
+    assert.match(r.printed, /已取消：「其它所有工具」授权未确认，本次调用被拒绝/);
+  }
+  // The documented literal keys do confirm (lower and upper case y).
+  for (const key of ["y", "Y"]) {
+    const r = await press("orbloop_curl", ["A", key]);
+    assert.equal(r.ok, true, `confirm key ${JSON.stringify(key)} grants`);
+    assert.deepEqual(r.requested.at(-1).excludedTools, [...SESSION_ALL_EXCLUDED_TOOL_KEYS]);
+  }
 });
 
 test("[A] cancelled at the confirm step denies and writes no token (#59)", async () => {
@@ -275,7 +299,7 @@ test("[A] cancelled at the confirm step denies and writes no token (#59)", async
   assert.equal(all.state.permissionCache.size, 0, "no cache entry survives a cancelled grant");
   assert.equal(all.jit.size, 0, "no token survives a cancelled grant");
   assert.equal(all.requested.length, 0, "no audit line survives a cancelled grant");
-  assert.match(all.printed, /已取消：全部工具授权未确认，本次调用被拒绝/);
+  assert.match(all.printed, /已取消：「其它所有工具」授权未确认，本次调用被拒绝/);
 });
 
 test("write/edit/rm/bash never accept an all-tools grant while they are the tool asking (#59)", async () => {
@@ -287,8 +311,8 @@ test("write/edit/rm/bash never accept an all-tools grant while they are the tool
     assert.equal(r.jit.has(tool.replace("_", ":")), true, `${tool}: only that tool is signed`);
     assert.equal(r.jit.size, 1);
     assert.equal(r.requested.at(-1).grantedScope, "tool");
-    assert.match(r.printed, /全部工具授权不含 write \/ edit \/ rm \/ bash/);
-    assert.doesNotMatch(r.printed, /ll tools this session/, "no [A] offer for the carve-out tools");
+    assert.match(r.printed, /「其它所有工具」授权不含 write \/ edit \/ rm \/ bash/);
+    assert.doesNotMatch(r.printed, /其它所有工具（本会话/, "no [A] offer for the carve-out tools");
   }
 });
 

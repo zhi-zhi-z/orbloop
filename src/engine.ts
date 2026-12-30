@@ -71,7 +71,7 @@ import {
 import { rebuildTaskTreeFromTranscript } from "./orchestration/task-tree.js";
 import type { EngineEvent, PermissionDecision, AskUserAnswer, AskOutcome } from "./repl.js";
 import { summarizePermission } from "./security/permission-summary.js";
-import { SESSION_ALL_EXCLUDED_TOOL_KEYS, isSessionAllExcluded } from "./security/grant-scope.js";
+import { SESSION_ALL_EXCLUDED_TOOL_KEYS, SESSION_ALL_INCLUDED_EXAMPLE_KEYS, isSessionAllExcluded } from "./security/grant-scope.js";
 import { getCostLimits } from "./runtime/cost.js";
 import { fileDiffSince } from "./session/file-diff.js";
 
@@ -197,9 +197,14 @@ function attachPermissionDelegate(handle: EngineHandle): void {
         // Issue #59: a session-wide grant never covers write/edit/rm/bash, so the
         // "all tools" button is not offered while those ask.
         allowAll: !explicitOnly && !isSessionAllExcluded(toolName),
-        // The "all tools" choice needs a second, explicit confirmation that names
-        // the carve-outs — the dialog cannot grant it in one click.
-        ...(confirmAll ? { confirmAll: true, excludedTools: [...SESSION_ALL_EXCLUDED_TOOL_KEYS] } : {}),
+        // The "all other tools" choice needs a second, explicit confirmation that
+        // names both what it covers (side-effecting curl/docker/db/groups) and what
+        // it spares (write/edit/rm/bash) — the dialog cannot grant it in one click.
+        ...(confirmAll ? {
+          confirmAll: true,
+          excludedTools: [...SESSION_ALL_EXCLUDED_TOOL_KEYS],
+          includedExamples: [...SESSION_ALL_INCLUDED_EXAMPLE_KEYS],
+        } : {}),
         expiresAt: Date.now() + PERMISSION_TIMEOUT_MS,
         summary,
       });

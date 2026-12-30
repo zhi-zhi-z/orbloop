@@ -465,7 +465,8 @@ Precedence: `modelOverrides[agent].thinking` → `model.thinking` → `auto`. Th
 每次授权只按屏幕上报出的范围生效（落盘在 `permissions/tokens.jsonl`，0o600）：
 
 - `[y]` 仅本次；`[a]` 仅此工具（本会话），token 的 `tool` 就是那一个工具名，不会写 `"*"`；
-- `[A]` 全部工具（本会话 1 小时）：**要再确认一次**才生效，且**不含** `write` / `edit` / `rm` / `bash` —— 这几类仍然逐次询问或被拒，除非单独对它们按 `[a]`；按 `[A]` 时若当前这个工具正是那四类之一，会直接提示改用 `[a]`；
+- `[A]` **其它所有工具**（本会话 1 小时）：先打印范围，再要你**按字面 `y` 确认**一次才生效（回车、空格、其它任意键都是取消）。它**含** `curl` / `docker` / `db` / `groups` 等有副作用的工具，**不含** `write` / `edit` / `rm` / `bash` —— 这四类仍然逐次询问或被拒，除非单独对它们按 `[a]`；按 `[A]` 时若当前这个工具正是那四类之一，会直接提示改用 `[a]`；
+- 边界说明：`mkdir` 这类**未标记危险**的写操作在 ask 模式下本来就不询问，`[A]` 的排除名单只覆盖 `write` / `edit` / `rm` / `bash` 这四个**会询问**的工具，不表示所有写动作都被挡住；
 - token 同时记录触发它的工具（`triggerTool`）与授予范围（`grantedScope` / `grantedTools` / `excludedTools`），与屏幕文案同源；拒绝不产生任何 token。
 - `bypass` 是显式配置模式，不属于上面这类用户授权：它的 token 明确写 `excludedTools: []`，真的覆盖所有工具。
 
