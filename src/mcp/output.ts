@@ -10,12 +10,19 @@ import {
   formatSanitizedExternal, sanitizeExternalContent,
   type PromptInjectionMode, type SanitizedExternal,
 } from "../security/injection-guard.js";
-import { TOOL_OUTPUT_MAX_CHARS } from "../tools/output.js";
+import { TOOL_OUTPUT_MAX_CHARS, toolOutputBudgetChars } from "../tools/output.js";
 import type { ToolDefinition } from "../types/tools.js";
 
 /** Page output budget = ordinary tool cap, so ToolBatch's sanitizeToolOutput does
- *  not truncate the paging footer/result id a second time. */
+ *  not truncate the paging footer/result id a second time. The cap is a token
+ *  budget expressed in chars (see tools/output.ts): `page` and
+ *  `formatMcpResultForTool` clamp it per body so a CJK page cannot exceed it. */
 export const MCP_RESULT_MAX_CHARS = TOOL_OUTPUT_MAX_CHARS;
+
+/** Chars this body may occupy on one page (char ceiling ∧ token budget). */
+function pageBudget(body: string): number {
+  return Math.min(MCP_RESULT_MAX_CHARS, toolOutputBudgetChars(body));
+}
 export const MCP_READ_RESULT_FQN = "orbloop:mcp_read_result";
 export const MCP_READ_RESULT_DESCRIPTION = "Read the next page of a truncated MCP tool result. Use the result_id and offset shown in the [OrbLoop MCP paging] footer; this reads from cache and does not call the MCP server again.";
 export const MCP_READ_RESULT_PARAMETERS: ToolDefinition["parameters"] = [
@@ -112,7 +119,7 @@ export class McpResultStore {
   page(id: string, offset = 0, maxOutputChars = MCP_RESULT_MAX_CHARS): McpResultPage | null {
     const entry = this.get(id);
     if (!entry) return null;
-    return renderMcpPage(entry, offset, maxOutputChars);
+    return renderMcpPage(entry, offset, Math.min(maxOutputChars, pageBudget(entry.body)));
   }
 }
 
@@ -190,13 +197,15 @@ export function formatMcpResultForTool(
   const source = `mcp:${serverName}`;
   const text = serializeMcpResult(result);
   const sanitized = sanitizeExternalContent(text, source);
-  // Budget the FINAL formatted output (wrapper + warning + body): a 7.95KB body
-  // plus UNTRUSTED markers can exceed the 8KB tool cap too, so decide on `full`.
+  // Budget the FINAL formatted output (wrapper + warning + body) against the
+  // char ceiling AND the token budget: a 7.95KB CJK body fits the char cap but
+  // costs 4x the tokens, so it must page instead of blowing the turn budget.
   const full = formatSanitizedExternal(source, sanitized);
-  if (full.length <= MCP_RESULT_MAX_CHARS) return full;
+  const budget = Math.min(MCP_RESULT_MAX_CHARS, toolOutputBudgetChars(full));
+  if (full.length <= budget) return full;
   const entry = store.put(source, toolName, sanitized);
-  if (!entry) return uncachedHead(source, sanitized, MCP_RESULT_MAX_CHARS);
-  return renderMcpPage(entry, 0, MCP_RESULT_MAX_CHARS).output;
+  if (!entry) return uncachedHead(source, sanitized, pageBudget(sanitized.body));
+  return renderMcpPage(entry, 0, pageBudget(entry.body)).output;
 }
 
 export interface McpPageReadResult { success: boolean; output: string; error?: string }

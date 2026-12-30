@@ -61,13 +61,14 @@ test("load_skill returns full short skills; long skills page and survive the too
     assert.ok(second.output.includes("Z".repeat(1000)), "second chunk must contain the tail");
     assert.ok(!second.output.includes("next offset"), "last chunk should not advertise another offset");
 
-    // The load_skill-specific cap keeps the 20k chunk intact; other tools stay 8k.
+    // The load_skill-specific cap keeps the 20k chunk intact; other tools take
+    // the ordinary per-result token budget (~2,333 chars, see tools/output.ts).
     const kept = seam.sanitizeToolOutput(first.output, "orbloop:load_skill");
     assert.ok(kept.length > 8_000 && kept.length <= 30_000);
-    assert.ok(!kept.includes("chars truncated"), "a 20k page must not be truncated by the tool layer");
+    assert.ok(!kept.includes("output truncated"), "a 20k page must not be truncated by the tool layer");
     const cut = seam.sanitizeToolOutput("X".repeat(20_000), "orbloop:read");
-    assert.ok(cut.length <= 8_000);
-    assert.match(cut, /chars truncated/);
+    assert.ok(cut.length <= 2_800, `ordinary tools take the token budget, got ${cut.length}`);
+    assert.match(cut, /output truncated: kept \d+ of 20000 chars/);
   } finally {
     process.chdir(prev);
   }

@@ -18,10 +18,12 @@ import { textOf } from "../llm/content-text.js";
 // ---- Layer 1: Tool Result Budget -------------------------------------------
 
 /**
- * Tool results above this size are candidates for L1 truncation. Kept well
- * below the live sanitizer's 8000-char cap so L1 can actually fire online —
- * the old 100KB generic threshold was unreachable because sanitizeToolOutput()
- * already clipped every result to 8000 chars.
+ * Tool results above this size are candidates for L1 truncation. It is kept
+ * well above the live sanitizer's per-result cap (TOOL_OUTPUT_MAX_CHARS, 2,333
+ * chars), so L1 never re-cuts a result that was already budgeted on the way in
+ * — double truncation only loses text — while oversized bodies that keep their
+ * own cap (load_skill pages, up to 30,000 chars) are still trimmed when the
+ * window is under pressure.
  */
 const L1_TOOL_RESULT_MIN_CHARS = 5000;
 

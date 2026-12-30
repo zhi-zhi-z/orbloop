@@ -18,6 +18,8 @@ import {
   parseExitCodeList,
 } from "./exit-semantics.js";
 import { formatBashPathGap, judgeBashCommand } from "./bash-path-gate.js";
+import { htmlToReadableText } from "./readable-text.js";
+import { releaseProgressLine } from "../tui/progress-line.js";
 
 // GBK/UTF-8 safe decoder for Windows Chinese output. Uses Node's built-in
 // TextDecoder (full-ICU); no undeclared iconv-lite / ESM-invalid require().
@@ -580,6 +582,12 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
           }
         };
 
+        // This tool writes to the terminal itself (live stdout/stderr, the ⏱
+        // line, the idle/stall notices) while the batch spinner is running.
+        // Hand it the line: one erase now, then everything below prints from a
+        // clean column 0 instead of being repainted over by the next frame.
+        releaseProgressLine();
+
         // Smart timeout: resets on output, kills only if idle or stalled too long
         let idleTimer: ReturnType<typeof setTimeout> | null = null;
         let stallTimer: ReturnType<typeof setTimeout> | null = null;
@@ -850,7 +858,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
     } },
 
   // ---- orbloop:webfetch ----
-  { fqn: "orbloop:webfetch", description: "Fetch a web page and extract readable text (strips HTML, JS, CSS). Works on any URL. On failure or empty result, retry once if the failure looks transient, then move on or try orbloop_curl.", parameters: [
+  { fqn: "orbloop:webfetch", description: "Fetch a web page and return READABLE BODY TEXT (scripts, styles, tags and repeated nav/footer chrome are stripped; blocks become lines). Use orbloop_curl when you explicitly need the raw source/JSON. On failure or empty result, retry once if the failure looks transient, then move on or try orbloop_curl.", parameters: [
     { name: "url", type: T, required: true, description: "Web page URL" },
   ], defaultVisibility: "Worker", dangerous: false, source: "builtin",
     execute: async (a: any) => {
@@ -861,14 +869,8 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
           timeoutMs: 15000, maxChars: 2_000_000,
         });
         if (!r.ok) return { success: false, output: "", error: r.error };
-        let html = r.text;
-        // Strip scripts, styles, HTML tags -> readable text
-        html = html.replace(/<script[^>]*>[\s\S]*?<\/script>/gi, " ");
-        html = html.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, " ");
-        html = html.replace(/<[^>]+>/g, " ");
-        html = html.replace(/&[a-z]+;/gi, " ");
-        html = html.replace(/\s+/g, " ").trim();
-        return { success: true, output: sanitizeExternal(trunc(html, 30000) || "No readable content extracted", "web") };
+        const text = htmlToReadableText(r.text);
+        return { success: true, output: sanitizeExternal(trunc(text, 30000) || "No readable content extracted", "web") };
       } catch (e: any) { return { success: false, output: "", error: e.message }; }
     } },
 
@@ -881,6 +883,21 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       const query = (a.query as string).trim();
       const max = a.maxResults || 5;
       const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+      // Search-result pages carry their own footer/registry links (ICP 备案查询,
+      // go.microsoft.com redirects) and self-links. A naive href scrape returns
+      // those as "results": the 2026-12-30 post-mortem shows all three searches
+      // answering with 4 registry links, so the model kept searching and burned
+      // the turn budget. Chrome hosts are dropped; engine self-links too.
+      const CHROME_HOSTS = new Set(["go.microsoft.com", "beian.miit.gov.cn", "dxzhgl.miit.gov.cn", "beian.mps.gov.cn"]);
+      const ENGINE_DOMAINS = ["bing.com", "duckduckgo.com", "google.com", "gstatic.com"];
+      const isSearchChrome = (url: string): boolean => {
+        try {
+          const host = new URL(url).hostname.toLowerCase();
+          if (CHROME_HOSTS.has(host)) return true;
+          return ENGINE_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+        } catch { return true; } // non-absolute / tracking href → not a result
+      };
 
       const tryFetch = async (url: string): Promise<string | null> => {
         try {
@@ -900,7 +917,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
           }
           for (let i=0; i<Math.min(links.length, snippets.length || links.length); i++) {
             const snip = snippets[i] || links[i];
-            if (links[i] && !links[i].startsWith("/") && snip.length > 10) out.push(`${i+1}. ${snip}\n   ${links[i]}`);
+            if (links[i] && !links[i].startsWith("/") && !isSearchChrome(links[i]) && snip.length > 10) out.push(`${out.length+1}. ${snip}\n   ${links[i]}`);
           }
           if (out.length >= 2) return out; // good enough
         }
@@ -915,7 +932,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
         const simpleRe = /<a[^>]*href="(https?:\/\/[^"]+)"[^>]*>([^<]+)<\/a>/gi;
         let m; while ((m = simpleRe.exec(html)) !== null && out.length < max) {
           const url = m[1]; const title = m[2].trim();
-          if (!url.includes("duckduckgo.com") && title.length > 3) out.push(`${out.length+1}. ${title}\n   ${url}`);
+          if (!isSearchChrome(url) && title.length > 3) out.push(`${out.length+1}. ${title}\n   ${url}`);
         }
         if (out.length >= 2) return { success: true, output: sanitizeExternal(out.join("\n\n"), "web") };
       }
@@ -941,6 +958,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
           const titleRe = /<h2[^>]*><a[^>]*href="([^"]+)"[^>]*>([^<]+)<\/a><\/h2>/gi;
           const out: string[] = [];
           let m; while ((m = titleRe.exec(html)) !== null && out.length < max) {
+            if (isSearchChrome(m[1])) continue;
             out.push(`${out.length+1}. ${m[2].replace(/<[^>]+>/g,"").trim()}\n   ${m[1]}`);
           }
           if (out.length >= 1) return { success: true, output: sanitizeExternal(out.join("\n\n"), "web") };
@@ -955,7 +973,7 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
         const gRe = /<a[^>]*href="\/url\?q=(https?:\/\/[^"&]+)[^"]*"[^>]*>([^<]+)<\/a>/gi;
         let m; while ((m = gRe.exec(html)) !== null && out.length < max) {
           const url = decodeURIComponent(m[1]); const title = m[2].replace(/<[^>]+>/g, "").trim();
-          if (title.length > 5 && !url.includes("google.com")) out.push(`${out.length+1}. ${title}\n   ${url}`);
+          if (title.length > 5 && !isSearchChrome(url)) out.push(`${out.length+1}. ${title}\n   ${url}`);
         }
         if (out.length >= 1) return { success: true, output: sanitizeExternal(out.join("\n\n"), "web") };
       }

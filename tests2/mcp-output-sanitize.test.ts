@@ -45,7 +45,7 @@ test("MCP long results: 8KB page budget, lossless continuation, full-content inj
     assert.equal(r.success, true, r.error);
     pages.push(r.output);
     if (/end of result/.test(r.output)) break;
-    const m = r.output.match(/offset=(\d+)\]/);
+    const m = r.output.match(/offset=(\d+)\.?\]/);
     assert.ok(m, `next paging offset missing: ${r.output.slice(-260)}`);
     offset = Number(m![1]);
   }

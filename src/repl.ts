@@ -50,6 +50,7 @@ import { setSecurityPathsConfig, setSelectedWorkspace, getSelectedWorkspace, get
 import { setInjectionMode } from "./security/injection-guard.js";
 import { isHeadlessToolAllowed, isReadOnlyToolsetLocked, enableReadOnlyToolset } from "./security/headless-policy.js";
 import { A, agentBadge, renderAgentPanel as renderAgentPanelFor, renderToolInBox, renderToolOutBox, renderTodoPanel, renderStatusBar } from "./tui/render.js";
+import { createProgressLine, progressLineEnabled, reclaimProgressLine, releaseProgressLine } from "./tui/progress-line.js";
 import { sanitizeToolOutput } from "./tools/output.js";
 import { createPermissionAsker, type PermissionDecision } from "./security/permission-ask.js";
 import { createToolHandlers } from "./runtime/tool-handlers.js";
@@ -142,8 +143,15 @@ export const ENGINE_MODE = process.env.ORBLOOP_ENGINE === "1";
 // allowlist only (no bash/write/edit/rm/mkdir/docker/delegation). Even bypass
 // permission mode cannot execute a non-allowlisted tool.
 if (process.env.ORBLOOP_READ_ONLY === "1") enableReadOnlyToolset();
-function p(s:string){(ENGINE_MODE?process.stderr:process.stdout).write(s)}
-function ln(s:string){(ENGINE_MODE?process.stderr:process.stdout).write(s+"\n")}
+/** The bare stream write: the progress line's own frames go here, so they must
+ *  not release the line they are drawing on. */
+function raw(s:string){(ENGINE_MODE?process.stderr:process.stdout).write(s)}
+// Every other writer takes the line away from the progress indicator first
+// (erase, so no half-frame is left above the text) and gives it back when it
+// finished on a line boundary. Without this, an OUT box printed mid-batch would
+// be repainted over by the next spinner frame.
+function p(s:string){ releaseProgressLine(); raw(s); if(s.endsWith("\n")) reclaimProgressLine(); }
+function ln(s:string){ releaseProgressLine(); raw(s+"\n"); reclaimProgressLine(); }
 
 /** Process-wide real telemetry: LLM/tool/compression metrics + bounded audit ring. */
 const telemetry = new TelemetryCollector();
@@ -744,7 +752,6 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 
     // === REASON phase ===
 
-    let spin: any = null;
     try{
       const tools=mkTools();
       // Sanitize messages before LLM call to prevent 400 format errors
@@ -989,12 +996,14 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         printOutBox,
         sanitizeToolOutput,
         startSpinner: () => {
-          const SPIN = ["⠋","⠙","⠹","⠸","⠼","⠴","⠦","⠧","⠇","⠏"];
-          let si = 0;
-          spin = setInterval(() => { p("\n\x1b[K  " + A.y + SPIN[si++ % SPIN.length] + A.R + " Working..."); }, 80);
-          return () => { clearInterval(spin); spin = null; };
+          // One line, repainted in place — and nothing at all when there is no
+          // screen (redirected stdout, TERM=dumb, engine mode). See
+          // src/tui/progress-line.ts for why the old "\n"-prefixed tick printed
+          // one line per 80ms instead of animating.
+          const line = createProgressLine({ write: raw, enabled: progressLineEnabled() });
+          line.start();
+          return () => line.stop();
         },
-        onBatchDone: () => { p("\n\x1b[K"); },
         setToolAbortGlobal: setToolAbortGlobalHook,
         isGlobalAborted: () => runtimeState.globalLoopAborted,
         autoVerify: runtimeState.services.autoVerifyFn,
@@ -1028,7 +1037,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       }
 
 	    } catch(e:any){
-	      setToolAbortGlobalHook(null); try { clearInterval(spin); } catch  (e){ reportError("repl", e); }
+	      setToolAbortGlobalHook(null); reportError("repl", e);
 	      const recovery = await recoverFromModelError({
 	        error: e,
 	        recoveryAttempts,
@@ -2132,7 +2141,7 @@ if (process.env.ORBLOOP_TEST === "1") {
     },
     groupReport(a: any) { return handleGroupReport(a); },
     loadSkill(a: any, installer?: any) { return handleLoadSkill(a, installer); },
-    sanitizeToolOutput(output: string, fqn?: string) { return sanitizeToolOutput(output, fqn); },
+    sanitizeToolOutput(output: string, fqn?: string, opts?: { args?: Record<string, unknown> }) { return sanitizeToolOutput(output, fqn, opts); },
     applyRunState(sid: string) { applyRunState(sid); },
     activeGoal() { return runtimeState.activeGoal; },
     activeGoalSession() { return runtimeState.activeGoalSession; },

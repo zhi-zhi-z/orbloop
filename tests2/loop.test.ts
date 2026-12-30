@@ -37,6 +37,16 @@ const emptyRegistry = {
   resolve: () => undefined,
 };
 
+/** A tool whose output keeps its own, larger cap (skill bodies: 30,000 chars).
+ *  Ordinary tool results are bounded at ingest by the per-result token budget
+ *  (tools/output.ts), so a skill page is what L1 still has to deal with. */
+const skillRegistry = {
+  listAll: () => [
+    { fqn: "orbloop:load_skill", source: "builtin", defaultVisibility: "Coordinator", parameters: [], description: "load", dangerous: false },
+  ],
+  resolve: (fqn: string) => (fqn === "orbloop:load_skill" ? { fqn, dangerous: false } : undefined),
+};
+
 /** Provider factory: each `call` invocation yields from scripts[i] (last one repeats). */
 function scriptedProvider(scripts: Array<(messages: any[]) => AsyncGenerator<any>>) {
   let calls = 0;
@@ -98,21 +108,22 @@ test("queryLoop: hard-stops after 5 consecutive identical tool+args calls", asyn
   assert.ok(out.includes("again"));
 });
 
-test("queryLoop: L1 fires on a real 6KB tool result at the pre-call gate", async () => {
+test("queryLoop: L1 fires on a really large tool result at the pre-call gate", async () => {
   seam.resetHistory();
   seam.setCtxWin(1000); // force the pre-call gate on every turn
   seam.setDeps({
     provider: summaryAwareProvider([
       async function* () {
-        yield { type: "tool_use_start", name: "orbloop_echo", id: "t1" };
-        yield { type: "tool_use_stop", id: "t1", name: "orbloop_echo", parsedArgs: {} };
+        yield { type: "tool_use_start", name: "orbloop_load_skill", id: "t1" };
+        yield { type: "tool_use_stop", id: "t1", name: "orbloop_load_skill", parsedArgs: {} };
       },
       async function* () {
         yield { type: "text_delta", delta: "done" };
       },
     ]),
-    toolRegistry: echoRegistry,
-    toolExecutor: { execute: async () => ({ success: true, output: "x".repeat(6000) }) },
+    toolRegistry: skillRegistry,
+    // 20k = one load_skill page, the only result that still exceeds L1's gate.
+    toolExecutor: { execute: async () => ({ success: true, output: "x".repeat(20_000) }) },
     memoryStorage: fakeMem,
   });
 

@@ -70,7 +70,6 @@ function baseInput(overrides: Record<string, any> = {}): any {
     printOutBox: (fqn: string) => { state.boxesOut.push(fqn); state.order.push(`out:${fqn}`); },
     sanitizeToolOutput: (o: string) => o,
     startSpinner: () => { state.order.push("spin:start"); return () => state.order.push("spin:stop"); },
-    onBatchDone: () => state.order.push("batch:done"),
     setToolAbortGlobal: (fn: any) => { state.abortHooks.push(fn); state.order.push(fn ? "abort:set" : "abort:clear"); },
     isGlobalAborted: () => false,
     autoVerify: overrides.autoVerify ?? (async () => ({ ran: false })),
@@ -133,7 +132,9 @@ test("plan/permission/concurrency: dangerous denied, safe executes, boxes/messag
   assert.equal(telemetryTools[0][1].name, "orbloop:read");
   assert.equal(state.emitted.filter((e: any) => e.type === "tool_result").length, 2);
 
-  // Old order: prepass → IN boxes → spinner → execute → auto-verify → stop spinner → p("\n") → clear abort.
+  // Order: prepass → IN boxes → spinner → execute → auto-verify → stop spinner
+  // → clear abort. The spinner's stop() owns the line cleanup now, so there is
+  // no separate "batch:done" erase step.
   assert.deepEqual(state.order, [
     "abort:clear",
     "in:orbloop:read",
@@ -143,7 +144,6 @@ test("plan/permission/concurrency: dangerous denied, safe executes, boxes/messag
     "out:orbloop:read",
     "out:orbloop:bash",
     "spin:stop",
-    "batch:done",
     "abort:clear",
   ]);
   assert.equal(state.turn.finishRequested, false);

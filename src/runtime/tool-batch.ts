@@ -76,9 +76,9 @@ export interface ToolBatchInput {
   onCaution?: (reason: string, args: ToolArgs) => void;
   printInBox: (fqn: string, args: ToolArgs) => void;
   printOutBox: (fqn: string, r: { success?: boolean; output?: string; error?: string }) => void;
-  sanitizeToolOutput: (output: string, fqn?: string) => string;
+  /** `args` lets the truncation marker name a concrete offset to continue from. */
+  sanitizeToolOutput: (output: string, fqn?: string, opts?: { args?: Record<string, unknown> }) => string;
   startSpinner: () => () => void;
-  onBatchDone: () => void;
   setToolAbortGlobal: (fn: (() => void) | null) => void;
   isGlobalAborted: () => boolean;
   autoVerify: (cwd: string, modifiedFiles: string[]) => Promise<ToolVerifyResult>;
@@ -270,7 +270,8 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
     for (let i = 0; i < plan.length; i++) {
       const tc = plan[i].tc;
       const r = results[i] || { success: false, output: "", error: "no result" };
-      const cleanOutput = r.success ? input.sanitizeToolOutput(r.output, plan[i].fqn) : `${r.error}\n\nFull output:\n${input.sanitizeToolOutput(r.output || "", plan[i].fqn)}`;
+      const capOpts = { args: plan[i].tc.args };
+      const cleanOutput = r.success ? input.sanitizeToolOutput(r.output, plan[i].fqn, capOpts) : `${r.error}\n\nFull output:\n${input.sanitizeToolOutput(r.output || "", plan[i].fqn, capOpts)}`;
       input.messages.push({ role: "tool", content: cleanOutput, toolCallId: tc.id, toolName: plan[i].fqn, fqn: plan[i].fqn, name: plan[i].fqn });
       input.logEvent("TOOL_RESULT", { toolCallId: tc.id, success: !!r.success, output: slicePairSafe(String(r.output || r.error || ""), 0, 500), fqn: plan[i].fqn, name: tc.name });
       input.emitEngine({ type: "tool_result", toolCallId: tc.id, fqn: plan[i].fqn, name: tc.name, success: !!r.success, output: String(r.output || r.error || ""), error: r.error });
@@ -351,8 +352,9 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
       } catch  (__orbloopErr) { reportError("runtime.tool-batch", __orbloopErr);  /* never break the loop on verify failure */ }
     }
 
+    // The spinner's own stop() erases the line it drew; nothing else is owed to
+    // the screen (the old onBatchDone("\n\x1b[K") left a blank line per batch).
     stopSpinner();
-    input.onBatchDone();
     input.setToolAbortGlobal(null);
     return { modifiedFiles, results };
   } catch (e) {

@@ -40,6 +40,16 @@ const echoRegistry = {
   resolve: (fqn: string) => (fqn === "orbloop:echo" ? { fqn, dangerous: false } : undefined),
 };
 
+/** A tool result that keeps its own large cap (skill body: 30,000 chars).
+ *  Ordinary results are bounded at ingest by the per-result token budget, so a
+ *  skill page is the one case L1 still trims when the window is tight. */
+const skillRegistry = {
+  listAll: () => [
+    { fqn: "orbloop:load_skill", source: "builtin", defaultVisibility: "Coordinator", parameters: [], description: "load", dangerous: false },
+  ],
+  resolve: (fqn: string) => (fqn === "orbloop:load_skill" ? { fqn, dangerous: false } : undefined),
+};
+
 /** Same as the loop tests: recognises the L5 summarizer prompt so compression
  *  never consumes a scripted main-turn reply. */
 function summaryAwareProvider(scripts: Array<(messages: any[]) => AsyncGenerator<any>>) {
@@ -142,15 +152,15 @@ test("queryLoop: 上一轮真实 promptTokens 大于估算时，闸门按真实�
       async function* () {
         // 真实 prompt 90k（≥ 85% 窗口），而本地估算只有几千 token。
         yield { type: "usage", promptTokens: 90_000, completionTokens: 5, totalTokens: 90_005 };
-        yield { type: "tool_use_start", name: "orbloop_echo", id: "t1" };
-        yield { type: "tool_use_stop", id: "t1", name: "orbloop_echo", parsedArgs: {} };
+        yield { type: "tool_use_start", name: "orbloop_load_skill", id: "t1" };
+        yield { type: "tool_use_stop", id: "t1", name: "orbloop_load_skill", parsedArgs: {} };
       },
       async function* () {
         yield { type: "text_delta", delta: "done" };
       },
     ]),
-    toolRegistry: echoRegistry,
-    toolExecutor: { execute: async () => ({ success: true, output: "x".repeat(6000) }) },
+    toolRegistry: skillRegistry,
+    toolExecutor: { execute: async () => ({ success: true, output: "x".repeat(20_000) }) },
     memoryStorage: fakeMem,
   });
 
