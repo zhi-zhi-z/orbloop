@@ -89,6 +89,7 @@ test("hardened module set stays covered by gates", () => {
     "src/tui/render.ts",
     "src/tools/output.ts",
     "src/security/permission-ask.ts",
+    "src/security/grant-scope.ts",
     "src/runtime/tool-handlers.ts",
     "src/session/control.ts",
     "src/mcp/client.ts",

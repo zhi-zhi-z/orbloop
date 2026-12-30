@@ -52,6 +52,7 @@ import { isHeadlessToolAllowed, isReadOnlyToolsetLocked, enableReadOnlyToolset }
 import { A, agentBadge, renderAgentPanel as renderAgentPanelFor, renderToolInBox, renderToolOutBox, renderTodoPanel, renderStatusBar } from "./tui/render.js";
 import { sanitizeToolOutput } from "./tools/output.js";
 import { createPermissionAsker, type PermissionDecision } from "./security/permission-ask.js";
+import { wildcardGrantCovers } from "./security/grant-scope.js";
 import { createToolHandlers } from "./runtime/tool-handlers.js";
 import { createSessionControl } from "./session/control.js";
 import { resolveInstanceName } from "./instance-name.js";
@@ -234,7 +235,7 @@ const askBudget = createAskTurnBudget(); // per-turn ask count/target cap (reset
 /** Decision returned by the permission delegate; mirrors the CLI y/a/A/n prompt. */
 /** Attach a decision callback for dangerous-tool prompts (desktop engine child).
  *  Without a delegate, the existing "non-interactive stdin → deny" fallback applies. */
-export function setPermissionDelegate(delegate: ((toolName: string, args: any, caution?: string, explicitOnly?: boolean) => Promise<PermissionDecision>) | null): void {
+export function setPermissionDelegate(delegate: ((toolName: string, args: any, caution?: string, explicitOnly?: boolean, confirmAll?: boolean) => Promise<PermissionDecision>) | null): void {
   runtimeState.services.permissionDelegate = delegate;
 }
 
@@ -1696,7 +1697,11 @@ export async function bootstrap(): Promise<EngineHandle> {
     if (fqn.includes(":write")) await runtimeState.services.hookRegistry.run("pre-file-write", { path: args.path });
     // JIT permission enforcement: tools granted via askPermission carry a signed token.
     // No token (never prompted, e.g. non-dangerous tools) → pass through unchanged.
-    const token = jitTokenByTool.get(fqn) || jitTokenByTool.get("*");
+    // A wildcard token only applies where its grant actually reaches (issue #59:
+    // write/edit/rm/bash are excluded unless the token says otherwise).
+    const wildcardToken = jitTokenByTool.get("*");
+    const token = jitTokenByTool.get(fqn)
+      || (wildcardToken && wildcardGrantCovers(fqn, wildcardToken.excludedTools) ? wildcardToken : undefined);
     if (token) {
       const v = runtimeState.services.jitPermissions.validate(token.tokenId, fqn);
       if (!v.valid) {

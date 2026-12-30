@@ -71,6 +71,7 @@ import {
 import { rebuildTaskTreeFromTranscript } from "./orchestration/task-tree.js";
 import type { EngineEvent, PermissionDecision, AskUserAnswer, AskOutcome } from "./repl.js";
 import { summarizePermission } from "./security/permission-summary.js";
+import { SESSION_ALL_EXCLUDED_TOOL_KEYS, isSessionAllExcluded } from "./security/grant-scope.js";
 import { getCostLimits } from "./runtime/cost.js";
 import { fileDiffSince } from "./session/file-diff.js";
 
@@ -176,7 +177,7 @@ const PERMISSION_TIMEOUT_MS = (() => {
 })();
 
 function attachPermissionDelegate(handle: EngineHandle): void {
-  setPermissionDelegate(async (toolName, args, caution, explicitOnly) => {
+  setPermissionDelegate(async (toolName, args, caution, explicitOnly, confirmAll) => {
     const reqId = randomUUID();
     const summary = summarizePermission(toolName, args, caution, { explicitOnly: !!explicitOnly });
     return await new Promise<PermissionDecision>((resolveDecision) => {
@@ -193,6 +194,12 @@ function attachPermissionDelegate(handle: EngineHandle): void {
         type: "permission_request", id: reqId, tool: toolName, args,
         ...(caution ? { caution } : {}),
         explicitOnly: !!explicitOnly,
+        // Issue #59: a session-wide grant never covers write/edit/rm/bash, so the
+        // "all tools" button is not offered while those ask.
+        allowAll: !explicitOnly && !isSessionAllExcluded(toolName),
+        // The "all tools" choice needs a second, explicit confirmation that names
+        // the carve-outs — the dialog cannot grant it in one click.
+        ...(confirmAll ? { confirmAll: true, excludedTools: [...SESSION_ALL_EXCLUDED_TOOL_KEYS] } : {}),
         expiresAt: Date.now() + PERMISSION_TIMEOUT_MS,
         summary,
       });

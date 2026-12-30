@@ -462,6 +462,13 @@ Precedence: `modelOverrides[agent].thinking` → `model.thinking` → `auto`. Th
 
 `defaultMode` is read at startup; restart OrbLoop after changing `config.yaml` or `ORBLOOP_PERMISSION_MODE`. `/switch` saves config but does not hot-reload permission mode or providers.
 
+每次授权只按屏幕上报出的范围生效（落盘在 `permissions/tokens.jsonl`，0o600）：
+
+- `[y]` 仅本次；`[a]` 仅此工具（本会话），token 的 `tool` 就是那一个工具名，不会写 `"*"`；
+- `[A]` 全部工具（本会话 1 小时）：**要再确认一次**才生效，且**不含** `write` / `edit` / `rm` / `bash` —— 这几类仍然逐次询问或被拒，除非单独对它们按 `[a]`；按 `[A]` 时若当前这个工具正是那四类之一，会直接提示改用 `[a]`；
+- token 同时记录触发它的工具（`triggerTool`）与授予范围（`grantedScope` / `grantedTools` / `excludedTools`），与屏幕文案同源；拒绝不产生任何 token。
+- `bypass` 是显式配置模式，不属于上面这类用户授权：它的 token 明确写 `excludedTools: []`，真的覆盖所有工具。
+
 `/switch` starts a **loopback-only** (`127.0.0.1`) config server with a per-launch random token in the URL; root/API require Bearer/cookie/query token, Host/Origin allowlists block DNS rebinding/CSRF, request bodies are capped at 64KB, `/api/env` returns only key presence (never secret values), and config writes are atomic (0600). The server auto-closes after **30 min idle** (`ORBLOOP_SWITCH_TTL_MS`, min 1000ms). `/api/config` does **not** modify `.env`: edit `.env` manually and restart to change API keys.
 
 ---

@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { dataPath } from "../data-home.js";
 import { writePrivateFile, appendPrivateFile } from "../util/private-files.js";
 import { withFileLock } from "../coordination/file-lock.js";
+import { SESSION_ALL_EXCLUDED_TOOL_KEYS, wildcardGrantCovers, type GrantScope } from "./grant-scope.js";
 
 export type PermissionScope = "one-shot" | "session" | "persistent";
 
@@ -25,6 +26,24 @@ export interface JitToken {
   issuedAt: number;
   expiresAt: number;
   signature: string;
+  // Audit provenance (issue #59). Optional so tokens persisted by older builds
+  // still load — a legacy `tool:"*"` token has no exclusions and is therefore
+  // treated as a session grant (write/edit/rm/bash stay out).
+  /** Tool that raised the prompt that produced this grant. */
+  triggerTool?: string;
+  /** "all" (session-wide) or "tool" (exactly `grantedTools`). */
+  grantedScope?: "all" | "tool";
+  /** Exact tool names an exact grant covers. */
+  grantedTools?: string[];
+  /** Tools a `tool:"*"` grant does not cover; `[]` = every tool really. */
+  excludedTools?: string[];
+}
+
+export interface JitRequestOptions {
+  /** Override the scope's default TTL. */
+  ttlMs?: number;
+  /** Provenance + granted scope written into the token (and the audit line). */
+  grant?: GrantScope;
 }
 
 interface TokenAuditRecord { revokedId?: string; consumedId?: string }
@@ -79,9 +98,10 @@ export class JitPermissionManager {
     tool: string,
     reason: string,
     scope: PermissionScope = "one-shot",
-    ttlMs?: number,
+    options: JitRequestOptions = {},
   ): JitToken {
-    const ttl = ttlMs ?? (scope === "one-shot" ? 60_000 : scope === "session" ? 3_600_000 : 86_400_000);
+    const ttl = options.ttlMs ?? (scope === "one-shot" ? 60_000 : scope === "session" ? 3_600_000 : 86_400_000);
+    const grant = options.grant;
     const token: Omit<JitToken, "signature"> = {
       tokenId: `jit-${randomUUID().slice(0, 8)}`,
       agentId,
@@ -90,6 +110,14 @@ export class JitPermissionManager {
       scope,
       issuedAt: Date.now(),
       expiresAt: Date.now() + ttl,
+      ...(grant
+        ? {
+            triggerTool: grant.triggerTool,
+            grantedScope: grant.grantedScope,
+            ...(grant.grantedTools ? { grantedTools: [...grant.grantedTools] } : {}),
+            ...(grant.excludedTools ? { excludedTools: [...grant.excludedTools] } : {}),
+          }
+        : {}),
     };
 
     const signature = this.sign(token);
@@ -122,9 +150,16 @@ export class JitPermissionManager {
       return { valid: false, reason: `Token expired at ${new Date(token.expiresAt).toISOString()}` };
     }
 
-    // Check tool match (exact or wildcard)
+    // Check tool match (exact, or wildcard within the grant's stated scope).
     if (token.tool !== "*" && token.tool !== tool) {
       return { valid: false, reason: `Token scoped to ${token.tool}, not ${tool}` };
+    }
+    // Issue #59: a session-wide grant never silently covers write/edit/rm/bash.
+    // Tokens issued by the `bypass` mode state `excludedTools: []` explicitly;
+    // legacy wildcard tokens (no field) fall back to the default carve-outs.
+    const excluded = Array.isArray(token.excludedTools) ? token.excludedTools : undefined;
+    if (token.tool === "*" && !wildcardGrantCovers(tool, excluded)) {
+      return { valid: false, reason: `Session-wide grant does not cover ${tool} (${SESSION_ALL_EXCLUDED_TOOL_KEYS.join("/")} need their own approval)` };
     }
 
     // One-shot: auto-expire after first use (persist consumption for restart safety).
@@ -162,7 +197,15 @@ export class JitPermissionManager {
   }
 
   private sign(payload: Omit<JitToken, "signature">): string {
-    const data = `${payload.tokenId}:${payload.agentId}:${payload.tool}:${payload.issuedAt}:${payload.expiresAt}`;
+    const base = `${payload.tokenId}:${payload.agentId}:${payload.tool}:${payload.issuedAt}:${payload.expiresAt}`;
+    // The grant-scope fields decide what a wildcard token covers, so they are
+    // signed too. Tokens persisted before issue #59 have none of them and keep
+    // their original HMAC (an upgrade must not invalidate live grants); those
+    // legacy tokens are treated as session grants by validate().
+    const scoped = payload.triggerTool || payload.grantedScope || payload.grantedTools || payload.excludedTools;
+    const data = scoped
+      ? `${base}:${payload.triggerTool ?? ""}:${payload.grantedScope ?? ""}:${(payload.grantedTools ?? []).join("|")}:${(payload.excludedTools ?? []).join("|")}`
+      : base;
     return createHmac("sha256", this.secret).update(data).digest("hex").slice(0, 32);
   }
 

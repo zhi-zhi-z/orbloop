@@ -610,6 +610,12 @@ function renderModal() {
 function renderPermissionModal(req) {
   const s = req.summary || fallbackSummary(req);
   const explicitOnly = !!(req.explicitOnly ?? s.explicitOnly);
+  // Issue #59: "all tools" is a second, dedicated dialog; it names the carve-outs
+  // and cannot be answered with the ordinary "allow once" button.
+  const confirmAll = !!req.confirmAll;
+  const excludedTools = Array.isArray(req.excludedTools) && req.excludedTools.length
+    ? req.excludedTools.join(" / ")
+    : "write / edit / rm / bash";
   const root = $("modal-root");
   const countdown = h("span", { class: "countdown", id: "perm-countdown" });
   const buttons = [];
@@ -623,14 +629,45 @@ function renderPermissionModal(req) {
     } catch (e) { buttons.forEach((b) => { b.disabled = false; }); toast(`提交失败：${e.message}`); }
   };
   const deny = h("button", { class: "btn-deny", text: "拒绝（Esc）", onclick: () => finish(false) });
+  if (confirmAll) {
+    const cancel = h("button", { class: "btn-deny", text: "取消（Esc）", onclick: () => finish(false) });
+    const confirm = h("button", { class: "btn-allow all", text: "确认放开全部工具", onclick: () => finish(true, "all") });
+    buttons.push(cancel, confirm);
+    const body = h("div", { class: "modal-body" },
+      h("div", { class: "caution-box", text: `确认范围：本会话 1 小时内除 ${excludedTools} 之外的所有工具；${excludedTools} 仍会逐次询问。` }),
+    );
+    const dialog = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": "确认放开全部工具" },
+      h("div", { class: "modal-head" },
+        h("div", {}, h("div", { class: "modal-title", text: "确认放开全部工具？" }), h("div", { class: "modal-sub", text: `由 ${String(req.tool || "工具")} 的授权请求触发` })),
+        h("span", { class: "risk-badge dangerous", text: "CONFIRM" }),
+      ),
+      body,
+      h("div", { class: "modal-foot" }, countdown, h("span", { class: "spacer" }), cancel, confirm),
+    );
+    root.append(h("div", { class: "modal-mask" }, dialog));
+    const expiresAtAll = Number(req.expiresAt) || Date.now() + 120_000;
+    const tickAll = () => {
+      const left = Math.max(0, Math.ceil((expiresAtAll - Date.now()) / 1000));
+      countdown.textContent = left > 0 ? `${left}s 后自动拒绝` : "已超时，等待拒绝…";
+    };
+    tickAll();
+    state.countdownTimer = setInterval(tickAll, 500);
+    return;
+  }
   const once = h("button", { class: "btn-allow", text: "允许一次", onclick: () => finish(true, "one-shot") });
   buttons.push(deny, once);
   const foot = h("div", { class: "modal-foot" }, countdown, h("span", { class: "spacer" }), deny, once);
   if (!explicitOnly) {
     const sess = h("button", { class: "btn-allow session", text: "本会话允许此工具", onclick: () => finish(true, "session") });
-    const all = h("button", { class: "btn-allow all", text: "本会话全部允许", onclick: () => finish(true, "all") });
-    buttons.push(sess, all);
-    foot.append(sess, all);
+    buttons.push(sess);
+    foot.append(sess);
+    // Issue #59: no "all tools" offer while write/edit/rm/bash ask (and the
+    // engine sends allowAll:false for them); choosing it opens a confirm dialog.
+    if (req.allowAll !== false) {
+      const all = h("button", { class: "btn-allow all", text: "本会话全部允许（需再确认）", onclick: () => finish(true, "all") });
+      buttons.push(all);
+      foot.append(all);
+    }
   }
   const body = h("div", { class: "modal-body" });
   if (s.caution || req.caution) body.append(h("div", { class: "caution-box", text: `⚠ ${s.caution || req.caution}` }));

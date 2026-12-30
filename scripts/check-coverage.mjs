@@ -73,6 +73,9 @@ export const THRESHOLDS = {
   "src/tui/render.ts": { lines: 70, branches: 65, functions: 80 },
   "src/tools/output.ts": { lines: 85, branches: 85, functions: 95 },
   "src/security/permission-ask.ts": { lines: 65, branches: 80, functions: 90 },
+  // Issue #59: this module decides what a session-wide grant may cover. A silent
+  // gap here re-opens write/edit/rm/bash without asking.
+  "src/security/grant-scope.ts": { lines: 95, branches: 90, functions: 95 },
   "src/runtime/tool-handlers.ts": { lines: 90, branches: 55, functions: 95 },
   "src/session/control.ts": { lines: 75, branches: 50, functions: 90 },
   // v1.25 desktop protocol/review modules.
