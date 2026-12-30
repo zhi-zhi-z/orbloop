@@ -114,7 +114,15 @@ import { runToolBatch } from "./runtime/tool-batch.js";
 import { getTurnLimits, turnLimitReason, normalizePendingToolName, turnStopNotice, turnStopReason } from "./runtime/turn-limits.js";
 import { chargeTurnTokens, createTurnBudgetState, tokenBudgetNote } from "./runtime/turn-budget.js";
 import { repetitiveBlockedNotice, repetitiveRecoveryPrompt, repetitiveStopNotice } from "./runtime/turn-limits-extra.js";
-import { drainUserInterrupt, hasUserInterrupt, parkUserInterrupt, userInterruptNotice, userInterruptPrompt } from "./runtime/user-interrupt.js";
+import {
+  drainUserInterrupt,
+  hasUserInterrupt,
+  parkUserInterrupt,
+  userInterruptNotice,
+  userInterruptNotices,
+  userInterruptPrompt,
+  userInterruptPrompts,
+} from "./runtime/user-interrupt.js";
 import { getCostLimits, costLimitReason, estimateCostUsd, rollCostDay } from "./runtime/cost.js";
 import { readDailyCostRecovering, addDailyCost } from "./runtime/daily-cost.js";
 import { createRuntimeState, createTurnState, type ReadyRuntimeState } from "./runtime/state.js";
@@ -570,19 +578,57 @@ const eofGuard = createEofExitGuard(() => saveSessionAndExit());
 
 // ---- Query Mutex: serialize queryLoop calls from REPL and WeChat ----
  // true while any query (REPL or WeChat) is running or queued
-function enqueueQuery(input: string, source: "user" | "autonomous" = "user"): Promise<string> {
+type EnqueueQueryResult =
+  | { status: "parked" }
+  | { status: "completed"; text: string };
+
+function enqueueQuery(input: string, source: "user" | "autonomous" = "user"): Promise<EnqueueQueryResult> {
   // Issue #3: a user message that arrives while a turn is running must reach
   // the model BEFORE its next call, not after the whole turn ends.
   // Parking it here keeps the queueing behaviour for autonomous turns.
   if (source === "user" && runtimeState.mainQueryActive && parkUserInterrupt(runtimeState.services.userInterrupt, input)) {
-    return Promise.resolve("");
+    // The caller must not treat this as a finished turn: no save, status=idle
+    // or prompt may happen while the active turn is still running.
+    return Promise.resolve({ status: "parked" });
   }
   const prev = runtimeState._queryQueue;
-  let resolve: (v: string) => void;
-  const next = new Promise<string>(r => { resolve = r; });
+  let resolve!: (v: EnqueueQueryResult) => void;
+  const next = new Promise<EnqueueQueryResult>(r => { resolve = r; });
   runtimeState._queryQueue = next;
   eofGuard.beginTurn();
-  prev.then(() => { runtimeState.mainQueryActive = true; return queryLoop(input, { source }).finally(() => { runtimeState.mainQueryActive = false; eofGuard.endTurn(); }).then(resolve!, resolve!); });
+  prev.then(async () => {
+    runtimeState.mainQueryActive = true;
+    const outputs: string[] = [];
+    let nextInput: string | null = input;
+    let nextSource: "user" | "autonomous" = source;
+    let failure: string | null = null;
+    try {
+      while (nextInput !== null) {
+        outputs.push(await queryLoop(nextInput, { source: nextSource }));
+        if (runtimeState.isExiting) break;
+        // A message can arrive while the final answer is streaming, after the
+        // last model call has already started. It is too late for the current
+        // turn, but it must not be lost: run everything still parked, in
+        // arrival order, as the next user turn before finishing this enqueue.
+        const late = drainUserInterrupt(runtimeState.services.userInterrupt);
+        if (late.length === 0) break;
+        nextInput = late.map((p) => p.text).join("\n");
+        // Only user messages are parked, so a follow-up for late input is a
+        // user turn even if the turn they arrived during was autonomous.
+        nextSource = "user";
+      }
+    } catch (e) {
+      failure = e instanceof Error ? e.message : String(e);
+    } finally {
+      runtimeState.mainQueryActive = false;
+      eofGuard.endTurn();
+    }
+    resolve({ status: "completed", text: failure ?? outputs.filter(Boolean).join("\n") });
+  }).catch((e) => {
+    // `prev` is always resolved by enqueueQuery; defensive only.
+    runtimeState.mainQueryActive = false;
+    resolve({ status: "completed", text: e instanceof Error ? e.message : String(e) });
+  });
   return next;
 }
 
@@ -750,12 +796,19 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     // Surface it BEFORE the next model call: the model must answer the user
     // first instead of replaying its last tool call.
     if (hasUserInterrupt(runtimeState.services.userInterrupt)) {
-      const pend = drainUserInterrupt(runtimeState.services.userInterrupt);
-      if (pend) {
-        logEvent("USER_INTERRUPT", { text: pend.text.slice(0, 500), step: stepNum, llmCalls });
-        ln(`  ${A.y}↳ ${userInterruptNotice(pend.text)}${A.R}`);
-        errToChat(userInterruptNotice(pend.text));
-        safePushUserMsg(messages, userInterruptPrompt(pend.text));
+      const pending = drainUserInterrupt(runtimeState.services.userInterrupt);
+      if (pending.length > 0) {
+        const texts = pending.map((p) => p.text);
+        for (const p of pending) {
+          logEvent("USER_INTERRUPT", { text: p.text.slice(0, 500), step: stepNum, llmCalls, batchSize: pending.length });
+        }
+        // Every parked message reaches the model, in arrival order. One
+        // combined notice gives the user the same order (and says which one
+        // is the latest instruction).
+        const notice = texts.length === 1 ? userInterruptNotice(texts[0]) : userInterruptNotices(texts);
+        ln(systemLine(notice, "warn"));
+        errToChat(notice);
+        safePushUserMsg(messages, texts.length === 1 ? userInterruptPrompt(texts[0]) : userInterruptPrompts(texts));
         // Let the model answer the user from a clean slate, not from a tool
         // call that is about to be replayed.
         recentToolFingerprints.length = 0;
@@ -2019,7 +2072,10 @@ export async function bootstrap(): Promise<EngineHandle> {
   return {
     sessionId: runtimeState.sessionId,
     config: runtimeState.services.config,
-    query: (input: string, source?: "user" | "autonomous") => enqueueQuery(input, source ?? "user"),
+    query: async (input: string, source?: "user" | "autonomous") => {
+      const outcome = await enqueueQuery(input, source ?? "user");
+      return outcome.status === "completed" ? outcome.text : "";
+    },
     completions: (prefix: string) => runtimeState.services.slashParser.getCompletions(prefix),
     abort: () => {
       // Mirror the REPL's Ctrl+C: stop the LLM call and any running tools.
@@ -2123,7 +2179,15 @@ function runRepl(): void {
 
     status("reasoning");
     runtimeState.services.blackboard?.sync({ state: "reasoning", currentTask: input.slice(0, 120) });
-    const loopResult = await enqueueQuery(input);
+    const outcome = await enqueueQuery(input);
+    if (outcome.status === "parked") {
+      // The active turn owns this input now. Its completion path will do the
+      // save/status/prompt work; doing it here would mark the session idle and
+      // show a prompt while that turn is still running.
+      (rl as any).line="";(rl as any).cursor=0;
+      return;
+    }
+    const loopResult = outcome.text;
     (rl as any).line="";(rl as any).cursor=0;
     // Auto-extract memories only after substantial tasks (not casual chat)
     if (loopResult && loopResult.length > 100) {
@@ -2220,6 +2284,7 @@ if (process.env.ORBLOOP_ENGINE === "1") {
 if (process.env.ORBLOOP_TEST === "1") {
   (globalThis as any).__orbloopTest = {
     queryLoop,
+    enqueueQuery,
     state() { return runtimeState; },
     resetRuntimeState() { Object.assign(runtimeState, createRuntimeState()); return runtimeState; },
     // Issue #3: drive the mid-turn user interrupt from a test.

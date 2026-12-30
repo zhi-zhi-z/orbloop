@@ -307,7 +307,7 @@ function createRuntimeServices(): RuntimeServices {
     bashSandbox: null,
     virtualFS: null,
     compactionCache: null,
-    userInterrupt: { pending: null, extra: [] },
+    userInterrupt: { pending: [] },
   };
 }
 

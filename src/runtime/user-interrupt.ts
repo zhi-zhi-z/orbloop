@@ -8,21 +8,26 @@
 // new user input is parked here instead of being queued behind the turn. The
 // tool loop drains it before the next LLM call, tells the model in-context that
 // the user spoke, and lets the model answer the user instead of continuing.
+//
+// Delivery rules:
+//   * every parked message is kept in arrival order — no "latest wins" dropping;
+//   * the next model call sees all of them, numbered in order, as one user turn;
+//   * a message that arrives too late for any model call in the current turn
+//     (e.g. while the final answer is streaming) is handed back to the caller,
+//     which re-runs it as the next user turn instead of losing it.
 
 export interface PendingUserInterrupt {
   text: string;
   at: number;
 }
 
-/** One slot per session: the LAST thing the user said is what matters; the
- *  earlier ones are kept in `extra` only so nothing is silently dropped. */
+/** FIFO queue per session; every message is kept in arrival order. */
 export interface UserInterruptState {
-  pending: PendingUserInterrupt | null;
-  extra: string[];
+  pending: PendingUserInterrupt[];
 }
 
 export function createUserInterruptState(): UserInterruptState {
-  return { pending: null, extra: [] };
+  return { pending: [] };
 }
 
 const DEFAULT_MAX_TEXT = 400;
@@ -32,22 +37,18 @@ const DEFAULT_MAX_TEXT = 400;
 export function parkUserInterrupt(state: UserInterruptState, text: string): boolean {
   const clean = String(text ?? "").trim();
   if (!clean) return false;
-  if (state.pending) state.extra.push(state.pending.text);
-  state.pending = { text: clean, at: Date.now() };
+  state.pending.push({ text: clean, at: Date.now() });
   return true;
 }
 
-/** Take (and clear) whatever the user said while the turn was running. */
-export function drainUserInterrupt(state: UserInterruptState): PendingUserInterrupt | null {
-  const p = state.pending;
-  state.pending = null;
-  state.extra.length = 0;
-  return p;
+/** Take (and clear) everything the user said, in arrival order. */
+export function drainUserInterrupt(state: UserInterruptState): PendingUserInterrupt[] {
+  return state.pending.splice(0, state.pending.length);
 }
 
 /** True when there is something to surface before the next model call. */
 export function hasUserInterrupt(state: UserInterruptState): boolean {
-  return state.pending !== null;
+  return state.pending.length > 0;
 }
 
 function clip(text: string, max = DEFAULT_MAX_TEXT): string {
@@ -68,7 +69,26 @@ export function userInterruptPrompt(text: string): string {
     + `在作出回应之前不要再调用任何工具，也不要重复上一条工具调用。`;
 }
 
+/** All messages from one in-flight window, numbered in arrival order. */
+export function userInterruptPrompts(texts: readonly string[]): string {
+  if (texts.length <= 1) return userInterruptPrompt(texts[0] ?? "");
+  const clean = texts.map((t) => clip(t));
+  return `[USER_INTERRUPT] 用户在你执行途中按顺序发了 ${clean.length} 条新消息：`
+    + clean.map((t, i) => `\n${i + 1}. 「${t}」`).join("")
+    + `\n先停下来回答这些消息（以最后一条为准；说明你正在做什么、卡在哪、或按用户的新要求调整），`
+    + `在作出回应之前不要再调用任何工具，也不要重复上一条工具调用。`;
+}
+
 /** What the user sees in the chat when their message is picked up mid-turn. */
 export function userInterruptNotice(text: string): string {
   return `已收到你的消息（本轮执行途中）：「${clip(text, 80)}」——已打断当前步骤，先按你这句来做。`;
+}
+
+/** One notice for a whole in-flight batch, in the same order the model gets. */
+export function userInterruptNotices(texts: readonly string[]): string {
+  if (texts.length <= 1) return userInterruptNotice(texts[0] ?? "");
+  const clean = texts.map((t) => clip(t, 80));
+  return `已收到你本轮执行途中按顺序发来的 ${clean.length} 条消息：`
+    + clean.map((t, i) => `${i + 1}) 「${t}」`).join("；")
+    + `——已打断当前步骤，先按这些消息来做（以最后一条为准）。`;
 }
