@@ -26,6 +26,7 @@ import {
   getWorkspaceRoot,
   isSystemWriteBlocked,
   isSecretReadAllowed,
+  APPROVABLE_DELETE_SEGMENTS,
   PROTECTED_DELETE_SEGMENTS,
   PROTECTED_WRITE_PREFIXES,
   PROTECTED_WRITE_SEGMENTS,
@@ -68,6 +69,9 @@ export interface EnvironmentFacts {
   protectedWritePrefixes: string[];
   protectedDeleteSegments: string[];
   protectedDeleteRoots: string[];
+  /** Protected delete segments one explicit confirmation may authorize (the rm
+   *  tool asks; bash refuses). Everything else protected stays refused. */
+  approvableDeleteSegments: string[];
   /** `isSystemWriteBlocked` rule present in this build. */
   systemWritesBlocked: boolean;
   /** Outside the write roots a permission prompt decides; mode may auto-approve. */
@@ -125,6 +129,7 @@ function collectEnvironmentFacts(permissionMode: unknown, opts: { readOnly?: boo
     protectedWritePrefixes: [...PROTECTED_WRITE_PREFIXES],
     protectedDeleteSegments: [...PROTECTED_DELETE_SEGMENTS],
     protectedDeleteRoots: uniqCanonical(getProtectedDeleteRoots()),
+    approvableDeleteSegments: [...APPROVABLE_DELETE_SEGMENTS],
     // Presence probe of the system-write rule: "/etc" is a member of the
     // guard's own prefix table on every platform (drive letters are stripped),
     // so a null here means the rule disappeared from the guard, not a false
@@ -170,8 +175,9 @@ function renderEnvironmentContext(facts: EnvironmentFacts): string {
       ...facts.protectedDeleteRoots,
       ...(facts.systemWritesBlocked ? ["system paths"] : []),
     ].join(", ")}`,
+    `delete_needs_confirmation: ${[...facts.approvableDeleteSegments, "workspace root"].join(", ")} (one separate confirmation in the rm tool; bash refuses these and names the exit — the user runs it themselves)`,
     `system_paths_on_write: ${facts.systemWritesBlocked ? "blocked" : "not blocked"}`,
-    "shell_filesystem_sandbox: no — the shell is NOT confined to the roots above; two layers apply: (1) commands are classified (safe / caution / dangerous) and dangerous ones are blocked; (2) a literal-path gate judges the file paths the command writes or reads by name (redirections, tee/cp/mv/ln/dd/rm/mkdir/touch, sed -i and find -delete targets) with the same workspace/secret/protected rules as the file tools, and refuses out-of-workspace ones instead of asking; paths the command computes at runtime (node -e / python -c / bash -c, $(...), variables, globs, xargs) are not checked, and such a command reports a gap line",
+    "shell_filesystem_sandbox: no — the shell is NOT confined to the roots above; two layers apply: (1) commands are classified (safe / caution / dangerous) and dangerous ones are blocked; (2) a literal-path gate judges the file paths the command writes or reads by name (redirections, tee/cp/mv/ln/dd/rm/mkdir/touch, sed -i and find -delete targets) with the same workspace/secret/protected rules as the file tools — the delete list is one list, shared with the rm tool — and refuses out-of-workspace ones instead of asking; paths the command computes at runtime (node -e / python -c / bash -c, $(...), variables, globs, xargs) are not checked, and such a command reports a gap line",
     "</environment_context>",
   ];
   return lines.join("\n");

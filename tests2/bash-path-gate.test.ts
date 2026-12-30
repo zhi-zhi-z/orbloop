@@ -16,7 +16,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 
 import { builtinTools, configureBashRuntime, guardWrite, setBashClassifier } from "../src/tools/builtin-tools.js";
@@ -26,7 +26,13 @@ import {
   judgeBashCommand,
   judgeBashPaths,
 } from "../src/tools/bash-path-gate.js";
-import { _resetSecurityPathsConfigForTest, setSecurityPathsConfig, setSelectedWorkspace } from "../src/security/paths.js";
+import {
+  _resetSecurityPathsConfigForTest,
+  deleteVerdict,
+  judgeBashDeletePath,
+  setSecurityPathsConfig,
+  setSelectedWorkspace,
+} from "../src/security/paths.js";
 
 const bashTool = builtinTools.find((t) => (t as any).fqn === "orbloop:bash") as any;
 /** 本机 node 的绝对路径：bash 子进程的 PATH 未必定有 node（同 bash-exit-semantics.test.ts）。 */
@@ -158,19 +164,82 @@ test("rm 删 .git 被拒；读 secret 文件被拒", async () => {
   assert.match(String(read.error || ""), /secret-like file/);
 });
 
-test("工作区内的递归删除放行：rm -rf node_modules / find . -delete", async () => {
+test("工作区根与 node_modules 的删除被拒，且给出可执行出口（不再是 bash 单方面的宽松）", async () => {
   mkdirSync(join(ws, "node_modules", "pkg"), { recursive: true });
   writeFileSync(join(ws, "node_modules", "pkg", "index.js"), "x\n", "utf-8");
-  const rm = await run("rm -rf node_modules");
-  assert.equal(rm.success, true, `工作区内递归删除不该被拒：${rm.error || ""}`);
+  const nm = await run("rm -rf node_modules");
+  assert.equal(nm.success, false, "node_modules 的递归删除必须拒绝：bash 不许比 rm 工具宽松");
+  const nmErr = String(nm.error || "");
+  assert.match(nmErr, /受保护删除目标（node_modules）/);
+  assert.match(nmErr, /出口：/, "拒绝必须给出出口，不能只说不行");
+  assert.match(nmErr, /rm 工具/, "出口要点名能单独确认的工具");
+  assert.match(nmErr, /不构成删除授权/);
+  assert.equal(existsSync(join(ws, "node_modules", "pkg", "index.js")), true, "被拒的命令不许落盘任何一个字节");
+
+  const root = await run("rm -rf .");
+  assert.equal(root.success, false, "工作区根不能整体删除");
+  assert.match(String(root.error || ""), /工作区根/);
+  assert.match(String(root.error || ""), /出口：/);
+
+  // 这条门管的是受保护目标，不是日常清理：普通子目录照旧。
+  mkdirSync(join(ws, "dist"), { recursive: true });
+  writeFileSync(join(ws, "dist", "bundle.js"), "x\n", "utf-8");
+  const dist = await run("rm -rf dist");
+  assert.equal(dist.success, true, `子目录仍应可清理：${dist.error || ""}`);
+  assert.equal(existsSync(join(ws, "dist")), false);
+});
+
+test("find 的起始目录也走同一份清单：`find . -delete` 按工作区根拒绝，子目录照旧", async () => {
+  writeFileSync(join(ws, "stale.tmp"), "x\n", "utf-8");
+  const atRoot = await run('find . -maxdepth 1 -name "*.tmp" -delete');
+  assert.equal(atRoot.success, false, "起始目录是工作区根 → 拒绝（子目录起始才是日常清理）");
+  assert.match(String(atRoot.error || ""), /工作区根/);
+  assert.equal(existsSync(join(ws, "stale.tmp")), true, "被拒时一个文件都不许删");
+  const verdict = judgeBashCommand('find . -maxdepth 1 -name "*.tmp" -delete', ws);
+  assert.ok(verdict.gaps.some((g) => /find -delete/.test(g)), "拒绝也不谎称匹配集看全了");
+  assert.equal(judgeBashCommand('find build -name "*.tmp" -delete', ws).deny, undefined, "子目录起始仍然放行");
+});
+
+test("两个入口同一份清单：bash 与 rm 工具对同一目标结论一致", async () => {
+  mkdirSync(join(ws, "node_modules", "pkg"), { recursive: true });
+  const rmTool = builtinTools.find((t) => (t as any).fqn === "orbloop:rm") as any;
+  const cases: Array<[string, "deny" | "needs-approval"]> = [
+    [join(ws, "node_modules"), "needs-approval"],
+    [join(ws, "node_modules", "pkg"), "needs-approval"],
+    [ws, "needs-approval"],
+    [join(ws, ".git"), "deny"],
+    [join(ws, ".env"), "deny"],
+    [join(homedir(), ".ssh", "id_rsa"), "deny"],
+  ];
+  for (const [target, expected] of cases) {
+    assert.equal(deleteVerdict(target).kind, expected, `deleteVerdict(${target})`);
+    assert.equal(judgeBashDeletePath(target).kind, expected, `bash(${target})`);
+    const r = await rmTool.execute({ path: target, recursive: true }, {});
+    assert.equal(r.success, false, `没有审批通道时 rm 工具必须同样拒绝：${target}`);
+  }
+});
+
+test("确需清理走单独审批：rm 工具拿到确认才删，bash 侧没有这条通道", async () => {
+  const rmTool = builtinTools.find((t) => (t as any).fqn === "orbloop:rm") as any;
+  mkdirSync(join(ws, "node_modules", "pkg"), { recursive: true });
+  const asked: string[] = [];
+  const approve = { onProtectedDelete: async (p: string) => { asked.push(p); return true; } };
+  const ok = await rmTool.execute({ path: join(ws, "node_modules"), recursive: true }, approve);
+  assert.equal(ok.success, true, String(ok.error || ""));
+  assert.deepEqual(asked, [join(ws, "node_modules")], "问的就是要删的那个路径，不含别的");
   assert.equal(existsSync(join(ws, "node_modules")), false);
 
-  writeFileSync(join(ws, "stale.tmp"), "x\n", "utf-8");
-  // 起始目录是工作区根（"."）也要放行：门只管受保护段，不管递归深度。
-  const find = await run('find . -maxdepth 1 -name "*.tmp" -delete');
-  assert.equal(find.success, true, `find . -delete 不该被拒：${find.error || ""}`);
-  assert.equal(existsSync(join(ws, "stale.tmp")), false);
-  assert.match(find.output, /find -delete/, "匹配集仍然是缺口");
+  mkdirSync(join(ws, "node_modules", "pkg"), { recursive: true });
+  const denied = await rmTool.execute({ path: join(ws, "node_modules"), recursive: true }, { onProtectedDelete: async () => false });
+  assert.equal(denied.success, false, "用户不确认就不删");
+  assert.match(String(denied.error || ""), /出口：/, "拒绝也要给出口");
+  assert.equal(existsSync(join(ws, "node_modules")), true);
+
+  let bashPrompts = 0;
+  const bashR = await run("rm -rf node_modules", { onProtectedDelete: async () => { bashPrompts++; return true; } });
+  assert.equal(bashR.success, false, "bash 不许借 rm 工具的审批通道放行");
+  assert.equal(bashPrompts, 0, "被拒的 bash 命令不弹第二个窗");
+  assert.equal(existsSync(join(ws, "node_modules")), true);
 });
 
 test("含受保护段的递归删除仍拒（并用出口说明替代做法）", async () => {
@@ -245,8 +314,8 @@ test("node -e：内联写文件不执行（它是缺口，但命令本身允许�
   assert.match(r.output, /内联代码/);
 });
 
-test("find -delete：工作区内按条件删除生效，输出带缺口告警", async () => {
-  // 子目录与工作区根都放行（见"工作区内的递归删除放行"用例）：门只拒受保护段。
+test("find -delete：子目录起始按条件删除仍生效，输出带缺口告警", async () => {
+  // 起始目录是子目录 → 受保护目标判定通过（工作区根与 node_modules 另见上面的拒绝用例）。
   mkdirSync(join(ws, "build"), { recursive: true });
   writeFileSync(join(ws, "build", "junk.tmp"), "x\n", "utf-8");
   const r = await run('find build -name "*.tmp" -delete');

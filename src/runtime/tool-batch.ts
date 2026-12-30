@@ -243,6 +243,9 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
                 getBudget: () => ({ turnsUsed: 0, tokensUsed: 0 }),
                 onAbort: (cb: () => void) => { abortSet.add(cb); taskAborts.add(cb); },
                 onWriteOutsideWorkspace: async (path: string) => input.askPermissionLocked("write_outside_workspace", { path }),
+                // One separate question for the protected-delete tier (issue #76):
+                // node_modules / the workspace root are never deleted silently.
+                onProtectedDelete: async (path: string) => input.askPermissionLocked("delete_protected_path", { path }),
               } as any)
             : { success: false, output: "", error: "no executor" };
         } catch (e: unknown) { r = { success: false, output: "", error: (e as Error)?.message ?? String(e) }; }

@@ -420,14 +420,42 @@ function kindLabel(kind: BashTargetKind): string {
 /**
  * Judge an analysis with the SAME pure verdicts the file tools use. A verdict of
  * "needs approval" becomes a refusal here: bash's approval layer already fired
- * for the command as a whole, and an out-of-workspace write must be authorized by
- * the tool that owns that question (write/edit), not by a command prompt.
+ * for the command as a whole, and an out-of-workspace write or a protected
+ * delete must be authorized by the tool that owns that question (write/edit/rm),
+ * not by a command prompt.
  */
 export function judgeBashPaths(analysis: BashPathAnalysis): BashPathVerdict {
+  const scope = getSelectedWorkspace() ?? getWorkspaceRoot();
   for (const target of analysis.targets) {
-    const verdict = target.kind === "read"
-      ? judgeReadPath(target.path)
-      : target.kind === "delete" ? judgeBashDeletePath(target.path) : judgeWritePath(target.path);
+    if (target.kind === "delete") {
+      const del = judgeBashDeletePath(target.path);
+      if (del.kind === "allow") continue;
+      if (del.kind === "deny") {
+        return {
+          deny: `${del.reason}\n[bash path gate: 命令里写明的删除目标被拒绝（"${target.token}"），整条命令没有执行]`,
+          gaps: analysis.gaps,
+        };
+      }
+      if (del.via === "protected") {
+        // Same list as the rm tool (issue #76): node_modules / the workspace root
+        // are not silently deletable here, and the refusal names the exit.
+        return {
+          deny: `[bash path gate] 命令要删除需要单独确认的目标，已拒绝：${target.path}\n`
+            + `（命令里写的是 "${target.token}"）\n`
+            + `${del.reason}\n`
+            + `出口：${del.exit ?? "请用户自己确认后执行"}\n`
+            + `bash 这一层只有「是否执行这条命令」的审批，不构成删除授权 —— 所以这里既不弹第二个窗也不放行，整条命令没有执行。`,
+          gaps: analysis.gaps,
+        };
+      }
+      return {
+        deny: `[bash path gate] 命令要删除工作区外的路径，已拒绝：${target.path}\n`
+          + `（命令里写的是 "${target.token}"，工作区是 ${scope}）\n`
+          + `bash 这一层只有「是否执行这条命令」的审批，不构成越界删除授权 —— 所以这里既不二次弹窗也不放行。越界删除请用 rm 工具（它有自己的越界授权通道）。`,
+        gaps: analysis.gaps,
+      };
+    }
+    const verdict = target.kind === "read" ? judgeReadPath(target.path) : judgeWritePath(target.path);
     if (verdict.kind === "allow") continue;
     if (verdict.kind === "deny") {
       return {
@@ -435,12 +463,9 @@ export function judgeBashPaths(analysis: BashPathAnalysis): BashPathVerdict {
         gaps: analysis.gaps,
       };
     }
-    const scope = getSelectedWorkspace() ?? getWorkspaceRoot();
     const hint = target.kind === "read"
       ? "越界读请用 read/grep 工具（它们会单独征求越界授权），或把该目录设为工作区"
-      : target.kind === "delete"
-        ? "越界删除请用 rm 工具（它有自己的越界授权通道）"
-        : "越界写请用 write/edit 工具（它们会单独征求越界授权），或把该目录加进 security.allowedWritePaths / 选择为工作区";
+      : "越界写请用 write/edit 工具（它们会单独征求越界授权），或把该目录加进 security.allowedWritePaths / 选择为工作区";
     return {
       deny: `[bash path gate] 命令要${kindLabel(target.kind)}工作区外的路径，已拒绝：${target.path}\n`
         + `（命令里写的是 "${target.token}"，工作区是 ${scope}）\n`

@@ -214,7 +214,7 @@ orbloop send <session-id> <message>
 | `orbloop:edit` | Surgical string replacement in a file |
 | `orbloop:ls` | List directory contents |
 | `orbloop:mkdir` | Create directory recursively |
-| `orbloop:rm` | Delete file/directory (with safety guards) |
+| `orbloop:rm` | Delete file/directory (same delete list as the bash path gate; `node_modules` / the workspace root need one extra confirmation) |
 | `orbloop:find` | Find files by name pattern |
 | `orbloop:view` | Browse directory tree |
 

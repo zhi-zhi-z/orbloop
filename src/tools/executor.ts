@@ -34,6 +34,9 @@ export class ToolExecutor {
       getBudget: () => { turnsUsed: number; tokensUsed: number };
       onAbort?: (cb: () => void) => void;
       onWriteOutsideWorkspace?: (path: string) => Promise<boolean>;
+      /** Deleting a protected target (node_modules / the workspace root) needs
+       *  this separate confirmation; absent → the rm tool refuses. */
+      onProtectedDelete?: (path: string) => Promise<boolean>;
     },
     budgetTracker?: BudgetTracker,
   ): Promise<ToolResult> {

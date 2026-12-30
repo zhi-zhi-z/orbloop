@@ -43,7 +43,7 @@ import {
   isSecretReadAllowed,
   getSelectedWorkspace,
   getWorkspaceRoot,
-  protectedDeleteReason,
+  deleteVerdict,
 } from "../security/paths.js";
 import { isSecretPath } from "../security/secrets.js";
 import { sanitizeExternal } from "../security/injection-guard.js";
@@ -522,7 +522,13 @@ Python/Node.js scripts, database queries, docker, ffmpeg, pandoc, unzip, etc.
 
 OUTPUT: stdout + stderr + elapsed time + idle time. Keeps running while producing output.
 Killed after 60s of no output (stuck detection) or when the timeout expires.
-The timeout is a hard deadline; idle/stall detection are additional safety nets.`,
+The timeout is a hard deadline; idle/stall detection are additional safety nets.
+
+PATH RULES: literal write/delete targets named in the command are checked with the
+same rules the file tools use. Refused: system paths, .git/.orbloop/.claude/.env*,
+~/.ssh, out-of-workspace targets, and \`rm -rf node_modules\` / deleting the workspace
+root (use the rm tool for those — it asks for one separate confirmation). Ordinary
+subdirectories (dist/, build/, tmp/) are still yours to delete.`,
     parameters: [
       { name: "command", type: T, required: true, description: "Shell command or pipeline to execute" },
       { name: "cwd", type: T, required: false, description: "Working directory (default: project root)" },
@@ -818,8 +824,22 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       try { mkdirSync(a.path as string, { recursive: true }); return { success: true, output: `Created directory: ${a.path}` }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
 
   // ---- orbloop:rm ----
-  { fqn: "orbloop:rm", description: "Delete a file or empty directory. Critical: deny-first rules protect .git/ and system paths.", parameters: [{ name: "path", type: T, required: true, description: "Path to delete" }, { name: "recursive", type: B, required: false, description: "Recursive delete" }], defaultVisibility: "Worker", dangerous: true, source: "builtin",
-    execute: async (a: any, ctx?: any) => { const p = a.path as string; const deny = protectedDeleteReason(p); if (deny) return { success: false, output: "", error: "DENIED: Cannot delete protected path: " + p + " (" + deny + ")" }; const gate = await guardWrite(p, ctx); if (gate) return { success: false, output: "", error: gate }; try { if (a.recursive) { const { rmSync } = await import("node:fs"); rmSync(p, { recursive: true, force: true }); } else { unlinkSync(p); } return { success: true, output: `Deleted: ${p}` }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
+  { fqn: "orbloop:rm", description: "Delete a file or empty directory. Uses the same delete list as bash: .git/.orbloop/.claude/.env*, ~/.ssh and system paths are always refused; node_modules and the workspace root need one separate confirmation before they are deleted.", parameters: [{ name: "path", type: T, required: true, description: "Path to delete" }, { name: "recursive", type: B, required: false, description: "Recursive delete" }], defaultVisibility: "Worker", dangerous: true, source: "builtin",
+    execute: async (a: any, ctx?: any) => {
+      const p = a.path as string;
+      // One judgment for bash and this tool (issue #76). "needs-approval" is the
+      // node_modules / workspace-root tier: one explicit, target-named question,
+      // never a silent pass and never a dead end either.
+      const verdict = deleteVerdict(p);
+      if (verdict.kind === "deny") {
+        return { success: false, output: "", error: `DENIED: Cannot delete protected path: ${p} (${verdict.reason})` };
+      }
+      if (verdict.kind === "needs-approval" && !(ctx?.onProtectedDelete && await ctx.onProtectedDelete(p))) {
+        return { success: false, output: "", error: `DENIED: ${verdict.reason}\n需要单独确认才能删除。出口：${verdict.exit}` };
+      }
+      const gate = await guardWrite(p, ctx);
+      if (gate) return { success: false, output: "", error: gate };
+      try { if (a.recursive) { const { rmSync } = await import("node:fs"); rmSync(p, { recursive: true, force: true }); } else { unlinkSync(p); } return { success: true, output: `Deleted: ${p}` }; } catch (e: any) { return { success: false, output: "", error: e.message }; } } },
 
   // ---- orbloop:grep ----
   { fqn: "orbloop:grep", description: "Search for LINES matching a pattern in a specific file or dir. Best for: 'find error in logs', 'grep TODO in src/', 'count occurrences'. Use this (not search) when you know WHERE to look and just need matching lines.", parameters: [{ name: "pattern", type: T, required: true, description: "Search pattern (supports regex with -P flag)" }, { name: "path", type: T, required: true, description: "File or directory to search in" }, { name: "options", type: T, required: false, description: "Extra grep options e.g. '-i -n -A 3 -B 2'" }], defaultVisibility: "all", dangerous: false, source: "builtin",

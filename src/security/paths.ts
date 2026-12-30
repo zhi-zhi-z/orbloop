@@ -128,9 +128,16 @@ export const PROTECTED_WRITE_SEGMENTS: ReadonlySet<string> = new Set([".git", ".
 /** Filename prefixes treated like PROTECTED_WRITE_SEGMENTS (`.env.local`, ...). */
 export const PROTECTED_WRITE_PREFIXES: readonly string[] = [".env."];
 
-// Path segments whose deletion is always refused by the delete guard, even
-// outside the workspace (there is no safe "delete my .git").
+// Path segments whose deletion is protected by the delete guard, even outside
+// the workspace. Membership alone does not decide the outcome — the tier does:
+// everything here is refused outright except what APPROVABLE_DELETE_SEGMENTS
+// lists (issue #76: bash and the rm tool used to have two different lists).
 export const PROTECTED_DELETE_SEGMENTS: ReadonlySet<string> = new Set([".git", ".orbloop", "node_modules"]);
+
+/** Segments a single explicit, target-named confirmation may authorize: a
+ *  regenerable dependency tree. Everything else in PROTECTED_DELETE_SEGMENTS is
+ *  refused in every entry point, with no approval channel. */
+export const APPROVABLE_DELETE_SEGMENTS: ReadonlySet<string> = new Set(["node_modules"]);
 
 /** Roots outside the workspace whose deletion is always refused (SSH config). */
 export function getProtectedDeleteRoots(): string[] {
@@ -161,13 +168,6 @@ function isWorkspaceRootTarget(path: string): boolean {
   return false;
 }
 
-/** Returns a reason when a write/edit/delete targets workspace control metadata. */
-function protectedWriteReason(path: string): string | null {
-  if (isWorkspaceRootTarget(path)) return "workspace root";
-  const seg = protectedSegmentIn(path);
-  return seg ? `protected workspace metadata (${seg})` : null;
-}
-
 /**
  * What the user can do instead of the refused write/delete. A refusal that only
  * says "no" leaves the task stuck; every protected-segment denial names an exit.
@@ -182,23 +182,72 @@ function metadataExitHint(seg: string): string {
   return "确认后请手动修改";
 }
 
-/** Extra hard-delete protections on top of guardWrite (case-insensitive, realpath). */
-export function protectedDeleteReason(path: string): string | null {
+/** What a delete refusal can offer instead (never just "no"). */
+function deleteApprovalExit(seg: string): string {
+  if (seg === "node_modules") {
+    return "确需清理时用 rm 工具删除这个目录（recursive: true）——它会在执行前单独问一次；或请用户自己在终端执行 rm -rf node_modules。bash 的命令审批不覆盖这一层";
+  }
+  return "工作区根不能整体删除：要清理就删具体的子目录/文件（dist/、build/、tmp/ 这类）；确需清空请由用户自己确认后在终端执行";
+}
+
+export type DeleteVerdict =
+  | { kind: "allow" }
+  /** No approval channel exists: every tool refuses this delete. */
+  | { kind: "deny"; reason: string }
+  /** One explicit, target-named confirmation may authorize it; `exit` says how. */
+  | { kind: "needs-approval"; reason: string; exit: string };
+
+/**
+ * THE delete judgment — the single list every entry point shares (issue #76).
+ *
+ * Before this, bash (`judgeBashDeletePath`) and the rm tool
+ * (`protectedDeleteReason`) each carried their own list, so `rm -rf
+ * node_modules` and `rm -rf .` passed in bash and were refused by the rm tool:
+ * the stricter tool was decorative, one `orbloop:bash` call away.
+ *
+ *   deny            system paths, workspace metadata (.git / .orbloop /
+ *                   .claude / .env*), ~/.ssh — no approval deletes these.
+ *   needs-approval  node_modules and the workspace root — the rm tool asks for
+ *                   one separate confirmation; bash refuses and names the exit.
+ */
+export function deleteVerdict(path: string): DeleteVerdict {
   const target = norm(path);
-  const segments = target.split("/");
-  for (const seg of segments) {
-    if (PROTECTED_DELETE_SEGMENTS.has(seg)) {
-      return `protected path (${seg})`;
+  const sys = isSystemWriteBlocked(path);
+  if (sys) return { kind: "deny", reason: `Blocked: cannot delete ${sys}: ${path}` };
+  const meta = protectedSegmentIn(path);
+  if (meta) {
+    return {
+      kind: "deny",
+      reason: `Blocked: protected workspace metadata (${meta}): ${path}\n出口：${metadataExitHint(meta)}`,
+    };
+  }
+  // `.orbloop/workspace` scratch is exempt from every delete rule (same order as
+  // the write guard: the scratch exemption wins before the segment scan).
+  if (!isScratchWorkspacePath(path)) {
+    for (const seg of target.split("/")) {
+      if (!PROTECTED_DELETE_SEGMENTS.has(seg)) continue;
+      if (APPROVABLE_DELETE_SEGMENTS.has(seg)) {
+        return { kind: "needs-approval", reason: `受保护删除目标（${seg}）: ${path}`, exit: deleteApprovalExit(seg) };
+      }
+      return { kind: "deny", reason: `Blocked: protected path (${seg}): ${path}\n出口：${metadataExitHint(seg)}` };
     }
   }
   for (const root of getProtectedDeleteRoots()) {
-    if (target === root || target.startsWith(root + "/")) return "SSH config";
+    if (target === root || target.startsWith(root + "/")) {
+      return {
+        kind: "deny",
+        reason: `Blocked: SSH config: ${path}\n出口：密钥目录不通过工具删除，确认后请手动处理`,
+      };
+    }
   }
-  const sys = isSystemWriteBlocked(path);
-  if (sys) return sys;
-  const prot = protectedWriteReason(path);
-  if (prot) return prot;
-  return null;
+  if (isWorkspaceRootTarget(path)) {
+    return {
+      kind: "needs-approval",
+      reason: `受保护删除目标（工作区根）: ${path}`,
+      exit: deleteApprovalExit("workspace root"),
+    };
+  }
+  return { kind: "allow" };
 }
 
 // -----------------------------------------------------------------------------
@@ -239,7 +288,7 @@ export function judgeWritePath(path: string): PathVerdict {
 
 /** The "outside the workspace" verdict: the coordinators prompt here, workers
  *  (no hook) and bash get it as a refusal. */
-function outsideWorkspaceVerdict(path: string): PathVerdict {
+function outsideWorkspaceVerdict(path: string): { kind: "needs-approval"; reason: string } {
   const selected = getSelectedWorkspace();
   return {
     kind: "needs-approval",
@@ -262,28 +311,27 @@ export function judgeReadPath(path: string): PathVerdict {
   return { kind: "needs-approval", reason: `需要用户授权：路径在工作区外，未获授权 — ${path}` };
 }
 
+/** What the bash gate can say about a delete target: allowed, refused outright,
+ *  or refused here because only another tool can obtain the authorization. */
+export type BashDeleteVerdict =
+  | { kind: "allow" }
+  | { kind: "deny"; reason: string }
+  | { kind: "needs-approval"; reason: string; via: "protected" | "outside"; exit?: string };
+
 /**
- * Delete judgment for shell commands. A recursive delete INSIDE the workspace is
- * the shell's normal job — `rm -rf node_modules`, `rm -rf dist`, `find . -delete`
- * — and is NOT a path-policy violation, so it is allowed even though the `rm`
- * tool keeps its own stricter hard-delete list. Only two things are refused:
- * protected workspace metadata (.git / .orbloop / .claude / .env*) and system
- * paths. Out-of-workspace targets keep the approval verdict.
+ * Delete judgment for shell commands — `deleteVerdict` plus the one question
+ * bash alone owns: is the target inside the writable set at all? A needs-approval
+ * verdict is a REFUSAL here; bash's single approval ("may this command run?") is
+ * not a delete authorization, so `via` says which tool could grant one.
  */
-export function judgeBashDeletePath(path: string): PathVerdict {
-  const sys = isSystemWriteBlocked(path);
-  if (sys) return { kind: "deny", reason: `Blocked: cannot delete ${sys}: ${path}` };
-  const seg = protectedSegmentIn(path);
-  if (seg) {
-    return {
-      kind: "deny",
-      reason: `Blocked: protected workspace metadata (${seg}): ${path}\n出口：${metadataExitHint(seg)}`,
-    };
-  }
+export function judgeBashDeletePath(path: string): BashDeleteVerdict {
+  const verdict = deleteVerdict(path);
+  if (verdict.kind === "deny") return verdict;
+  if (verdict.kind === "needs-approval") return { ...verdict, via: "protected" };
   if (isScratchWorkspacePath(path) || isInsideSelectedWorkspace(path) || isAllowedOutsideWrite(path)) {
     return { kind: "allow" };
   }
-  return outsideWorkspaceVerdict(path);
+  return { kind: "needs-approval", reason: outsideWorkspaceVerdict(path).reason, via: "outside" };
 }
 
 /** Cross-platform test hook (unit tests). */

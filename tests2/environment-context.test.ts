@@ -22,7 +22,7 @@ import {
 } from "../src/runtime/environment-context.js";
 import {
   canonicalPath,
-  protectedDeleteReason,
+  deleteVerdict,
   setSelectedWorkspace,
   setSecurityPathsConfig,
   _resetSecurityPathsConfigForTest,
@@ -77,6 +77,7 @@ interface ParsedBlock {
   secretReads: boolean;
   protectedWrite: string[];
   protectedDelete: string[];
+  deleteNeedsConfirmation: string[];
   outsideRead: string;
   outsideWrite: string;
   systemBlocked: boolean;
@@ -95,6 +96,7 @@ function parseBlock(text: string): ParsedBlock {
     secretReads: field(text, "secret_like_reads").startsWith("allowed"),
     protectedWrite: listValue(field(text, "protected_on_write")),
     protectedDelete: listValue(field(text, "protected_on_delete")),
+    deleteNeedsConfirmation: listValue(field(text, "delete_needs_confirmation")),
     outsideRead: field(text, "outside_read"),
     outsideWrite: field(text, "outside_write"),
     systemBlocked: field(text, "system_paths_on_write") === "blocked",
@@ -202,6 +204,8 @@ test("block is generated from guard facts and states the permission mode", () =>
       assert.ok(b.protectedWrite.includes(".env"));
       assert.ok(b.protectedWrite.includes(".env.*"));
       assert.ok(b.protectedDelete.includes("node_modules"));
+      assert.ok(b.deleteNeedsConfirmation.includes("node_modules"), "node_modules 是「要单独确认」那一档，不是静默放行");
+      assert.ok(b.deleteNeedsConfirmation.includes("workspace root"), "工作区根同理");
       assert.ok(b.protectedDelete.some((r) => r.includes(".ssh")), "ssh delete root comes from the delete guard");
       assert.equal(facts.outsideWriteAutoApproved, permissionModeAutoAllow(mode, "orbloop:write") === true);
       assert.equal(b.outsideWrite.includes(`auto-approved by permission mode: ${facts.outsideWriteAutoApproved ? "yes" : "no"}`), true);
@@ -298,7 +302,28 @@ test("secret-read opt-in flips the rendered read verdict together with guardRead
 });
 
 test("SSH deletion stays denied by the delete guard, not only by the write guard", () => {
-  assert.notEqual(protectedDeleteReason(join(homedir(), ".ssh", "id_rsa")), null);
+  assert.equal(deleteVerdict(join(homedir(), ".ssh", "id_rsa")).kind, "deny");
+});
+
+test("the block's two delete tiers match the real verdicts (issue #76)", () => {
+  setSecurityPathsConfig({ workspaceRoot: WS });
+  setSelectedWorkspace(WS);
+  try {
+    const b = parseBlock(buildEnvironmentContext("ask").text);
+    // Everything the block lists as protected-on-delete is refused outright…
+    for (const seg of b.protectedDelete) {
+      if (seg === "system paths" || seg.includes("/") || seg.includes("\\")) continue;
+      if (seg === "node_modules") continue; // the approvable tier, asserted below
+      assert.equal(deleteVerdict(join(WS, seg, "x")).kind, "deny", `block says ${seg} is delete-protected`);
+    }
+    // …and everything it lists as needing confirmation is exactly that.
+    for (const name of b.deleteNeedsConfirmation) {
+      const target = name === "workspace root" ? WS : join(WS, name, "pkg");
+      assert.equal(deleteVerdict(target).kind, "needs-approval", `block says ${name} needs confirmation`);
+    }
+  } finally {
+    _resetSecurityPathsConfigForTest();
+  }
 });
 
 test("read-only latch is reported with the exact read-only toolset", () => {
