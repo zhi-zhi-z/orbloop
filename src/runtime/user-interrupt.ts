@@ -92,3 +92,36 @@ export function userInterruptNotices(texts: readonly string[]): string {
     + clean.map((t, i) => `${i + 1}) 「${t}」`).join("；")
     + `——已打断当前步骤，先按这些消息来做（以最后一条为准）。`;
 }
+
+/**
+ * What the user sees when a message that missed the turn is picked up as the
+ * NEXT turn (the final answer had already started streaming). Without this the
+ * user pressed Enter and the screen said nothing at all until the next round
+ * began — indistinguishable from a lost message.
+ */
+export function userInterruptContinuedNotice(text: string): string {
+  return `已收到你刚发的消息（上一轮回答已开始，插不进去了）：「${clip(text, 80)}」`
+    + `——正在把它作为下一轮继续，稍等。`;
+}
+
+/** One notice for a whole late batch, in arrival order. */
+export function userInterruptContinuedNotices(texts: readonly string[]): string {
+  if (texts.length <= 1) return userInterruptContinuedNotice(texts[0] ?? "");
+  const clean = texts.map((t) => clip(t, 80));
+  return `已收到你在上一轮末尾按顺序发来的 ${clean.length} 条消息：`
+    + clean.map((t, i) => `${i + 1}) 「${t}」`).join("；")
+    + `——正在按同样的顺序作为下一轮继续，稍等。`;
+}
+
+/**
+ * What the user sees when Ctrl+C threw away messages that were still parked:
+ * an interrupted turn never auto-starts another one, so those messages are
+ * dropped instead of resurrecting the turn that was just killed.
+ */
+export function userInterruptDroppedNotices(texts: readonly string[]): string {
+  const clean = texts.map((t) => clip(t, 60));
+  const what = clean.length === 1
+    ? `「${clean[0]}」`
+    : `这 ${clean.length} 条消息（${clean.map((t, i) => `${i + 1}) 「${t}」`).join("；")}）`;
+  return `已中断本轮，${what}没有执行——按 Ctrl+C 之后不会再自动开新一轮；需要的话请重新发一次。`;
+}
