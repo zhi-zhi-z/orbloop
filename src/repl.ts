@@ -714,6 +714,12 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 
   // ---- Enhanced Recovery System ----
   const recentToolFingerprints: string[] = [];
+  // Has this turn executed a tool batch yet? Deliberately NOT derived from
+  // recentToolFingerprints: a mid-turn user message clears that array (#103/#109)
+  // so the model can answer from a clean slate, and `length === 0` would then be
+  // true again in the SAME turn — which would re-arm the cross-turn interception
+  // below for an action that is no longer this turn's first one.
+  let actRanThisTurn = false;
   let recoveryAttempts = 0;
   let failedStrategies: string[] = []; // Failure memory for this turn
   let turnCheckpoint: any[] = []; // Checkpoint before each step for rollback
@@ -1062,13 +1068,14 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       // On the FIRST turn after the stop, an identical first action is not
       // executed: the reason goes back into the model's CONTEXT instead.
       // One turn only — older memory must not become a permanent tool block —
-      // and only that turn's FIRST action (`recentToolFingerprints` is
-      // turn-local): once the model has tried something else, a later repeat is
-      // the in-turn 5x detector's job, not this memory's.
+      // and only that turn's FIRST ACT call (`actRanThisTurn`, not
+      // `recentToolFingerprints.length`: an interrupt clears that array mid-turn
+      // and must not re-arm this interception). Once the model has tried
+      // something else, a later repeat is the in-turn 5x detector's job.
       if (
         runtimeState.stuckToolFingerprint
         && runtimeState.stuckToolTurnsAgo <= 1
-        && recentToolFingerprints.length === 0
+        && !actRanThisTurn
         && firstFp === runtimeState.stuckToolFingerprint
       ) {
         logEvent("REPETITIVE_BLOCKED", { fingerprint: slicePairSafe(firstFp, 0, 120), phase: "act", turnsAgo: runtimeState.stuckToolTurnsAgo });
@@ -1083,6 +1090,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         break;
       }
       recentToolFingerprints.push(firstFp);
+      actRanThisTurn = true;
       if(recentToolFingerprints.length > 10) recentToolFingerprints.shift();
       const batch = await runToolBatch({
         toolCalls,
