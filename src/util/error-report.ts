@@ -8,8 +8,18 @@
 // observability: identical reports are coalesced into one recent record with an
 // `occurrences` counter and their stderr line is rate-limited (default 5 min;
 // ORBLOOP_ERROR_DEDUPE_MS=0 disables, other values set milliseconds).
+//
+// The line is a system line (tui/system-line.ts), so it reads
+//
+//     "  ✕ [orbloop:error] scope: message {context}"
+//
+// i.e. two spaces, the severity glyph, then the tag. The tag is kept verbatim
+// for feedback bundles and greps, but it no longer starts the line: a match
+// anchored with `^\[orbloop:error\]` (the old format) finds nothing. Match the
+// tag anywhere (`\[orbloop:error\]`), as the feedback collector does.
 
 import { systemLine } from "../tui/system-line.js";
+import { reclaimProgressLine, releaseProgressLine } from "../tui/progress-line.js";
 export interface ErrorReport {
   scope: string;
   message: string;
@@ -121,7 +131,13 @@ export function reportError(scope: string, err: unknown, options?: ErrorReportOp
     // inside the user's line or the model's reply. The `[orbloop:error]` tag
     // stays first inside the text: it is what feedback bundles and greps match.
     const line = systemLine(`[orbloop:error] ${scope}: ${message}${ctx}${suffix}`, "error");
-    process.stderr.write(`${line}\n\n`);
+    // A tool batch may be animating the progress line while this fires
+    // (src/tui/progress-line.ts). stderr is not one of that line's writers, so
+    // without this handshake the report is painted over by the next frame — or
+    // the report lands on top of a half-drawn frame. Take the line, write, and
+    // give it back: the report ends on a line boundary.
+    releaseProgressLine();
+    try { process.stderr.write(`${line}\n\n`); } finally { reclaimProgressLine(); }
   } catch { /* reporting must never throw */ }
 }
 

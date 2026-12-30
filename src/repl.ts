@@ -863,10 +863,16 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
             // not of the mark.
             onStreamComplete: () => p(answerStreamEnd(answerStream) + "\n"),
             onTextDelta: (d) => {
-              // The reply is its own block from its first byte on; system output
-              // after it (stats, errors, Saved) then separates itself.
-              if (!answerStream.printed) noteScreenBlock("model");
-              p(answerStreamChunk(answerStream, d, replyMark)); runtimeState.tokenRate++; emitEngine({ type: "text_delta", delta: d });
+              // The reply is its own block from its first written byte on; system
+              // output after it (stats, errors, Saved) then separates itself.
+              // answerStreamChunk() returns "" while the chunk is still only
+              // whitespace (src/tui/answer-mark.ts holds it back), so the block
+              // is noted from the bytes that really reach the screen — not from
+              // the delta arriving: a whitespace-only reply must not be recorded
+              // as the model block.
+              const out = answerStreamChunk(answerStream, d, replyMark);
+              if (out) { noteScreenBlock("model"); p(out); }
+              runtimeState.tokenRate++; emitEngine({ type: "text_delta", delta: d });
             },
             onToolUseStart: (id, name) => { p(`\n  ${A.y}${A.B}▸${A.R} ${A.w}${name}${A.R} ${A.y}⟳${A.R}`); emitEngine({ type: "tool_use_start", id, name }); },
             onToolUseStop: (id, name, args) => { emitEngine({ type: "tool_use_stop", id, name, args }); },

@@ -6,6 +6,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reportError, recentErrorReports, clearErrorReports } from "../src/util/error-report.js";
+import { createProgressLine } from "../src/tui/progress-line.js";
+import { noteScreenBlock } from "../src/tui/system-line.js";
 import { resumeSession } from "../src/session/resume.js";
 
 test("reportError records unexpected errors and skips expected ENOENT", () => {
@@ -117,6 +119,62 @@ test("reportError evicts old records beyond MAX_RECENT while counting repeats", 
     reportError("t.many", new Error("err-204"), { i: 204 });
     assert.equal(recentErrorReports(500).find((r) => r.message === "err-204")?.occurrences, 2);
   } finally {
+    if (oldQuiet === undefined) delete process.env.ORBLOOP_QUIET_ERRORS; else process.env.ORBLOOP_QUIET_ERRORS = oldQuiet;
+    clearErrorReports();
+  }
+});
+
+test("spinner 活跃时 reportError：先让出进度行，报错独占一行，之后进度行在下一行重绘", () => {
+  // #98 的进度行原地重绘（src/tui/progress-line.ts）。reportError 直接写 stderr
+  // 不是它的登记写入口，不打招呼就会出现「报错盖在半个 spinner 帧上」或
+  // 「下一帧把报错擦掉」。所以写前 release、写后 reclaim。
+  clearErrorReports();
+  const oldQuiet = process.env.ORBLOOP_QUIET_ERRORS;
+  delete process.env.ORBLOOP_QUIET_ERRORS;
+  const origWrite = process.stderr.write;
+  const writes: string[] = [];
+  (process.stderr as unknown as { write: (chunk: unknown) => boolean }).write = (chunk: unknown) => { writes.push(String(chunk)); return true; };
+
+  // 手工时钟：这里只关心「谁拥有这一行」，不关心 80ms 的节奏。
+  const callbacks: Array<() => void> = [];
+  let now = 0;
+  const line = createProgressLine({
+    write: (s) => writes.push(s),
+    enabled: true,
+    schedule: (_ms, fn) => { callbacks.push(fn); return () => { callbacks.length = 0; }; },
+    now: () => now,
+  });
+  const tick = () => { for (const fn of [...callbacks]) fn(); };
+  try {
+    line.start();
+    now += 1000;
+    tick();
+    assert.match(writes.join(""), /Working\.\.\./, "进度行已经在画");
+
+    noteScreenBlock("model"); // 错误发生在模型回复之后：系统行要自己起一屏
+    reportError("t.spinner", new Error("boom during a tool batch"));
+    const idx = writes.findIndex((w) => w.includes("[orbloop:error] t.spinner:"));
+    assert.ok(idx > 0, "报错确实写进了 stderr");
+    assert.equal(writes[idx - 1], "\r\x1b[K", "写 stderr 前先擦掉进度帧（让出这一行），不留下半帧");
+    const plain = writes[idx].replace(/\x1b\[[0-9;]*m/g, "");
+    assert.match(plain, /^\n {2}\S \[orbloop:error\] t\.spinner: boom during a tool batch\n\n$/, "报错自成一屏：前面一个空行（系统行分隔），后面以换行结束");
+
+    const before = writes.length;
+    now += 1000;
+    tick();
+    assert.equal(writes.length, before + 1, "写完 reclaim：进度行继续，不会静默到批次结束");
+    assert.ok(writes[before].startsWith("\r\x1b[K"), "继续画也是原地重绘，不开新行");
+
+    // 坏掉的 stderr 也不能把进度行永久让出去：reclaim 在 finally 里。
+    (process.stderr as unknown as { write: (chunk: unknown) => boolean }).write = () => { throw new Error("stderr broken"); };
+    assert.doesNotThrow(() => reportError("t.spinner-broken", new Error("must not escape")));
+    const afterBroken = writes.length;
+    now += 1000;
+    tick();
+    assert.equal(writes.length, afterBroken + 1, "stderr 抛错后进度行仍然 reclaim");
+  } finally {
+    line.stop();
+    (process.stderr as unknown as { write: typeof origWrite }).write = origWrite;
     if (oldQuiet === undefined) delete process.env.ORBLOOP_QUIET_ERRORS; else process.env.ORBLOOP_QUIET_ERRORS = oldQuiet;
     clearErrorReports();
   }
