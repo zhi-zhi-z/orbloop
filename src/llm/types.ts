@@ -147,7 +147,7 @@ export interface LlmError {
   statusCode?: number;
   /** True when re-sending the SAME request can plausibly succeed. */
   retryable: boolean;
-  /** Recovery attempts this class may spend (retry policy, issue #86). */
-  retryBudget: number;
+  /** Same-request retries this class may spend (D1; 0 = never re-sent). */
+  sameRequestRetries: number;
   raw?: unknown;
 }

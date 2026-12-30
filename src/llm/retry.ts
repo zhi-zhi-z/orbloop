@@ -10,8 +10,8 @@ import type { LlmError } from "./types.js";
 import {
   classifyModelError,
   resendableKind,
-  retryBudgetOf,
   retryDelayMs,
+  sameRequestRetriesOf,
 } from "./error-classify.js";
 
 /**
@@ -24,7 +24,7 @@ export function classifyError(err: unknown): LlmError {
     message: facts.message,
     ...(facts.status ? { statusCode: facts.status } : {}),
     retryable: resendableKind(facts.kind),
-    retryBudget: retryBudgetOf(facts.kind),
+    sameRequestRetries: sameRequestRetriesOf(facts.kind),
     raw: err,
   };
 }
@@ -54,7 +54,7 @@ export async function withRetry<T>(
     } catch (err) {
       const classified = classifyError(err);
 
-      if (!classified.retryable || attempt >= classified.retryBudget) {
+      if (!classified.retryable || attempt >= classified.sameRequestRetries) {
         throw classified;
       }
 

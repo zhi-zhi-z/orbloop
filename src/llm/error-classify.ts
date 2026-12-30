@@ -52,36 +52,71 @@ export interface ModelErrorFacts {
 }
 
 /**
- * Retry budgets. Defaults are D1 of #89 and are the only place these numbers
- * live: `withRetry()` and the REPL recovery loop both read them from here.
+ * D1 of #89, kept as TWO ledgers that are never added together:
  *
- * `contextRecoveries` and `strategySwitches` are not re-sends — the request is
- * rolled back (compressed) or reshaped (a `[RECOVERY]` message) before it is
- * issued again, which is why D1's "0 retries for 400/413" does not zero them.
+ *  - `sameRequestRetries`: re-send the SAME request. Only a transport failure
+ *    (plus 408) or 429/5xx qualifies. This is the only ledger printed as
+ *    「正在重试（第 n/N 次）」 / 「N 次重试都失败」.
+ *  - `shapeRecoveries`: change the request first, then issue it again — a 413
+ *    rolls back + compresses, a 400 switches approach. Independent counters,
+ *    printed as 「…（第 n/N 次恢复）」, never counted as retries.
+ *
+ * So D1's "400/413 get 0 retries" stays literally true: neither re-sends the
+ * same request, both recover with a different one.
  */
+interface SameRequestRetries {
+  /** No response came back: DNS / refused / timeout / reset, and 408 (D1: 1). */
+  transport: number;
+  /** The provider answered and asked us to come back: 429 / 5xx (D1: 2). */
+  answered: number;
+}
+
+interface ShapeRecoveries {
+  /** 413: roll back + compress, then issue the smaller request (D1: 2). */
+  contextCompress: number;
+  /** 400 / protocol rejection: switch approach, then issue again (D1: 1). */
+  strategySwitch: number;
+}
+
 export interface RetryPolicy {
-  /** Transport failures and 408: same request, no response came back (D1: 1). */
-  transportRetries: number;
-  /** 429 and 5xx: the provider answered and asked us to come back later (D1: 2). */
-  transientRetries: number;
-  /** Rollback + compress attempts for a context overflow. */
-  contextRecoveries: number;
-  /** Prompt-shape switch attempts for a 400/protocol rejection. */
-  strategySwitches: number;
+  sameRequestRetries: SameRequestRetries;
+  shapeRecoveries: ShapeRecoveries;
   /** First wait; doubled per retry, capped by `maxDelayMs`. */
   baseDelayMs: number;
   /** Hard ceiling for a single wait (D1: 30s). */
   maxDelayMs: number;
 }
 
+/** Caller override; each group is merged field by field. */
+export interface RetryPolicyOverride {
+  sameRequestRetries?: Partial<SameRequestRetries>;
+  shapeRecoveries?: Partial<ShapeRecoveries>;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+}
+
 export const DEFAULT_RETRY_POLICY: RetryPolicy = {
-  transportRetries: 1,
-  transientRetries: 2,
-  contextRecoveries: 2,
-  strategySwitches: 1,
+  sameRequestRetries: { transport: 1, answered: 2 },
+  shapeRecoveries: { contextCompress: 2, strategySwitch: 1 },
   baseDelayMs: 1000,
   maxDelayMs: 30_000,
 };
+
+/** Merge a partial override without half-replacing a nested group. */
+export function resolveRetryPolicy(override?: RetryPolicyOverride): RetryPolicy {
+  return {
+    sameRequestRetries: {
+      ...DEFAULT_RETRY_POLICY.sameRequestRetries,
+      ...(override?.sameRequestRetries ?? {}),
+    },
+    shapeRecoveries: {
+      ...DEFAULT_RETRY_POLICY.shapeRecoveries,
+      ...(override?.shapeRecoveries ?? {}),
+    },
+    baseDelayMs: override?.baseDelayMs ?? DEFAULT_RETRY_POLICY.baseDelayMs,
+    maxDelayMs: override?.maxDelayMs ?? DEFAULT_RETRY_POLICY.maxDelayMs,
+  };
+}
 
 const DNS_CODES = ["ENOTFOUND", "EAI_AGAIN", "EAI_NONAME", "ENODATA"];
 const REFUSED_CODES = ["ECONNREFUSED"];
@@ -176,10 +211,18 @@ function messageOf(error: unknown): string {
   }
 }
 
-function isAbort(error: unknown, text: string): boolean {
-  const name = asRecord(error)?.name;
-  if (name === "AbortError" || name === "APIUserAbortError") return true;
-  return /\baborted\b/.test(text);
+/**
+ * Only an explicit interrupt counts. Scanning the message for `aborted` was a
+ * bug: Node's `TimeoutError` says "The operation was aborted due to timeout",
+ * so a timed-out call was silently classified as user-cancelled — never retried
+ * and never explained (issue #79 follow-up). A 5xx body that merely contains the
+ * word must be left to the status branch.
+ */
+function isAbort(error: unknown): boolean {
+  const rec = asRecord(error);
+  if (!rec) return false;
+  if (rec.name === "AbortError" || rec.name === "APIUserAbortError") return true;
+  return rec.code === "ABORT_ERR";
 }
 
 /** A body that never parsed: the endpoint is probably not OpenAI-compatible. */
@@ -271,7 +314,7 @@ export function classifyModelError(error: unknown): ModelErrorFacts {
   });
 
   // A user interrupt is not a provider failure: never retried, never explained.
-  if (isAbort(error, text)) return facts("aborted");
+  if (isAbort(error)) return facts("aborted");
 
   // The provider answered — D1 says status first.
   if (status >= 400) return facts(kindForStatus(status, message));
@@ -297,19 +340,25 @@ export function resendableKind(kind: ModelErrorKind): boolean {
     || kind === "rate-limited" || kind === "server";
 }
 
-/** Recovery attempts this class of failure is allowed to spend. */
-export function retryBudgetOf(kind: ModelErrorKind, policy: RetryPolicy = DEFAULT_RETRY_POLICY): number {
-  if (kind === "dns" || kind === "refused" || kind === "timeout" || kind === "connection") return policy.transportRetries;
-  if (kind === "rate-limited" || kind === "server") return policy.transientRetries;
-  if (kind === "context") return policy.contextRecoveries;
-  if (kind === "content") return policy.strategySwitches;
+/** Same-request retry budget for this class (0 = the request is never re-sent). */
+export function sameRequestRetriesOf(kind: ModelErrorKind, policy: RetryPolicy = DEFAULT_RETRY_POLICY): number {
+  if (kind === "dns" || kind === "refused" || kind === "timeout" || kind === "connection") return policy.sameRequestRetries.transport;
+  if (kind === "rate-limited" || kind === "server") return policy.sameRequestRetries.answered;
+  return 0;
+}
+
+/** Shape-recovery budget for this class (0 = no automatic continuation). */
+export function shapeRecoveriesOf(kind: ModelErrorKind, policy: RetryPolicy = DEFAULT_RETRY_POLICY): number {
+  if (kind === "context") return policy.shapeRecoveries.contextCompress;
+  if (kind === "content") return policy.shapeRecoveries.strategySwitch;
   return 0;
 }
 
 /**
- * Wait before retry number `retryIndex` (1-based). Doubles from `baseDelayMs`,
- * honours a 429 `retry-after` when the provider gave a longer one, and never
- * exceeds `maxDelayMs` (D1 caps a single wait at 30s).
+ * Wait before same-request retry number `retryIndex` (1-based). Doubles from
+ * `baseDelayMs`, honours `Retry-After` for BOTH 429 and 5xx (the provider asked
+ * us to come back later in either case), and never exceeds `maxDelayMs`
+ * (D1 caps a single wait at 30s).
  */
 export function retryDelayMs(
   kind: ModelErrorKind,
@@ -318,6 +367,7 @@ export function retryDelayMs(
 ): number {
   const policy = options.policy ?? DEFAULT_RETRY_POLICY;
   const backoff = policy.baseDelayMs * 2 ** Math.max(0, retryIndex - 1);
-  const asked = kind === "rate-limited" && options.retryAfterSeconds ? options.retryAfterSeconds * 1000 : 0;
+  const honoursRetryAfter = kind === "rate-limited" || kind === "server";
+  const asked = honoursRetryAfter && options.retryAfterSeconds ? options.retryAfterSeconds * 1000 : 0;
   return Math.min(policy.maxDelayMs, Math.max(backoff, asked));
 }

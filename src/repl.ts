@@ -919,7 +919,10 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   // true again in the SAME turn — which would re-arm the cross-turn interception
   // below for an action that is no longer this turn's first one.
   let actRanThisTurn = false;
-  let recoveryAttempts = 0;
+  // Two ledgers (D1 of #89): same-request retries and shape recoveries
+  // (413 compress / 400 switch) are counted and reported separately.
+  let sameRequestRetries = 0;
+  let shapeRecoveries = 0;
   let failedStrategies: string[] = []; // Failure memory for this turn
   let turnCheckpoint: any[] = []; // Checkpoint before each step for rollback
   let lastToolErrors: string[] = []; // Track errors for root cause analysis
@@ -985,7 +988,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     // below), not here: recovery has to change the request shape on the FIRST
     // empty reply, and one counter now both budgets recoveries and interrupts.
     // Repetitive pattern detection → hard stop. This used to be gated on
-    // recoveryAttempts, but a productive turn reset that counter to 0 (L1365),
+    // the retry counter, but a productive turn reset that counter to 0 (L1365),
     // so the same tool+args could repeat forever. Consecutive identical calls
     // are now counted independently and terminate the turn.
     const lastFp = recentToolFingerprints.filter(Boolean).slice(-1)[0] || "";
@@ -1023,10 +1026,10 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         }
       }
     }
-    // NOTE: recoveryAttempts is NOT reset here — it was previously reset whenever
-    // consecutiveEmptyTurns === 0, but errors never bump that counter, so a
-    // persistently-erroring provider would loop forever past the "Max recoveries"
-    // gate. The budget now only clears on a genuinely productive turn (line ~685).
+    // NOTE: sameRequestRetries / shapeRecoveries are NOT reset here — they used
+    // to be reset whenever consecutiveEmptyTurns === 0, but errors never bump
+    // that counter, so a persistently-erroring provider would loop forever past
+    // the budget gate. Both ledgers only clear on a productive turn (~L685).
     // === Checkpoint: save state before this step for rollback ===
     turnCheckpoint = messages.map((m: any) => ({ ...m, toolCalls: m.toolCalls ? [...m.toolCalls] : undefined }));
 
@@ -1280,7 +1283,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         }
         break;
       }
-      consecutiveEmptyTurns = 0; recoveryAttempts = 0; continuationNudges = 0; // Reset on productive turn
+      consecutiveEmptyTurns = 0; sameRequestRetries = 0; shapeRecoveries = 0; continuationNudges = 0; // Reset on productive turn
 
       // === ACT phase ===
       const firstFp = toolCalls.map((tc:any)=>`${tc.name}:${JSON.stringify(tc.args)}`).join("|");
@@ -1383,7 +1386,8 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 	      setToolAbortGlobalHook(null); reportError("repl", e);
 	      const recovery = await recoverFromModelError({
 	        error: e,
-	        recoveryAttempts,
+	        sameRequestRetries,
+	        shapeRecoveries,
 	        failedStrategies,
 	        turnCheckpoint,
 	        messages,
@@ -1403,7 +1407,8 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 	        ),
 	        pushRecoveryMessage: (content) => safePushUserMsg(messages, content),
 	      });
-	      recoveryAttempts = recovery.recoveryAttempts;
+	      sameRequestRetries = recovery.sameRequestRetries;
+	      shapeRecoveries = recovery.shapeRecoveries;
 	      if (recovery.action === "continue") continue;
 	      break;
 	    }

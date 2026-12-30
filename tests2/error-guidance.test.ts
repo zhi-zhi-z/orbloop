@@ -218,7 +218,8 @@ function recoveryHarness(error: unknown) {
   const sleeps: number[] = [];
   const input: any = {
     error,
-    recoveryAttempts: 0,
+    sameRequestRetries: 0,
+    shapeRecoveries: 0,
     failedStrategies: [] as string[],
     turnCheckpoint: [] as any[],
     messages: [] as any[],
@@ -250,10 +251,10 @@ test("a retried failure is explained once, then only progress lines", async () =
   const { input, logs, sleeps } = recoveryHarness(httpError(503, "upstream unavailable"));
   const first = await recoverFromModelError(input);
   assert.equal(first.action, "continue");
-  input.recoveryAttempts = first.recoveryAttempts;
+  input.sameRequestRetries = first.sameRequestRetries;
   const second = await recoverFromModelError(input);
   assert.equal(second.action, "continue");
-  input.recoveryAttempts = second.recoveryAttempts;
+  input.sameRequestRetries = second.sameRequestRetries;
   const third = await recoverFromModelError(input);
   assert.equal(third.action, "break", "D1: a 5xx gets 2 retries, then the turn stops");
 
