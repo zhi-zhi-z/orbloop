@@ -113,7 +113,7 @@ import { checkLatestRelease, updateCheckEnabled } from "./runtime/update-check.j
 import { runToolBatch } from "./runtime/tool-batch.js";
 import { getTurnLimits, turnLimitReason, normalizePendingToolName, turnStopNotice, turnStopReason } from "./runtime/turn-limits.js";
 import { chargeTurnTokens, createTurnBudgetState, tokenBudgetNote } from "./runtime/turn-budget.js";
-import { repetitiveRecoveryPrompt, repetitiveStopNotice, describeToolFingerprint } from "./runtime/turn-limits-extra.js";
+import { repetitiveBlockedNotice, repetitiveRecoveryPrompt, repetitiveStopNotice } from "./runtime/turn-limits-extra.js";
 import { getCostLimits, costLimitReason, estimateCostUsd, rollCostDay } from "./runtime/cost.js";
 import { readDailyCostRecovering, addDailyCost } from "./runtime/daily-cost.js";
 import { createRuntimeState, createTurnState, type ReadyRuntimeState } from "./runtime/state.js";
@@ -765,16 +765,20 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     let sameFp = 0;
     for (let i = recentToolFingerprints.length - 1; i >= 0 && lastFp && recentToolFingerprints[i] === lastFp; i--) sameFp++;
     if (lastFp && sameFp >= REPEATED_TOOL_CALL_LIMIT) {
-      ln(`  ${A.r}✕ Repetitive loop: same tool+args ${sameFp}x — stopping.${A.R}`);
       logEvent("AGENT_STUCK", { agentId: "coordinator", reason: "repetitive_hard_stop", turnCount: sameFp, detail: slicePairSafe(lastFp, 0, 80) });
-      // Issue #2: detector is turn-local; remember the fingerprint across turns
+      // Issue #95: detector is turn-local; remember the fingerprint across turns
       // and tell the model in-context why the repeat cannot help.
       const repeatedInPreviousTurn = runtimeState.stuckToolFingerprint === lastFp;
       runtimeState.stuckToolFingerprint = lastFp;
       runtimeState.stuckToolTurnsAgo = 0;
       logEvent("REPETITIVE_RECOVERY", { fingerprint: slicePairSafe(lastFp, 0, 120), repeatCount: sameFp, repeatedInPreviousTurn });
       safePushUserMsg(messages, repetitiveRecoveryPrompt({ fingerprint: lastFp, repeatCount: sameFp, repeatedInPreviousTurn }));
-      errToChat(repetitiveStopNotice({ repeatCount: sameFp, fingerprint: lastFp, repeatedInPreviousTurn }));
+      // One composed notice, two surfaces — same rule as the turn-limit stops
+      // above. The short English line printed here while the Chinese
+      // explanation went only to errToChat(), which is a no-op in the CLI.
+      const stopNotice = repetitiveStopNotice({ repeatCount: sameFp, fingerprint: lastFp, repeatLimit: REPEATED_TOOL_CALL_LIMIT, repeatedInPreviousTurn });
+      ln(systemLine(stopNotice, "error"));
+      errToChat(stopNotice);
       break;
     }
     // Smart compaction: truncate old tool outputs when context is tight
@@ -1053,19 +1057,29 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 
       // === ACT phase ===
       const firstFp = toolCalls.map((tc:any)=>`${tc.name}:${JSON.stringify(tc.args)}`).join("|");
-      // Issue #2: the detector is turn-local, so "继续" gave the model a fresh
+      // Issue #95: the detector is turn-local, so "继续" gave the model a fresh
       // quota and the same command ran again (14 more times in the report).
       // On the FIRST turn after the stop, an identical first action is not
       // executed: the reason goes back into the model's CONTEXT instead.
-      // One turn only — older memory must not become a permanent tool block.
-      if (runtimeState.stuckToolFingerprint && runtimeState.stuckToolTurnsAgo <= 1 && firstFp === runtimeState.stuckToolFingerprint) {
+      // One turn only — older memory must not become a permanent tool block —
+      // and only that turn's FIRST action (`recentToolFingerprints` is
+      // turn-local): once the model has tried something else, a later repeat is
+      // the in-turn 5x detector's job, not this memory's.
+      if (
+        runtimeState.stuckToolFingerprint
+        && runtimeState.stuckToolTurnsAgo <= 1
+        && recentToolFingerprints.length === 0
+        && firstFp === runtimeState.stuckToolFingerprint
+      ) {
         logEvent("REPETITIVE_BLOCKED", { fingerprint: slicePairSafe(firstFp, 0, 120), phase: "act", turnsAgo: runtimeState.stuckToolTurnsAgo });
-        ln(`  ${A.y}✕ Blocked the same call from last turn — asking the model to change approach.${A.R}`);
         safePushUserMsg(messages, repetitiveRecoveryPrompt({ fingerprint: firstFp, repeatCount: REPEATED_TOOL_CALL_LIMIT, repeatedInPreviousTurn: true }));
         // The model did not change course after being told once: stop for
         // real instead of spending the rest of the turn budget on repeats.
-        errToChat(`已停止：续跑后模型仍在调用上一轮被判定为死循环的同一条调用（${describeToolFingerprint(firstFp).tool}），本轮已拦下，不再继续。`
-          + `请改任务描述或直接说明要走哪条路。`);
+        // Same composed notice on both surfaces (the yellow ✕ one-liner never
+        // reached the desktop and said nothing actionable in the terminal).
+        const blockedNotice = repetitiveBlockedNotice({ fingerprint: firstFp, repeatLimit: REPEATED_TOOL_CALL_LIMIT });
+        ln(systemLine(blockedNotice, "error"));
+        errToChat(blockedNotice);
         break;
       }
       recentToolFingerprints.push(firstFp);
