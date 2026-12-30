@@ -335,6 +335,31 @@ test("the pre-step stop notice is printed on the terminal too", async () => {
   assert.match(printed, /循环步数 0 \/ LLM 回复 0 次 \/ 工具调用 0 个/);
 });
 
+test("the stop notice reaches the terminal with no engine sink attached at all", async () => {
+  // The regression this pins: the terminal line must not depend on the desktop
+  // chat channel. errToChat() is a no-op without a sink, so anything routed only
+  // through it silently disappears from the CLI — that is how the #70/#57 copy
+  // went missing. No sink is set here on purpose.
+  setEnv({ ORBLOOP_MAX_STEPS: "50", ORBLOOP_TURN_MAX_TOKENS: "25", ORBLOOP_TURN_TIMEOUT_MS: "0", ORBLOOP_LLM_TIMEOUT_MS: "0" });
+  repl.setEngineSink(null);
+  const screen = captureScreen();
+  try {
+    setupLoop(varyingToolProvider({ calls: 0, tools: 0 }));
+    await seam.queryLoop("spend tokens forever");
+  } finally {
+    screen.stop();
+    setEnv({ ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
+  }
+  const expected = turnStopNotice({
+    reason: "token budget exceeded (30/25)", steps: 3, maxSteps: 50, phase: "post", llmCalls: 3, toolCalls: 2, pendingTools: ["read"],
+  });
+  const printed = screen.text().split("\n").find((l) => l.includes("本轮已停止")) ?? "";
+  assert.ok(printed.includes(expected), `no engine sink, yet the terminal must carry the whole notice; got: "${printed}"`);
+  assert.match(printed, /token budget exceeded \(30\/25\) at step 3\/50/);
+  assert.match(printed, /1 个工具调用未执行（read）/);
+  assert.match(printed, /循环步数 3 \/ LLM 回复 3 次 \/ 工具调用 2 个/);
+});
+
 test("post-step stop with no tool calls says nothing was left unexecuted", async () => {
   setEnv({ ORBLOOP_MAX_STEPS: "50", ORBLOOP_TURN_MAX_TOKENS: "5", ORBLOOP_TURN_TIMEOUT_MS: "0", ORBLOOP_LLM_TIMEOUT_MS: "0" });
   try {
