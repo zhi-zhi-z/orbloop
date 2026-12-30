@@ -81,6 +81,21 @@ function longContextProvider(counter: { calls: number }, promptTokens = 65_000) 
   };
 }
 
+/** Flat 8-token prompt with a 2-token completion: the cheapest way to walk the
+ *  incremental counter into a 25-token cap (10, then +2 per call → 26 at call 9). */
+function flatPromptProvider(counter: { calls: number }) {
+  return {
+    call: () => {
+      const n = counter.calls++;
+      return (async function* () {
+        yield { type: "tool_use_start", id: `t${n}`, name: "orbloop:bash" };
+        yield { type: "tool_use_stop", id: `t${n}`, name: "orbloop:bash", parsedArgs: { cmd: `step ${n}` } };
+        yield { type: "usage", totalTokens: 10, promptTokens: 8, completionTokens: 2 };
+      })();
+    },
+  };
+}
+
 test("#1 a re-sent prompt is charged once, not once per call", () => {
   const st = createTurnBudgetState();
   const first = chargeTurnTokens(st, { promptTokens: 65_000, completionTokens: 500, totalTokens: 65_500 });
@@ -107,6 +122,15 @@ test("#1 usage without promptTokens is still charged in full (never under-billed
   const c = chargeTurnTokens(st, { totalTokens: 1234 });
   assert.equal(c.added, 1234);
   assert.equal(c.carried, 0);
+});
+
+test("#1 a provider that sends prompt+total but no completion is still billed its completion", () => {
+  // Only the OpenAI-compatible provider exists today and it always sends
+  // completion_tokens, but a provider that omits it must not get its output
+  // charged as zero — that is the one error direction that never stops a turn.
+  const st = createTurnBudgetState();
+  assert.equal(chargeTurnTokens(st, { promptTokens: 65_000, totalTokens: 65_500 }).added, 65_500);
+  assert.equal(chargeTurnTokens(st, { promptTokens: 65_000, totalTokens: 65_500 }).added, 500, "500 = total - prompt, not 0");
 });
 
 test("#1 a long-context turn runs past the old 5-step wall", async () => {
@@ -143,4 +167,28 @@ test("#1 the stop notice explains where the budget number came from", () => {
   assert.match(note, /14/, "must name the call count");
   assert.match(note, /重复送出/, "must say the re-sent prefix is no longer re-billed");
   assert.equal(tokenBudgetNote({ spent: 1, max: 0, calls: 1, lastPromptTokens: 0 }), "", "disabled budget → no note");
+});
+
+test("#1 a real token-budget stop carries that explanation to the user", async () => {
+  // The helper above is only worth its bytes if queryLoop actually installs it:
+  // with a 25-token cap the turn stops on call 9 (10, then +2 per call → 26).
+  setEnv({ ORBLOOP_MAX_STEPS: "50", ORBLOOP_TURN_MAX_TOKENS: "25", ORBLOOP_TURN_TIMEOUT_MS: "0", ORBLOOP_LLM_TIMEOUT_MS: "0" });
+  const executed: string[] = [];
+  const counter = { calls: 0 };
+  const chat: string[] = [];
+  repl.setEngineSink((ev: any) => { if (ev?.type === "error") chat.push(String(ev.message ?? "")); });
+  try {
+    setupLoop(flatPromptProvider(counter), executed);
+    await seam.queryLoop("spend the budget");
+    assert.equal(counter.calls, 9, "10 + 8*2 crosses 25 on call 9");
+  } finally {
+    repl.setEngineSink(null);
+    setEnv({ ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
+  }
+  const notice = chat.find((m) => m.startsWith("本轮已停止：")) ?? "";
+  assert.match(notice, /token budget exceeded \(26\/25\) at step 9\/50/, "the stop reason still comes first");
+  assert.match(notice, /本轮新增 26 \/ 25 token/, "how much, and by which accounting");
+  assert.match(notice, /共 9 次模型调用/, "how many calls it took");
+  assert.match(notice, /最后一次 prompt 约 8 token/, "how big the last prompt was");
+  assert.doesNotMatch(notice, /undefined|NaN/);
 });

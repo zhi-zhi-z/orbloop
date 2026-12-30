@@ -112,7 +112,7 @@ import {
 import { checkLatestRelease, updateCheckEnabled } from "./runtime/update-check.js";
 import { runToolBatch } from "./runtime/tool-batch.js";
 import { getTurnLimits, turnLimitReason, normalizePendingToolName, turnStopNotice, turnStopReason } from "./runtime/turn-limits.js";
-import { chargeTurnTokens, createTurnBudgetState } from "./runtime/turn-budget.js";
+import { chargeTurnTokens, createTurnBudgetState, tokenBudgetNote } from "./runtime/turn-budget.js";
 import { getCostLimits, costLimitReason, estimateCostUsd, rollCostDay } from "./runtime/cost.js";
 import { readDailyCostRecovering, addDailyCost } from "./runtime/daily-cost.js";
 import { createRuntimeState, createTurnState, type ReadyRuntimeState } from "./runtime/state.js";
@@ -593,6 +593,16 @@ function safePushUserMsg(messages:any[], content:string){
 }
 
 // ---- queryLoop: ReAct Engine (no step cap, intelligent termination) ----
+/** Append the token-budget breakdown to a stop notice (#94: a stop has to say
+ *  why it fired). Only token stops get it — `(312450/300000)` alone could not
+ *  tell the user whether the number was context or output, and it looked like a
+ *  bug while the counter re-billed the whole prompt every call. Step / wall-clock
+ *  / cost stops already explain themselves in their own reason. */
+function withTokenBudgetNote(notice: string, reason: string, p: { spent: number; maxTokens: number; calls: number; lastPromptTokens: number }): string {
+  if (!reason.startsWith("token budget exceeded")) return notice;
+  return notice + tokenBudgetNote({ spent: p.spent, max: p.maxTokens, calls: p.calls, lastPromptTokens: p.lastPromptTokens });
+}
+
 async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" }): Promise<string>{
   const isAutonomous = opts?.source === "autonomous";
   // A user turn starts a new round: stale auto-receipt peers/finalize state must
@@ -728,7 +738,11 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       // One composed notice, two surfaces: the terminal and the desktop chat.
       // Printing only the bare reason here made the step counter / phase note /
       // counts invisible wherever errToChat is a no-op (the CLI: no engine sink).
-      const stopNotice = turnStopNotice({ reason: preLimit, steps: stepNum, maxSteps: turnLimits.maxSteps, phase: "pre", llmCalls, toolCalls: toolCallCount });
+      const stopNotice = withTokenBudgetNote(
+        turnStopNotice({ reason: preLimit, steps: stepNum, maxSteps: turnLimits.maxSteps, phase: "pre", llmCalls, toolCalls: toolCallCount }),
+        preLimit,
+        { spent: turnTokensSpent, maxTokens: turnLimits.maxTokens, calls: turnBudget.calls, lastPromptTokens: turnBudget.lastPromptTokens },
+      );
       ln(systemLine(stopNotice, "error"));
       logEvent("TURN_LIMIT_EXCEEDED", { reason: stopReason, steps: stepNum, llmCalls, toolCalls: toolCallCount, pendingToolCalls: 0, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd, phase: "pre" });
       errToChat(stopNotice);
@@ -958,7 +972,11 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         // tool calls it asked for never ran, and no result reached the user.
         const stopReason = turnStopReason(postLimit, stepNum, turnLimits.maxSteps);
         const pendingTools = toolCalls.map((tc) => normalizePendingToolName(tc.name));
-        const stopNotice = turnStopNotice({ reason: postLimit, steps: stepNum, maxSteps: turnLimits.maxSteps, phase: "post", llmCalls, toolCalls: toolCallCount, pendingTools });
+        const stopNotice = withTokenBudgetNote(
+          turnStopNotice({ reason: postLimit, steps: stepNum, maxSteps: turnLimits.maxSteps, phase: "post", llmCalls, toolCalls: toolCallCount, pendingTools }),
+          postLimit,
+          { spent: turnTokensSpent, maxTokens: turnLimits.maxTokens, calls: turnBudget.calls, lastPromptTokens: turnBudget.lastPromptTokens },
+        );
         ln(systemLine(stopNotice, "error"));
         logEvent("TURN_LIMIT_EXCEEDED", { reason: stopReason, steps: stepNum, llmCalls, toolCalls: toolCallCount, pendingToolCalls: pendingTools.length, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd, phase: "post" });
         errToChat(stopNotice);

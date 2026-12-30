@@ -286,6 +286,8 @@ User Input → Reason (LLM streaming) → Act (Tool execution) → Review → Re
 ```
 
 - **Hard per-turn limits (on by default)** — 40 steps (`ORBLOOP_MAX_STEPS`), 15 min wall clock (`ORBLOOP_TURN_TIMEOUT_MS`), 300k tokens (`ORBLOOP_TURN_MAX_TOKENS`), 180s per LLM call (`ORBLOOP_LLM_TIMEOUT_MS`); set any variable to `0` to disable that bound
+  - `ORBLOOP_TURN_MAX_TOKENS` counts what each call **adds** to the turn: the first call in full, later calls only the prompt growth plus the completion. A 65k prompt re-sent 6 times is therefore billed once, not six times — that is what used to stop a long-context turn after 5 steps.
+  - That number is a heuristic on a turn's **growth**, not a meter of provider spend. A compressed prompt, or one rewritten to the same size, is charged only its completion here while the provider bills the whole prompt again, so real spend can be several times higher and the turn keeps running. For a money bound use `ORBLOOP_MAX_TURN_COST_USD`.
 - **Intelligent termination** — detects completion, empty turns, repetitive patterns
 - **Streaming output** — real-time text and tool call display
 - **Spinner** — visual feedback during tool execution
