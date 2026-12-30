@@ -57,6 +57,50 @@ function isBinaryFile(path: string): boolean {
   return BINARY_EXTS.has(ext);
 }
 
+// ---- search-result plumbing ----
+
+/** Hosts that only ever serve search-page chrome: the ICP/备案 footers and the
+ *  Microsoft click-through redirector that a SERP appends to every page. */
+const SEARCH_CHROME_HOSTS = new Set([
+  "go.microsoft.com",
+  "beian.miit.gov.cn",
+  "dxzhgl.miit.gov.cn",
+  "beian.mps.gov.cn",
+]);
+
+/** Static-asset hosts (fonts/icons): a link here is never a result. */
+const ASSET_HOST_SUFFIXES = [".gstatic.com"];
+
+/**
+ * A search engine's OWN entry points and redirect hops. The host AND the path
+ * both have to match, because the domain alone says nothing: `www.google.com/
+ * search?q=…` is the SERP itself, while `cloud.google.com/run/docs` and
+ * `developers.google.com/…` are pages people search FOR. Filtering by domain
+ * alone silently turned "Google Cloud docs" searches into "No results".
+ */
+const ENGINE_ENTRY_POINTS: ReadonlyArray<{ host: RegExp; path: RegExp }> = [
+  { host: /^(?:www\.|cn\.|m\.)?bing\.com$/i, path: /^\/(?:search|ck\/a|images\/search|videos\/search)\b/i },
+  { host: /^(?:www\.)?google\.[a-z]{2,4}(?:\.[a-z]{2,4})?$/i, path: /^\/(?:search|url|interstitial|preferences)\b/i },
+  { host: /^(?:html\.|lite\.)?duckduckgo\.com$/i, path: /^\/(?:html|l)\b|^\/\?q=/i },
+];
+
+/**
+ * True for a SERP's self-references and site chrome (registry footers, engine
+ * search/redirect hops, static assets), false for anything that is actually a
+ * result. Relative/tracking hrefs are not results either.
+ */
+export function isSearchChromeUrl(url: string): boolean {
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return true; }
+  // Only http(s) can be a result; `javascript:void(0)` and friends parse fine.
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return true;
+  const host = parsed.hostname.toLowerCase();
+  if (SEARCH_CHROME_HOSTS.has(host)) return true;
+  if (ASSET_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return true;
+  const pathAndQuery = `${parsed.pathname}${parsed.search}`;
+  return ENGINE_ENTRY_POINTS.some((entry) => entry.host.test(host) && entry.path.test(pathAndQuery));
+}
+
 // ---- Windows shell harness ----
 // Every shell-using tool (bash/grep/search/find/git/docker/notify) runs through
 // buildShellEnv() from ./shell-harness.js: a known-good environment that always
@@ -885,19 +929,12 @@ The timeout is a hard deadline; idle/stall detection are additional safety nets.
       const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
       // Search-result pages carry their own footer/registry links (ICP 备案查询,
-      // go.microsoft.com redirects) and self-links. A naive href scrape returns
-      // those as "results": the 2026-12-30 post-mortem shows all three searches
-      // answering with 4 registry links, so the model kept searching and burned
-      // the turn budget. Chrome hosts are dropped; engine self-links too.
-      const CHROME_HOSTS = new Set(["go.microsoft.com", "beian.miit.gov.cn", "dxzhgl.miit.gov.cn", "beian.mps.gov.cn"]);
-      const ENGINE_DOMAINS = ["bing.com", "duckduckgo.com", "google.com", "gstatic.com"];
-      const isSearchChrome = (url: string): boolean => {
-        try {
-          const host = new URL(url).hostname.toLowerCase();
-          if (CHROME_HOSTS.has(host)) return true;
-          return ENGINE_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
-        } catch { return true; } // non-absolute / tracking href → not a result
-      };
+      // go.microsoft.com redirects) and search-engine self-links. A naive href
+      // scrape returns those as "results": the 2026-12-30 post-mortem shows all
+      // three searches answering with 4 registry links, so the model kept
+      // searching and burned the turn budget. See isSearchChromeUrl() for the
+      // exact rule (engine entry points only — product subdomains are results).
+      const isSearchChrome = isSearchChromeUrl;
 
       const tryFetch = async (url: string): Promise<string | null> => {
         try {

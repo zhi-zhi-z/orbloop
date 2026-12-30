@@ -123,6 +123,36 @@ test("read：标记给出可直接续读的 offset，而不是笼统的“已截
   assert.match(truncationHint(undefined, undefined, 0), /narrow the request/);
 });
 
+test("read：按提示接第二次 read 时 offset 必须继续增大（不能原地打转）", () => {
+  // read prints "N: text" from the offset it was called with, so the next
+  // unread line is args.offset + (newlines in the kept head). Returning
+  // `keptLines + 1` made a model that obeyed the hint loop on the same window.
+  const lines = Array.from({ length: 1200 }, (_, i) => `${i + 1}: const value${i} = ${i};`);
+  const readPage = (offset: number): string => lines.slice(offset - 1).join("\n");
+  const hintOffset = (out: string): number => Number(/offset=(\d+)/.exec(out)![1]);
+
+  const first = sanitizeToolOutput(readPage(1), "orbloop:read", { args: { path: "C:\\work\\big.ts" } });
+  const second = hintOffset(first);
+  assert.ok(second > 1 && second < 1200, `first hint must point forward: ${second}`);
+
+  const secondOut = sanitizeToolOutput(readPage(second), "orbloop:read", { args: { path: "C:\\work\\big.ts", offset: second } });
+  const third = hintOffset(secondOut);
+  assert.ok(third > second, `offset must keep growing: ${second} → ${third}`);
+  // …and the page it promised really starts at that line.
+  assert.ok(secondOut.startsWith(`${second}: const value${second - 1} =`), secondOut.slice(0, 60));
+
+  const thirdOut = sanitizeToolOutput(readPage(third), "orbloop:read", { args: { path: "C:\\work\\big.ts", offset: third } });
+  assert.ok(hintOffset(thirdOut) > third, "the third hop must still advance");
+});
+
+test("read：head 里没有换行（压缩成一行的 JSON/JS）时不假装“可继续”", () => {
+  const oneLine = `{"a":1,${"\"k\":\"vvvvvvvvvv\",".repeat(2000)}"z":0}`;
+  const out = sanitizeToolOutput(oneLine, "orbloop:read", { args: { path: "C:\\work\\min.json" } });
+  assert.match(out, /one unbroken line/);
+  assert.ok(!/offset=/.test(out), "an offset here would point back at the same line");
+  assert.match(out, /char range|cut -c/, "must say how to read further instead");
+});
+
 test("不超预算的结果原样通过（标记只在真正裁剪时出现）", () => {
   const small = "x".repeat(500);
   assert.equal(sanitizeToolOutput(small, "orbloop:bash"), small);

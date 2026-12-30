@@ -94,13 +94,23 @@ function shortToolName(fqn?: string): string {
 }
 
 /** How the model can reach the part that was cut — tool-specific when we know
- *  the family, honest and generic otherwise. `keptLines` is the number of
- *  complete lines in the kept head, so `read` can be pointed at the next one. */
+ *  the family, honest and generic otherwise.
+ *
+ *  `keptLines` is the number of newlines inside the kept head. `read` prints
+ *  "N: text" starting at the offset it was called with, so the first unread
+ *  line is `args.offset + keptLines`; returning `keptLines + 1` made a model
+ *  that followed the hint re-read the same window forever (offset 57 → hint 57
+ *  → offset 57 …). A head without a single newline (one minified JSON/JS line)
+ *  has no next line at all, so it must not advertise one either. */
 export function truncationHint(fqn: string | undefined, args: Record<string, unknown> | undefined, keptLines: number): string {
   const name = shortToolName(fqn);
   const path = args && typeof args.path === "string" ? args.path : "";
   if ((name === "read" || name === "cat") && path) {
-    return `continue with read path="${path}" offset=${keptLines + 1}`;
+    if (keptLines <= 0) {
+      return "the kept head is one unbroken line, so there is no next line to jump to; read a character range instead (bash: cut -c1-2000 / sed / fold) or narrow the request";
+    }
+    const baseOffset = Math.max(1, Number(args?.offset) || 1);
+    return `continue with read path="${path}" offset=${baseOffset + keptLines}`;
   }
   return RANGE_PAGEABLE[name] ?? "narrow the request (offset/limit/pattern) and call the tool again";
 }
