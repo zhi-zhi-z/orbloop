@@ -26,6 +26,7 @@ import {
   diffDirTree,
 } from "../session/file-index.js";
 import { commandSnapshotMode } from "../security/command-actions.js";
+import { deleteVerdict } from "../security/paths.js";
 import type { TurnState } from "./state.js";
 import type { AgentGroup, Membership } from "../coordination/groups.js";
 import type { PlanItem } from "../orchestration/task-tree.js";
@@ -51,6 +52,12 @@ interface ToolBatchPlanItem {
   autonomyDangerBlocked: boolean;
   /** Set when the bash classifier returned `caution`: surfaced to the prompt/audit. */
   cautionReason?: string;
+  /** Refused before execution by the shared delete judgment (issue #76): the
+   *  reason is shown to the model verbatim, including the exit. */
+  denyReason?: string;
+  /** `orbloop:rm` on the approvable protected tier: the ONE confirmation this
+   *  call needed has already happened in the pre-pass. */
+  protectedDeleteApproved?: boolean;
 }
 
 export interface ToolBatchInput {
@@ -70,6 +77,11 @@ export interface ToolBatchInput {
   resolveToolFqn: (name: string) => string;
   askPermission: (toolName: string, args: ToolArgs, caution?: string) => Promise<boolean>;
   askPermissionLocked: (toolName: string, args: ToolArgs, caution?: string) => Promise<boolean>;
+  /** Protected-delete confirmation (`orbloop:rm` on node_modules): one explicit
+   *  one-shot question that no `[a]`/`[A]`/session grant and no permissionMode
+   *  can auto-answer, and that is never cached (issue #76 review). Absent (worker
+   *  / headless) → the delete is refused. */
+  askProtectedDelete: (path: string, verdict: { reason: string; exit: string }) => Promise<boolean>;
   /** Injected bash classifier; returns caution/dangerous classification for a command. */
   classifyBash?: (cmd: string, cwd?: string) => { class: string; reason?: string } | null;
   /** Called once per caution command, before permission/execution (log + audit). */
@@ -158,6 +170,29 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
   for (const item of plan) {
     if (item.autonomyBlocked || item.autonomyDangerBlocked) continue; // denied below — never prompt on autonomous turns
     if (item.cautionReason) input.onCaution?.(item.cautionReason, item.tc.args);
+    // ONE confirmation per delete (issue #76 review): the shared delete verdict
+    // decides before the generic dangerous prompt, so `rm node_modules` asks a
+    // single explicit question and never the "allow rm?" + "really node_modules?"
+    // pair. A deny verdict never prompts at all — it is refused with its exit.
+    const rmTarget = item.fqn === "orbloop:rm" && typeof item.tc.args?.path === "string" && item.tc.args.path.trim()
+      ? item.tc.args.path
+      : null;
+    const del = rmTarget ? deleteVerdict(rmTarget) : null;
+    if (del && del.kind === "deny") {
+      item.allowed = false;
+      item.denyReason = del.reason;
+      continue;
+    }
+    if (del && del.kind === "needs-approval") {
+      // No prompt on autonomous turns and no channel in a worker/headless runtime
+      // → refuse instead of deleting.
+      item.allowed = !input.isAutonomous && typeof input.askProtectedDelete === "function"
+        ? await input.askProtectedDelete(rmTarget!, { reason: del.reason, exit: del.exit })
+        : false;
+      item.protectedDeleteApproved = item.allowed;
+      if (!item.allowed) item.denyReason = `DENIED: ${del.reason}\n需要单独确认才能删除。出口：${del.exit}`;
+      continue;
+    }
     if (item.dangerous) {
       item.allowed = await input.askPermission(item.fqn.replace(/:/g, "_"), item.tc.args, item.cautionReason);
     }
@@ -195,6 +230,10 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
         r = { success: false, output: "", error: "Denied: 自主运行模式下禁止该操作，需要时通知用户手动执行" };
       } else if (item.autonomyDangerBlocked) {
         r = { success: false, output: "", error: "Denied: autonomous dangerous tool requires group lead and allowAutonomousDangerous=true" };
+      } else if (item.denyReason) {
+        // Refused by the shared delete judgment (or the user declined the one
+        // protected-delete confirmation): the reason carries the exit.
+        r = { success: false, output: "", error: item.denyReason };
       } else if (item.blocked) {
         r = { success: false, output: "", error: "Denied: your group's policy forbids messaging agents outside the group" };
       } else if (!item.allowed) {
@@ -243,9 +282,9 @@ export async function runToolBatch(input: ToolBatchInput): Promise<ToolBatchResu
                 getBudget: () => ({ turnsUsed: 0, tokensUsed: 0 }),
                 onAbort: (cb: () => void) => { abortSet.add(cb); taskAborts.add(cb); },
                 onWriteOutsideWorkspace: async (path: string) => input.askPermissionLocked("write_outside_workspace", { path }),
-                // One separate question for the protected-delete tier (issue #76):
-                // node_modules / the workspace root are never deleted silently.
-                onProtectedDelete: async (path: string) => input.askPermissionLocked("delete_protected_path", { path }),
+                // The protected-delete confirmation already happened in the
+                // pre-pass (exactly once); the tool only needs that verdict.
+                onProtectedDelete: async () => item.protectedDeleteApproved === true,
               } as any)
             : { success: false, output: "", error: "no executor" };
         } catch (e: unknown) { r = { success: false, output: "", error: (e as Error)?.message ?? String(e) }; }

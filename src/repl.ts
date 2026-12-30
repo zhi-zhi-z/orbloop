@@ -443,6 +443,7 @@ function renderAgentPanel():string{ return renderAgentPanelFor(runtimeState.acti
 const permissionAsker = createPermissionAsker({ state: runtimeState, jitTokens: jitTokenByTool, write: ln });
 const askPermission = permissionAsker.ask;
 const askPermissionLocked = permissionAsker.askLocked;
+const askExplicitLocked = permissionAsker.askExplicitLocked;
 
 // ---- Parallel Tool Execution (P1-A) ----
 const MAX_CONCURRENT_TOOLS = 6;
@@ -1324,6 +1325,11 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         resolveToolFqn,
         askPermission: (toolName, args, caution) => askPermission(toolName, args, runtimeState.services._mainRl!, caution),
         askPermissionLocked: (toolName, args, caution) => runtimeState.services._mainRl ? askPermissionLocked(toolName, args, runtimeState.services._mainRl, caution) : Promise.resolve(false),
+        // Protected deletes (node_modules): one explicit, uncached question that no
+        // [a]/[A]/session grant can answer — see security/permission-ask.ts.
+        askProtectedDelete: (path, verdict) => runtimeState.services._mainRl
+          ? askExplicitLocked("delete_protected_path", { path }, runtimeState.services._mainRl, `${verdict.reason}\n删除后该目录整棵消失；这次确认只对本次删除生效`)
+          : Promise.resolve(false),
         classifyBash: (cmd, cwd) => classifyBashCommand(cmd, cwd),
         onCaution: (reason, args) => {
           ln(systemLine(`Command caution: ${reason}`, "warn"));

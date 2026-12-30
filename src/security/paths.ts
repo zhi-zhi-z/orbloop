@@ -184,10 +184,7 @@ function metadataExitHint(seg: string): string {
 
 /** What a delete refusal can offer instead (never just "no"). */
 function deleteApprovalExit(seg: string): string {
-  if (seg === "node_modules") {
-    return "确需清理时用 rm 工具删除这个目录（recursive: true）——它会在执行前单独问一次；或请用户自己在终端执行 rm -rf node_modules。bash 的命令审批不覆盖这一层";
-  }
-  return "工作区根不能整体删除：要清理就删具体的子目录/文件（dist/、build/、tmp/ 这类）；确需清空请由用户自己确认后在终端执行";
+  return `${seg} 是可重建的依赖目录：确需清理时只能用 rm 工具（recursive: true，执行前单独确认一次），或由用户自己在终端执行；bash 的命令审批不构成删除授权`;
 }
 
 export type DeleteVerdict =
@@ -206,9 +203,10 @@ export type DeleteVerdict =
  * the stricter tool was decorative, one `orbloop:bash` call away.
  *
  *   deny            system paths, workspace metadata (.git / .orbloop /
- *                   .claude / .env*), ~/.ssh — no approval deletes these.
- *   needs-approval  node_modules and the workspace root — the rm tool asks for
- *                   one separate confirmation; bash refuses and names the exit.
+ *                   .claude / .env*), ~/.ssh, and the workspace root itself
+ *                   — no approval deletes these.
+ *   needs-approval  node_modules — the rm tool asks for one separate
+ *                   confirmation; bash refuses and names the exit.
  */
 export function deleteVerdict(path: string): DeleteVerdict {
   const target = norm(path);
@@ -219,6 +217,16 @@ export function deleteVerdict(path: string): DeleteVerdict {
     return {
       kind: "deny",
       reason: `Blocked: protected workspace metadata (${meta}): ${path}\n出口：${metadataExitHint(meta)}`,
+    };
+  }
+  // The workspace root itself is never a delete target (issue #76 review): an
+  // approval could not carry it anyway — `orbloop:rm` still runs guardWrite,
+  // which refuses the root — and on Windows removing a process's own cwd fails
+  // on open handles. Deleting the CONTENTS is the real request; do that.
+  if (isWorkspaceRootTarget(path)) {
+    return {
+      kind: "deny",
+      reason: `Blocked: 工作区根本身不能删除: ${path}\n出口：要清空工作区就删里面的具体内容（先删子目录/文件，或用 find 指定子路径）；bash 与 rm 工具都不接受「删掉工作区根」这个目标`,
     };
   }
   // `.orbloop/workspace` scratch is exempt from every delete rule (same order as
@@ -239,13 +247,6 @@ export function deleteVerdict(path: string): DeleteVerdict {
         reason: `Blocked: SSH config: ${path}\n出口：密钥目录不通过工具删除，确认后请手动处理`,
       };
     }
-  }
-  if (isWorkspaceRootTarget(path)) {
-    return {
-      kind: "needs-approval",
-      reason: `受保护删除目标（工作区根）: ${path}`,
-      exit: deleteApprovalExit("workspace root"),
-    };
   }
   return { kind: "allow" };
 }

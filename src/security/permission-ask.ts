@@ -56,6 +56,12 @@ export interface PermissionAskerDeps {
 export interface PermissionAsker {
   ask: (toolName: string, args: any, mainRl?: readline.Interface | null, caution?: string) => Promise<boolean>;
   askLocked: (toolName: string, args: any, mainRl?: readline.Interface | null, caution?: string) => Promise<boolean>;
+  /** One-shot confirmation that ALWAYS asks: no permissionCache lookup, no
+   *  mode/cache auto-allow, no `[a]`/`[A]` offer, never cached. Used for the
+   *  protected-delete tier (issue #76 review), where a session-wide grant or an
+   *  earlier "always this tool" must not silently cover the next target. */
+  askExplicit: (toolName: string, args: unknown, mainRl?: readline.Interface | null, note?: string) => Promise<boolean>;
+  askExplicitLocked: (toolName: string, args: unknown, mainRl?: readline.Interface | null, note?: string) => Promise<boolean>;
 }
 
 export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAsker {
@@ -91,7 +97,13 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
     grantJitToken("session", "*", reason, allToolsGrantScope(toolName, excludedKeys));
   }
 
-  async function ask(toolName: string, args: any, mainRl: readline.Interface | null = null, caution?: string): Promise<boolean> {
+  async function ask(
+    toolName: string,
+    args: any,
+    mainRl: readline.Interface | null = null,
+    caution?: string,
+    opts: { forceExplicit?: boolean; note?: string } = {},
+  ): Promise<boolean> {
     const cautionPolicy = caution ? getCautionPolicy(state.services.config?.security?.cautionPolicy) : null;
     if (caution) {
       if (cautionPolicy === "block") {
@@ -102,7 +114,9 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
     }
     // v1.6 default: caution commands require an explicit current approval even when
     // the permission mode/cache would auto-allow. `warn` keeps the old advisory flow.
-    const explicitOnly = cautionPolicy === "confirm";
+    // `forceExplicit` is the protected-delete channel: same one-shot shape, but it
+    // does not depend on the caution policy at all.
+    const explicitOnly = opts.forceExplicit === true || cautionPolicy === "confirm";
     const protectedTool = isSessionAllExcluded(toolName);
     if (!explicitOnly) {
       const key = `${toolName}:${JSON.stringify(args).slice(0, 80)}`;
@@ -186,9 +200,12 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
     mainRl.pause();
     return new Promise((resolve) => {
       const shortName = shortToolName(toolName);
+      if (opts.note) ln(`  ${A.y}${opts.note}${A.R}`);
       ln(`\n  ${A.y}⚠ Allow${A.R} ${A.w}${shortName}${A.R}? ${A.D}${JSON.stringify(args).slice(0, 80)}${A.R}`);
       stdout.write(explicitOnly
-        ? `  ${A.y}[y]${A.R}es (this once; caution always confirms) / ${A.r}[n]${A.R}o: `
+        ? opts.forceExplicit
+          ? `  ${A.y}[y]${A.R}es (this once; never cached, not covered by [a]/[A] or a session grant) / ${A.r}[n]${A.R}o: `
+          : `  ${A.y}[y]${A.R}es (this once; caution always confirms) / ${A.r}[n]${A.R}o: `
         : protectedTool
           // write/edit/rm/bash: no "all other tools" offer — that grant spares them anyway.
           ? `  ${A.y}[y]${A.R}es / ${A.g}[a]${A.R}lways this tool（仅此工具；[A] 的授权不含本工具） / ${A.r}[n]${A.R}o: `
@@ -267,5 +284,17 @@ export function createPermissionAsker(deps: PermissionAskerDeps): PermissionAske
     return run;
   }
 
-  return { ask, askLocked };
+  /** Protected-delete confirmation: always asks, never consults or writes the
+   *  session cache, and the prompt offers [y]/[n] only (issue #76 review). */
+  function askExplicit(toolName: string, args: unknown, mainRl: readline.Interface | null = null, note?: string): Promise<boolean> {
+    return ask(toolName, args, mainRl, undefined, { forceExplicit: true, note });
+  }
+
+  function askExplicitLocked(toolName: string, args: unknown, mainRl: readline.Interface | null = null, note?: string): Promise<boolean> {
+    const run = state._permChain.then(() => askExplicit(toolName, args, mainRl, note));
+    state._permChain = run.then(() => {}, (e) => { reportError("security.permission-ask", e); });
+    return run;
+  }
+
+  return { ask, askLocked, askExplicit, askExplicitLocked };
 }

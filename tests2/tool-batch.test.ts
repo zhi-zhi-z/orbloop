@@ -28,6 +28,7 @@ function baseInput(overrides: Record<string, any> = {}): any {
     tools: [] as any[],
     permissionAsked: [] as string[],
     lockedAsked: [] as string[],
+    protectedAsked: [] as Array<[string, any]>,
     verifyFail: [] as any[],
     verifyPass: [] as any[],
     logLines: [] as string[],
@@ -65,6 +66,10 @@ function baseInput(overrides: Record<string, any> = {}): any {
     askPermissionLocked: async (toolName: string) => {
       state.lockedAsked.push(toolName);
       return true;
+    },
+    askProtectedDelete: async (path: string, verdict: any) => {
+      state.protectedAsked.push([path, verdict]);
+      return overrides.allowProtectedDelete ?? false;
     },
     printInBox: (fqn: string) => { state.boxesIn.push(fqn); state.order.push(`in:${fqn}`); },
     printOutBox: (fqn: string) => { state.boxesOut.push(fqn); state.order.push(`out:${fqn}`); },
@@ -390,5 +395,89 @@ test("mv commands take a before/after snapshot: source delete emitted, including
     _resetSecurityPathsConfigForTest();
     rmSync(ws, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Issue #76 review — protected deletes: ONE confirmation, never cached,
+// never covered by [a]/[A], and hard-deny targets ask nothing at all.
+// ---------------------------------------------------------------------------
+
+const RM_REGISTRY = { resolve: (fqn: string) => ({ fqn, dangerous: fqn === "orbloop:rm" }) };
+
+test("protected delete: rm node_modules asks exactly ONE explicit question and then executes", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "ouro-batch-del-"));
+  setSecurityPathsConfig({ workspaceRoot: ws });
+  const nm = join(ws, "node_modules");
+  mkdirSync(join(nm, "pkg"), { recursive: true });
+  try {
+    let hookCalls = 0;
+    const { input, state } = baseInput({
+      registry: RM_REGISTRY,
+      toolCalls: [{ id: "rm-nm", name: "orbloop:rm", args: { path: nm, recursive: true } }],
+      allowProtectedDelete: true,
+      toolExecutor: {
+        execute: async (fqn: string, args: any, ctx: any) => {
+          state.tools.push([fqn, args]);
+          hookCalls++;
+          const ok = await ctx.onProtectedDelete(args.path);
+          return ok ? { success: true, output: "Deleted" } : { success: false, output: "", error: "denied" };
+        },
+      },
+    });
+    const res = await runToolBatch(input);
+    assert.deepEqual(state.permissionAsked, [], "no separate generic rm prompt — the confirmation replaces it");
+    assert.equal(state.protectedAsked.length, 1, "exactly one question for one delete");
+    assert.equal(state.protectedAsked[0][0], nm, "the question names the concrete path");
+    assert.match(String(state.protectedAsked[0][1].reason), /node_modules/, "and says which protected target it is");
+    assert.equal(hookCalls, 1, "the tool consulted the hook once");
+    assert.equal(res.results[0].success, true, String(res.results[0].error || ""));
+  } finally {
+    _resetSecurityPathsConfigForTest();
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("protected delete: a declined confirmation refuses with the exit; a hard-deny target never prompts", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "ouro-batch-del2-"));
+  setSecurityPathsConfig({ workspaceRoot: ws });
+  try {
+    const declined = baseInput({
+      registry: RM_REGISTRY,
+      toolCalls: [{ id: "rm-nm", name: "orbloop:rm", args: { path: join(ws, "node_modules"), recursive: true } }],
+      allowProtectedDelete: false,
+    });
+    const resDeclined = await runToolBatch(declined.input);
+    assert.equal(declined.state.protectedAsked.length, 1, "asked once");
+    assert.deepEqual(declined.state.tools, [], "declined → the tool never runs");
+    assert.match(String(resDeclined.results[0].error || ""), /出口：/, "the refusal keeps the exit");
+
+    // `.git` and the workspace root are hard denies: no question is even worth asking.
+    for (const target of [join(ws, ".git"), ws]) {
+      const hard = baseInput({
+        registry: RM_REGISTRY,
+        toolCalls: [{ id: "rm-h", name: "orbloop:rm", args: { path: target, recursive: true } }],
+        allowProtectedDelete: true,
+      });
+      const res = await runToolBatch(hard.input);
+      assert.deepEqual(hard.state.protectedAsked, [], `no prompt for a hard-deny target: ${target}`);
+      assert.deepEqual(hard.state.permissionAsked, [], `and no generic prompt either: ${target}`);
+      assert.deepEqual(hard.state.tools, [], `hard-deny target never executes: ${target}`);
+      assert.match(String(res.results[0].error || ""), /出口：/, `hard-deny keeps the exit: ${target}`);
+    }
+
+    // An ordinary subdirectory still takes the normal dangerous-tool prompt.
+    mkdirSync(join(ws, "dist"), { recursive: true });
+    const ordinary = baseInput({
+      registry: RM_REGISTRY,
+      toolCalls: [{ id: "rm-dist", name: "orbloop:rm", args: { path: join(ws, "dist"), recursive: true } }],
+      allowDangerous: true,
+    });
+    await runToolBatch(ordinary.input);
+    assert.deepEqual(ordinary.state.permissionAsked, ["orbloop_rm"], "ordinary delete: one normal prompt");
+    assert.deepEqual(ordinary.state.protectedAsked, [], "and no protected question");
+  } finally {
+    _resetSecurityPathsConfigForTest();
+    rmSync(ws, { recursive: true, force: true });
   }
 });

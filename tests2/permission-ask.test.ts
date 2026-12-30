@@ -346,3 +346,39 @@ test("rejecting a prompt produces no token at all (#59)", async () => {
     assert.equal(r.requested.length, 0, `keys ${keys.join("")}: no audit record`);
   }
 });
+
+test("askExplicit (protected delete): asks despite [A]/[a]/bypass cache, never writes the cache, one-shot only", async () => {
+  delete process.env.ORBLOOP_CAUTION_POLICY;
+  const { state, requested } = makeState();
+  const jit = new Map<string, any>();
+  // What a real session can already hold: an [A] session-wide grant, an [a]
+  // "always this tool" for the prompt name itself, and the bypass config mode.
+  state.permissionCache.add("*");
+  state.permissionCache.add("delete_protected_path");
+  state.permissionCache.add("orbloop_rm");
+  state.permissionMode = "bypass";
+  const before = [...state.permissionCache].sort();
+  const calls: Array<{ tool: string; args: any; explicitOnly?: boolean }> = [];
+  state.services.permissionDelegate = async (tool: string, args: any, _caution?: string, explicitOnly?: boolean) => {
+    calls.push({ tool, args, explicitOnly });
+    return "all"; // a client that offers a wider answer anyway must grant nothing wider
+  };
+  const a = createPermissionAsker(deps(state, jit)).askExplicit;
+  const path = "/ws/node_modules";
+  assert.equal(await a("delete_protected_path", { path }, null, "受保护删除目标（node_modules）"), true);
+  assert.equal(calls.length, 1, "still asks: [A]/[a]/bypass never answer this question");
+  assert.equal(calls[0].explicitOnly, true, "desktop is told explicitOnly → no all/session options");
+  assert.deepEqual(calls[0].args, { path }, "every call carries the concrete path");
+  assert.deepEqual([...state.permissionCache].sort(), before, "the asker neither writes nor clears the cache");
+  assert.equal(requested.at(-1).scope, "one-shot", "the signed token is one-shot, never session");
+  assert.equal(jit.has("*"), false, "no wildcard token from this prompt");
+
+  // Second call asks again (nothing was cached by the first).
+  assert.equal(await a("delete_protected_path", { path: "/ws/node_modules/pkg" }), true);
+  assert.equal(calls.length, 2, "the next protected delete is a new question");
+  assert.equal(calls[1].args.path, "/ws/node_modules/pkg", "with its own target");
+
+  // No delegate and no TTY → deny, never auto-allow.
+  state.services.permissionDelegate = null;
+  assert.equal(await a("delete_protected_path", { path }), false, "non-TTY denies");
+});

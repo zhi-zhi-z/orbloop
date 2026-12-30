@@ -180,6 +180,7 @@ test("工作区根与 node_modules 的删除被拒，且给出可执行出口（
   assert.equal(root.success, false, "工作区根不能整体删除");
   assert.match(String(root.error || ""), /工作区根/);
   assert.match(String(root.error || ""), /出口：/);
+  assert.match(String(root.error || ""), /删里面的具体内容/, "要清空就给「删内容」这个出口");
 
   // 这条门管的是受保护目标，不是日常清理：普通子目录照旧。
   mkdirSync(join(ws, "dist"), { recursive: true });
@@ -206,7 +207,7 @@ test("两个入口同一份清单：bash 与 rm 工具对同一目标结论一�
   const cases: Array<[string, "deny" | "needs-approval"]> = [
     [join(ws, "node_modules"), "needs-approval"],
     [join(ws, "node_modules", "pkg"), "needs-approval"],
-    [ws, "needs-approval"],
+    [ws, "deny"], // 工作区根是硬拒：批了也删不掉（rm 还要走 guardWrite）
     [join(ws, ".git"), "deny"],
     [join(ws, ".env"), "deny"],
     [join(homedir(), ".ssh", "id_rsa"), "deny"],
@@ -240,6 +241,15 @@ test("确需清理走单独审批：rm 工具拿到确认才删，bash 侧没有
   assert.equal(bashR.success, false, "bash 不许借 rm 工具的审批通道放行");
   assert.equal(bashPrompts, 0, "被拒的 bash 命令不弹第二个窗");
   assert.equal(existsSync(join(ws, "node_modules")), true);
+
+  // 工作区根是硬拒，不是「确认后可以删」：批了也删不掉（approval 不构成
+  // 绕过 guardWrite 的授权，Windows 上删 cwd 也会因句柄失败）。
+  const rootAsked: string[] = [];
+  const rootR = await rmTool.execute({ path: ws, recursive: true }, { onProtectedDelete: async (p: string) => { rootAsked.push(p); return true; } });
+  assert.equal(rootR.success, false, "工作区根不能被删，确认也不问");
+  assert.match(String(rootR.error || ""), /工作区根/);
+  assert.deepEqual(rootAsked, [], "硬拒目标不弹确认（问了也没用）");
+  assert.equal(existsSync(ws), true);
 });
 
 test("含受保护段的递归删除仍拒（并用出口说明替代做法）", async () => {

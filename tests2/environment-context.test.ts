@@ -205,7 +205,7 @@ test("block is generated from guard facts and states the permission mode", () =>
       assert.ok(b.protectedWrite.includes(".env.*"));
       assert.ok(b.protectedDelete.includes("node_modules"));
       assert.ok(b.deleteNeedsConfirmation.includes("node_modules"), "node_modules 是「要单独确认」那一档，不是静默放行");
-      assert.ok(b.deleteNeedsConfirmation.includes("workspace root"), "工作区根同理");
+      assert.equal(b.deleteNeedsConfirmation.includes("workspace root"), false, "工作区根是硬拒，不在可确认那一档");
       assert.ok(b.protectedDelete.some((r) => r.includes(".ssh")), "ssh delete root comes from the delete guard");
       assert.equal(facts.outsideWriteAutoApproved, permissionModeAutoAllow(mode, "orbloop:write") === true);
       assert.equal(b.outsideWrite.includes(`auto-approved by permission mode: ${facts.outsideWriteAutoApproved ? "yes" : "no"}`), true);
@@ -318,9 +318,11 @@ test("the block's two delete tiers match the real verdicts (issue #76)", () => {
     }
     // …and everything it lists as needing confirmation is exactly that.
     for (const name of b.deleteNeedsConfirmation) {
-      const target = name === "workspace root" ? WS : join(WS, name, "pkg");
-      assert.equal(deleteVerdict(target).kind, "needs-approval", `block says ${name} needs confirmation`);
+      assert.equal(deleteVerdict(join(WS, name, "pkg")).kind, "needs-approval", `block says ${name} needs confirmation`);
     }
+    // The workspace root is the hard-deny case the block names on the same line.
+    assert.match(field(b.raw, "protected_on_delete"), /workspace root itself/);
+    assert.equal(deleteVerdict(WS).kind, "deny", "workspace root is a hard deny, not an approvable delete");
   } finally {
     _resetSecurityPathsConfigForTest();
   }
