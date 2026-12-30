@@ -113,6 +113,12 @@ interface LoopControlState {
   groupReportCalledThisTurn: boolean;
   abortCurrent: (() => void) | null;
   toolAbortGlobal: (() => void) | null;
+  /** Fingerprint of the tool call that hit `repetitive_hard_stop` last turn. */
+  stuckToolFingerprint: string;
+  /** Turns since that stop, 0 = unknown/cleared. A stuck fingerprint stops
+   *  being treated as "the call I must block" after a couple of turns, so an
+   *  old memory never becomes a permanent tool block. */
+  stuckToolTurnsAgo: number;
   globalLoopAborted: boolean;
   mainQueryActive: boolean;
   _queryQueue: Promise<unknown>;
@@ -318,6 +324,8 @@ export function createRuntimeState(): RuntimeState {
     groupReportCalledThisTurn: false,
     abortCurrent: null,
     toolAbortGlobal: null,
+    stuckToolFingerprint: "",
+    stuckToolTurnsAgo: 0,
     globalLoopAborted: false,
     mainQueryActive: false,
     _queryQueue: Promise.resolve(),
