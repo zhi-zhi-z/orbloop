@@ -1,35 +1,33 @@
 // =============================================================================
-// Error translation — turn a raw upstream/provider failure into the three
-// things a non-technical user can act on:
+// Error translation — turn a raw upstream/provider failure into the two things
+// a non-technical user can act on:
 //
 //   what you see (one unlabeled sentence) → 原因 (why) → 下一步 (a command)
 //
-// The raw error is NEVER swallowed: it stays on an indented line underneath for
-// support/debugging. One table below is the only place each condition is worded
-// (the desktop chat text is derived from it, so the CLI and the chat window
-// cannot drift apart). Lines stay ≤ 80 terminal columns (CJK counts as 2).
+// The raw error is NEVER swallowed: it stays on an indented `原文：` line
+// underneath for support/debugging. One table below is the only place each
+// condition is worded (the desktop chat text is derived from it, so the CLI and
+// the chat window cannot drift apart). Lines stay ≤ 80 terminal columns (CJK
+// counts as 2).
+//
+// The KIND is not decided here — it comes from src/llm/error-classify.ts, the
+// same table that writes `code=…` to the transcript, so the screen can no longer
+// say 「无法归到已知类别」 while the log says `transient` (issue #79).
 //
 // Covers: 402 insufficient balance (still not retried), 401/403 bad key,
-// 404 model not found (prints the configured base URL + model name), 429 rate
-// limit (quotes the provider's retry-after seconds), DNS failure vs connection
-// refused vs timeout (three distinct causes and next steps), and a non-JSON
-// reply (endpoint is probably not OpenAI-compatible).
+// 404 model not found (prints the configured base URL + model name), 400
+// rejected request, 429 rate limit (quotes the provider's retry-after seconds),
+// DNS failure vs connection refused vs timeout vs a dropped connection (four
+// distinct causes and next steps), and a non-JSON reply (endpoint is probably
+// not OpenAI-compatible).
 // =============================================================================
 
 import { displayWidth } from "../util/text-width.js";
-
-type ModelErrorKind =
-  | "balance"
-  | "auth"
-  | "model-not-found"
-  | "rate-limited"
-  | "dns"
-  | "refused"
-  | "timeout"
-  | "invalid-json"
-  | "context"
-  | "server"
-  | "unknown";
+import {
+  classifyModelError,
+  type ModelErrorFacts,
+  type ModelErrorKind,
+} from "./error-classify.js";
 
 export interface ModelErrorContext {
   /** Configured base URL (the endpoint the request went to). */
@@ -58,14 +56,30 @@ interface Template {
   phenomenon: string;
   cause: string;
   next: string;
-  command: string;
+  /**
+   * Only set when the user really has to reconfigure something (/switch).
+   * A "run orbloop again" line is not a next step for someone already at the
+   * prompt: it throws away the session and re-runs the same failing call
+   * (issue #85).
+   */
+  command?: string;
   fatal: boolean;
   /** Extra context lines (current model / endpoint / compatible example). */
   extra?: string[];
 }
 
-const MAX_RAW_WIDTH = 76; // 4-space indent + 76 = 80 columns
+/** 4-space indent + 6 columns for `原文：` + content = 80 columns. */
+const MAX_RAW_WIDTH = 70;
 const RAW_INDENT = "    ";
+const RAW_LABEL = "原文：";
+
+/** Failures where the provider never answered — the network is the suspect. */
+const CONNECTION_KINDS: ReadonlySet<ModelErrorKind> = new Set<ModelErrorKind>([
+  "dns",
+  "refused",
+  "timeout",
+  "connection",
+]);
 
 /** Collapse to one line and cut on TERMINAL width, keeping a visible ellipsis. */
 export function oneLineRaw(error: unknown): string {
@@ -79,69 +93,13 @@ export function oneLineRaw(error: unknown): string {
   return out;
 }
 
-function statusOf(error: unknown): number {
-  const e = error as { status?: unknown; statusCode?: unknown; response?: { status?: unknown } };
-  for (const raw of [e?.status, e?.statusCode, e?.response?.status]) {
-    const n = Number(raw);
-    if (Number.isInteger(n) && n >= 100 && n <= 599) return n;
-  }
-  return 0;
-}
-
-/** `retry-after` in seconds: plain object, Headers, or response headers. */
-function retryAfterOf(error: unknown): number | undefined {
-  const sources = [
-    (error as { headers?: unknown })?.headers,
-    (error as { response?: { headers?: unknown } })?.response?.headers,
-  ];
-  for (const headers of sources) {
-    if (!headers) continue;
-    let raw: unknown;
-    const getter = (headers as { get?: unknown }).get;
-    if (typeof getter === "function") {
-      try { raw = (getter as (k: string) => unknown).call(headers, "retry-after"); } catch { raw = undefined; }
-    } else {
-      const rec = headers as Record<string, unknown>;
-      raw = rec["retry-after"] ?? rec["Retry-After"];
-    }
-    const n = Number(String(raw ?? "").trim());
-    if (Number.isFinite(n) && n > 0) return n;
-  }
-  return undefined;
-}
-
-/** Error codes anywhere in the cause/aggregate chain (undici wraps the socket error). */
-function networkCodesOf(error: unknown): string[] {
-  const codes: string[] = [];
-  const seen = new Set<unknown>();
-  const walk = (node: unknown, depth: number): void => {
-    if (!node || typeof node !== "object" || depth > 4 || seen.has(node)) return;
-    seen.add(node);
-    const rec = node as { code?: unknown; cause?: unknown; errors?: unknown };
-    if (typeof rec.code === "string") codes.push(rec.code.toUpperCase());
-    walk(rec.cause, depth + 1);
-    if (Array.isArray(rec.errors)) for (const e of rec.errors) walk(e, depth + 1);
-  };
-  walk(error, 0);
-  return codes;
-}
-
-function messageOf(error: unknown): string {
-  try {
-    return (error instanceof Error ? error.message : String(error ?? "")) || "";
-  } catch {
-    return "";
-  }
-}
-
 const TEMPLATES = {
   balance: {
     kind: "balance",
     title: "余额不足",
     phenomenon: "余额不足，这次调用没发出去（HTTP 402）",
     cause: "访问密钥（API key）背后的账户没钱了，充值前每次调用都会被拒",
-    next: "到服务商后台充值，回来重新运行",
-    command: "orbloop",
+    next: "到服务商后台充值，回到这个会话里重新发一次",
     fatal: true,
   },
   auth: {
@@ -167,8 +125,7 @@ const TEMPLATES = {
     title: "被限流",
     phenomenon: "被限流了，这次调用没发出去（HTTP 429）",
     cause: "同一把密钥短时间请求太多",
-    next: "等几十秒再运行；还失败就隔几分钟，或换一把密钥",
-    command: "orbloop",
+    next: "等几十秒再发一次；还失败就隔几分钟，或换一把密钥",
     fatal: false,
   },
   dns: {
@@ -196,9 +153,20 @@ const TEMPLATES = {
     title: "等待超时",
     phenomenon: "等待超时：到时间上限还没收到回复",
     cause: "网络太慢，或服务商在排队；不是配置写错",
-    next: "重新运行一次；连续超时就换个网络",
-    command: "orbloop",
+    next: "重新发一次；连续超时就换个网络",
     fatal: false,
+  },
+  connection: {
+    kind: "connection",
+    title: "连接中断",
+    phenomenon: "连接没建立起来：请求没送到接口（没拿到响应）",
+    cause: "网络断了、对面在握手时断开，或被代理/防火墙挡住",
+    next: "先做下面两行自检；仍失败就换网络（手机热点）再发一次",
+    fatal: false,
+    extra: [
+      "  · 自检 1：在浏览器打开上面的地址，打不开就是网络问题",
+      "  · 自检 2：浏览器能开、这里不行，就是只有浏览器走了代理",
+    ],
   },
   "invalid-json": {
     kind: "invalid-json",
@@ -215,7 +183,6 @@ const TEMPLATES = {
     phenomenon: "这次请求超出了模型一次能读完的长度",
     cause: "对话历史和文件内容太长，模型读不完",
     next: "会自动压缩历史再试；仍失败就把任务拆小",
-    command: "orbloop",
     fatal: false,
   },
   server: {
@@ -223,70 +190,57 @@ const TEMPLATES = {
     title: "服务商出错",
     phenomenon: "模型服务商内部出错了（HTTP 5xx）",
     cause: "问题在服务商那边，不是你的配置写错",
-    next: "过几分钟再运行一次",
-    command: "orbloop",
+    next: "过几分钟再发一次",
     fatal: false,
+  },
+  content: {
+    kind: "content",
+    title: "请求被拒绝",
+    phenomenon: "服务商拒绝了这次请求（HTTP 4xx）",
+    cause: "请求里有服务商不接受的字段或格式，重发同样的请求没有用",
+    next: "会自动换个做法再试一次；仍失败就把下面原文反馈",
+    fatal: false,
+  },
+  aborted: {
+    kind: "aborted",
+    title: "调用被取消",
+    phenomenon: "这次调用被取消了",
+    cause: "你中断了这次请求（Ctrl+C），没发完的部分不会再继续",
+    next: "需要的话把同样的要求再发一次",
+    fatal: true,
   },
   unknown: {
     kind: "unknown",
     title: "模型调用失败",
-    phenomenon: "调用模型失败了，原因见下面那行原文",
-    cause: "程序无法把这个错误归到已知类别",
-    next: "按原文判断；不确定就重新运行一次",
-    command: "orbloop",
+    phenomenon: "调用模型失败了，这条错误不属于已知的几类",
+    cause: "不属于认证、余额、限流、超长、DNS、拒绝连接、超时中的任何一类",
+    next: "先按下面两行自检；仍失败就把原文反馈给维护者",
     fatal: false,
+    extra: [
+      "  · 自检 1：在浏览器打开上面的地址，打不开就是网络问题",
+      "  · 自检 2：浏览器能开、这里不行，就是只有浏览器走了代理",
+    ],
   },
 } satisfies Record<ModelErrorKind, Template>;
-
-function pickKind(error: unknown): ModelErrorKind {
-  const status = statusOf(error);
-  if (status === 402) return "balance";
-  if (status === 401 || status === 403) return "auth";
-  if (status === 404) return "model-not-found";
-  if (status === 429) return "rate-limited";
-  if (status === 413) return "context";
-  if (status >= 500 && status <= 599) return "server";
-
-  const codes = networkCodesOf(error);
-  if (codes.includes("ENOTFOUND") || codes.includes("EAI_AGAIN")) return "dns";
-  if (codes.includes("ECONNREFUSED")) return "refused";
-  if (codes.includes("ETIMEDOUT") || codes.includes("ESOCKETTIMEDOUT") || codes.includes("UND_ERR_CONNECT_TIMEOUT")) return "timeout";
-
-  const msg = messageOf(error);
-  const lower = msg.toLowerCase();
-  // A non-JSON body: the SDK/JSON parser threw, or the body starts with markup.
-  if (
-    error instanceof SyntaxError ||
-    /unexpected token|is not valid json|unexpected end of json|json\.parse/i.test(msg) ||
-    /<!doctype|<html/i.test(msg)
-  ) {
-    return "invalid-json";
-  }
-  if (status === 400) return "unknown";
-  if (lower.includes("insufficient") || msg.includes("余额")) return "balance";
-  if (lower.includes("invalid api key") || lower.includes("authentication") || lower.includes("unauthorized")) return "auth";
-  if (status === 402) return "balance";
-  if (lower.includes("rate limit") || lower.includes("too many requests")) return "rate-limited";
-  if (lower.includes("context length") || lower.includes("maximum context") || lower.includes("context too long")) return "context";
-  if (lower.includes("timeout") || lower.includes("timed out")) return "timeout";
-  if (codes.length > 0 && (lower.includes("fetch failed") || lower.includes("network"))) return "refused";
-  if (lower.includes("fetch failed") || lower.includes("network")) return "dns";
-  return "unknown";
-}
 
 function modelContextLines(ctx: ModelErrorContext | undefined, kind: ModelErrorKind): string[] {
   const out: string[] = [];
   const model = String(ctx?.model ?? "").trim();
   const baseUrl = String(ctx?.baseUrl ?? "").trim();
-  if (kind === "model-not-found") {
-    if (model) out.push(`  · 当前模型：${model}`);
-    if (baseUrl) out.push(`  · 当前接口地址：${baseUrl}`);
-  } else if ((kind === "dns" || kind === "refused" || kind === "invalid-json") && baseUrl) {
-    out.push(`  · 当前接口地址：${baseUrl}`);
-  } else if ((kind === "auth" || kind === "balance") && baseUrl) {
-    out.push(`  · 当前接口地址：${baseUrl}`);
-  }
+  if (kind === "model-not-found" && model) out.push(`  · 当前模型：${model}`);
+  // Connection failures and unclassified ones must name the endpoint they tried
+  // (issue #80): without it the user has nothing to check and nothing to change.
+  const wantsEndpoint = kind === "model-not-found" || kind === "invalid-json"
+    || kind === "auth" || kind === "balance" || kind === "unknown"
+    || CONNECTION_KINDS.has(kind);
+  if (wantsEndpoint && baseUrl) out.push(`  · 当前接口地址：${baseUrl}`);
   if (kind === "invalid-json") out.push("  · 兼容示例：https://api.deepseek.com/v1");
+  // This build reads no system proxy settings, so a proxy-only network cannot
+  // work — say so instead of offering a step that has no effect. (Proxy support
+  // is tracked separately; see the PR body.)
+  if (CONNECTION_KINDS.has(kind) || kind === "unknown") {
+    out.push("  · 本版本不读系统代理：只有代理能联网时，请换能直连的网络");
+  }
   return out;
 }
 
@@ -296,16 +250,25 @@ function modelContextLines(ctx: ModelErrorContext | undefined, kind: ModelErrorK
  * can name exactly which two values to fix.
  */
 export function explainModelError(error: unknown, ctx: ModelErrorContext = {}): ErrorGuidance {
-  const kind = pickKind(error);
+  return guidanceFromFacts(classifyModelError(error), error, ctx);
+}
+
+/** Same block, for callers that already classified the failure. */
+export function guidanceFromFacts(
+  facts: ModelErrorFacts,
+  error: unknown,
+  ctx: ModelErrorContext = {},
+): ErrorGuidance {
+  const kind = facts.kind;
   const template: Template = TEMPLATES[kind];
-  const retryAfterSeconds = kind === "rate-limited" ? retryAfterOf(error) : undefined;
+  const retryAfterSeconds = kind === "rate-limited" ? facts.retryAfterSeconds : undefined;
   // 429 is the one case where the wait belongs in both the cause and the step:
   // how long to wait, and what to do once that wait is over.
   const cause = retryAfterSeconds
     ? `${template.cause}；服务商要求先等 ${retryAfterSeconds} 秒`
     : template.cause;
   const next = retryAfterSeconds
-    ? `等满 ${retryAfterSeconds} 秒再运行；还失败就隔几分钟，或换一把密钥`
+    ? `等满 ${retryAfterSeconds} 秒再发一次；还失败就隔几分钟，或换一把密钥`
     : template.next;
   const lines = [
     `  ✕ ${template.phenomenon}`,
@@ -313,10 +276,10 @@ export function explainModelError(error: unknown, ctx: ModelErrorContext = {}): 
     ...modelContextLines(ctx, kind),
     ...(template.extra ?? []),
     `  · 下一步：${next}`,
-    `  → ${template.command}`,
-    `${RAW_INDENT}${oneLineRaw(error)}`,
+    ...(template.command ? [`  → ${template.command}`] : []),
+    `${RAW_INDENT}${RAW_LABEL}${oneLineRaw(error)}`,
   ];
-  const chatText = `${template.phenomenon}。${next}：${template.command}`;
+  const chatText = `${template.phenomenon}。${next}${template.command ? `：${template.command}` : ""}`;
   return {
     kind,
     title: template.title,

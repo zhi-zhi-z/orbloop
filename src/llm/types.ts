@@ -136,18 +136,18 @@ interface ParsedToolCall {
 
 // ---- Error Classification ---------------------------------------------------
 
-type LlmErrorKind =
-  | "transient"      // retryable: 429, 5xx, network
-  | "context"        // 413, context too long → trigger compression
-  | "content"        // 400, content filter → log + display
-  | "auth"           // 401/403 → fatal
-  | "balance"        // 402 / insufficient funds → surface + never retry
-  | "timeout";       // no chunks received
+// The verdict comes from ONE table (src/llm/error-classify.ts): the same kind is
+// written to the transcript as `code=…` and rendered on screen, so the two can
+// no longer disagree about one failure (issue #79).
+import type { ModelErrorKind } from "./error-classify.js";
 
 export interface LlmError {
-  kind: LlmErrorKind;
+  kind: ModelErrorKind;
   message: string;
   statusCode?: number;
+  /** True when re-sending the SAME request can plausibly succeed. */
   retryable: boolean;
+  /** Recovery attempts this class may spend (retry policy, issue #86). */
+  retryBudget: number;
   raw?: unknown;
 }

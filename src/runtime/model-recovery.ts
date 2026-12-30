@@ -5,11 +5,22 @@ import { reportError } from "../util/error-report.js";
 // rollback / exponential backoff / strategy-switch messages and persists the
 // final failure memory. Callers pass all UI/logging/persistence side effects.
 //
-// User-facing copy comes from ONE place — src/llm/error-guidance.ts — so the
-// CLI, the desktop chat bubble and the retry progress line can never describe
-// the same failure in two different ways.
-import { classifyError } from "../llm/retry.js";
-import { explainModelError, type ModelErrorContext } from "../llm/error-guidance.js";
+// Three invariants this file exists to keep (issues #79 / #81 / #86):
+//  1. the verdict comes from ONE classifier (src/llm/error-classify.ts), so the
+//     transcript `code=…` and the screen copy always agree;
+//  2. there is ONE retry counter, printed as `第 n/N 次` with the same N in the
+//     closing line — no second "第 N 次" numbering for failures;
+//  3. a transient/network failure is never written to long-term memory.
+import {
+  classifyModelError,
+  resendableKind,
+  retryBudgetOf,
+  retryDelayMs,
+  DEFAULT_RETRY_POLICY,
+  type ModelErrorKind,
+  type RetryPolicy,
+} from "../llm/error-classify.js";
+import { guidanceFromFacts, type ModelErrorContext } from "../llm/error-guidance.js";
 import { slicePairSafe } from "../llm/sanitize.js";
 
 export interface ModelRecoveryInput {
@@ -25,12 +36,19 @@ export interface ModelRecoveryInput {
   logEvent: (type: string, payload: any) => void;
   errToChat: (text: string) => void;
   telemetry: { recordError: (rootCause: string) => void };
-  memoryStorage?: { write: (entry: any) => any; flushToDisk?: () => void } | null;
+  /** `recent` is only used to keep the same failure out of memory twice. */
+  memoryStorage?: {
+    write: (entry: any) => any;
+    flushToDisk?: () => void;
+    recent?: (limit: number) => Array<{ fact?: string }>;
+  } | null;
   sessionId: string;
   /** Push a [RECOVERY] user message (strips dangling tool_calls first, same as repl). */
   pushRecoveryMessage: (content: string) => void;
   /** Endpoint/model actually used, so a 404 hint can name what to change. */
   modelContext?: ModelErrorContext;
+  /** Retry budgets; defaults are D1 of #89. */
+  retryPolicy?: Partial<RetryPolicy>;
   /** Test seam for backoff. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -43,51 +61,101 @@ export interface ModelRecoveryResult {
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Failures that are worth remembering: they describe something the user (or the
+ * next session) can act on. Network blips, 429s, 5xx and unclassified errors are
+ * deliberately absent — retrying the same call is the fix, writing a memory that
+ * says "Avoid: Transient provider error" only bloats the next prompt (issue #81).
+ */
+const DURABLE_KINDS: ReadonlySet<ModelErrorKind> = new Set<ModelErrorKind>([
+  "auth",
+  "balance",
+  "model-not-found",
+  "invalid-json",
+  "context",
+  "content",
+]);
+
+function rootCauseOf(kind: ModelErrorKind): string {
+  if (kind === "context") return "Context overflow";
+  if (kind === "auth") return "Authentication failed";
+  if (kind === "balance") return "Insufficient balance";
+  if (resendableKind(kind)) return "Transient provider error";
+  if (kind === "model-not-found") return "Model not found";
+  return "Message format error";
+}
+
+/** Concrete fact (endpoint + model + raw text), never a bare "Avoid: …". */
+function memoryFactOf(title: string, raw: string, ctx: ModelErrorContext | undefined): string {
+  const where = [ctx?.model, ctx?.baseUrl]
+    .map((v) => String(v ?? "").trim())
+    .filter(Boolean)
+    .join(" @ ");
+  const detail = raw.replace(/\s+/g, " ").trim().slice(0, 80);
+  return `模型调用失败（${title}）${where ? ` ${where}` : ""} — 原文：${detail || "(无原文)"}`;
+}
+
+/** True when the same fact is already in memory — memory is a set, not a log. */
+function alreadyRemembered(store: ModelRecoveryInput["memoryStorage"], fact: string): boolean {
+  if (!store?.recent) return false;
+  try {
+    return store.recent(50).some((m) => String(m?.fact ?? "") === fact);
+  } catch (err) {
+    reportError("runtime.model-recovery", err);
+    return false;
+  }
+}
+
 export async function recoverFromModelError(input: ModelRecoveryInput): Promise<ModelRecoveryResult> {
   const { error: e, messages, colors: A, log: ln } = input;
   let recoveryAttempts = input.recoveryAttempts;
-  const cls = classifyError(e);
-  const errMsg = cls.message || e?.message || String(e);
-  const guidance = explainModelError(e, input.modelContext);
+  const facts = classifyModelError(e);
+  const policy: RetryPolicy = { ...DEFAULT_RETRY_POLICY, ...(input.retryPolicy ?? {}) };
+  const budget = retryBudgetOf(facts.kind, policy);
+  const guidance = guidanceFromFacts(facts, e, input.modelContext);
+  const errMsg = facts.message || String(e);
+
+  // A user interrupt is not a provider failure: no block, no retry, no memory.
+  if (facts.kind === "aborted") return { action: "break", recoveryAttempts };
+
   // The full explanation block (what you see / 原因 / 下一步) is printed once per
-  // failure streak: repeating it on every backoff attempt is noise, and the same
-  // sentence twice is a bug.
-  // Fatal kinds always get the block — they end the turn immediately, so there
-  // is nothing to repeat.
+  // failure streak: repeating it on every retry attempt is noise, and the same
+  // sentence twice is a bug. Fatal kinds always get it — they end the turn
+  // immediately, so there is nothing to repeat.
   if (recoveryAttempts === 0 || guidance.fatal) {
     for (const line of guidance.lines) ln(line);
   } else {
-    ln(`  ${A.y}⟳ ${guidance.title}（第 ${recoveryAttempts + 1} 次）${A.r}`);
+    // Deliberately unnumbered: the only count the user sees is the retry one
+    // printed right before each wait (issue #86).
+    ln(`  ${A.y}⟳ ${guidance.title}${A.r}`);
   }
-  input.logEvent("SYSTEM_ERROR", { code: cls.kind, message: errMsg.slice(0, 200), recoverable: cls.retryable });
+  input.logEvent("SYSTEM_ERROR", { code: facts.kind, message: errMsg.slice(0, 200), recoverable: budget > 0 });
 
-  // ---- Error root cause analysis (via classifyError) ----
-  const isCtx = cls.kind === "context" || errMsg.toLowerCase().includes("context") || errMsg.includes("413");
-  const isAuth = cls.kind === "auth";
-  const isBalance = cls.kind === "balance";
-  const isTransient = cls.kind === "transient";
-  const rootCause = isCtx ? "Context overflow" : isAuth ? "Authentication failed" : isBalance ? "Insufficient balance" : isTransient ? "Transient provider error" : "Message format error";
+  const rootCause = rootCauseOf(facts.kind);
   input.failedStrategies.push(rootCause.slice(0, 60));
 
   // Auth failure → fatal, tell the user how to fix it.
-  if (isAuth) {
+  if (facts.kind === "auth") {
     input.errToChat(guidance.chatText);
     return { action: "break", recoveryAttempts };
   }
 
   // Balance exhausted → fatal (no retry; money won't reappear during backoff).
-  if (isBalance) {
+  if (facts.kind === "balance") {
     input.errToChat(guidance.chatText);
     return { action: "break", recoveryAttempts };
   }
 
   // ---- Recovery: analyze + switch strategy + rollback ----
-  if (recoveryAttempts < 3) {
+  if (recoveryAttempts < budget) {
     recoveryAttempts++;
-    // Context overflow → rollback + compress.
-    if (isCtx) {
-      input.logEvent("LLM_INVALID_REQUEST", { kind: "context", statusCode: cls.statusCode, message: errMsg.slice(0, 200), retryable: false });
-      ln(`  ${A.y}⟳ 上下文超出上限 — 回滚并压缩后重试...${A.r}`);
+    // 413 → rollback + compress. This is not a re-send: the request changes
+    // before it is issued again, which is why it has its own budget (D1: a 413
+    // must never be retried unchanged).
+    if (facts.kind === "context") {
+      input.logEvent("LLM_INVALID_REQUEST", { kind: facts.kind, statusCode: facts.status || undefined, message: errMsg.slice(0, 200), retryable: false });
+      ln(`  ${A.y}⟳ 正在重试（第 ${recoveryAttempts}/${budget} 次，原因：${guidance.title}）${A.r}`);
+      ln(`  ${A.y}· 回滚并压缩后再发一次${A.r}`);
       if (input.turnCheckpoint.length > 0) {
         messages.length = 0;
         messages.push(...input.turnCheckpoint.slice(-20));
@@ -97,27 +165,39 @@ export async function recoverFromModelError(input: ModelRecoveryInput): Promise<
       }
       return { action: "continue", recoveryAttempts, delayMs: 0 };
     }
-    // Transient (5xx/429/network) → exponential backoff 1s → 2s → 4s.
-    if (isTransient) {
-      const delay = 1000 * Math.pow(2, recoveryAttempts - 1);
-      ln(`  ${A.y}⟳ ${(delay / 1000).toFixed(1)} 秒后自动重试（第 ${recoveryAttempts}/3 次）${A.r}`);
+    // Transport (no response) and 429/5xx (answered, come back later) → wait,
+    // then re-send. Waits come from the shared policy: 1s → 2s, capped at 30s,
+    // and a 429 `retry-after` is honoured when it asks for longer.
+    if (resendableKind(facts.kind)) {
+      const delay = retryDelayMs(facts.kind, recoveryAttempts, {
+        policy,
+        ...(facts.retryAfterSeconds ? { retryAfterSeconds: facts.retryAfterSeconds } : {}),
+      });
+      ln(`  ${A.y}⟳ 正在重试（第 ${recoveryAttempts}/${budget} 次，原因：${guidance.title}）${A.r}`);
       await (input.sleep ?? defaultSleep)(delay);
       return { action: "continue", recoveryAttempts, delayMs: delay };
     }
-    // Content/format errors → inject analysis prompt to force strategy switch.
-    input.logEvent("LLM_INVALID_REQUEST", { kind: cls.kind, statusCode: cls.statusCode, message: errMsg.slice(0, 200), retryable: cls.retryable });
-    ln(`  ${A.y}⟳ 换个做法重试（第 ${recoveryAttempts}/3 次）${A.r}`);
+    // 400/protocol rejection → change the request shape instead of re-sending it.
+    input.logEvent("LLM_INVALID_REQUEST", { kind: facts.kind, statusCode: facts.status || undefined, message: errMsg.slice(0, 200), retryable: false });
+    ln(`  ${A.y}⟳ 正在重试（第 ${recoveryAttempts}/${budget} 次，原因：${guidance.title}，换个做法）${A.r}`);
     input.pushRecoveryMessage(`[RECOVERY] Error: ${rootCause}. Failed strategies so far: ${input.failedStrategies.join(" | ")}. Analyze the root cause and use a DIFFERENT approach.`);
     return { action: "continue", recoveryAttempts, delayMs: 0 };
   }
 
-  // Max recoveries → persist failure memory.
-  ln(`  ${A.r}✕ 已经重试 ${recoveryAttempts} 次仍然失败${A.r}`);
+  // Budget exhausted (or this class never retries at all).
+  if (budget > 0) ln(`  ${A.r}✕ ${budget} 次重试都失败${A.r}`);
+  else ln(`  ${A.r}✕ 这类错误不自动重试${A.r}`);
   input.telemetry.recordError(rootCause);
-  input.errToChat(`模型调用失败、重试后仍无效：${rootCause}（${errMsg.slice(0,160)}）。`);
-  try {
-    input.memoryStorage?.write({ fact: `Avoid: ${rootCause}`, category: "correction", scope: `project:${input.sessionId}`, source: { agentId: "coordinator", sessionId: input.sessionId }, confidence: "auto_high" } as any);
-    input.memoryStorage?.flushToDisk?.();
-  } catch  (__orbloopErr) { reportError("runtime.model-recovery", __orbloopErr);  /* memory persistence must not mask the original failure */ }
+  const tail = budget > 0 ? `、${budget} 次重试后仍无效` : "（这类错误不自动重试）";
+  input.errToChat(`模型调用失败${tail}：${rootCause}（${errMsg.slice(0, 160)}）。`);
+  if (DURABLE_KINDS.has(facts.kind)) {
+    try {
+      const fact = memoryFactOf(guidance.title, errMsg, input.modelContext);
+      if (!alreadyRemembered(input.memoryStorage, fact)) {
+        input.memoryStorage?.write({ fact, category: "correction", scope: `project:${input.sessionId}`, source: { agentId: "coordinator", sessionId: input.sessionId }, confidence: "auto_high" } as any);
+        input.memoryStorage?.flushToDisk?.();
+      }
+    } catch (__orbloopErr) { reportError("runtime.model-recovery", __orbloopErr);  /* memory persistence must not mask the original failure */ }
+  }
   return { action: "break", recoveryAttempts };
 }

@@ -274,7 +274,7 @@ test("queryLoop: classifies a 400 error, rolls back, and retries", async () => {
   assert.ok(out.includes("recovered"), `got: ${out}`);
 });
 
-test("queryLoop: exits after repeated recoveries, writing failure memory", async () => {
+test("queryLoop: a rejected 400 gets one strategy switch, then stops and remembers a concrete fact", async () => {
   seam.resetHistory();
   let calls = 0;
   const written: any[] = [];
@@ -291,8 +291,14 @@ test("queryLoop: exits after repeated recoveries, writing failure memory", async
   });
 
   const out = await seam.queryLoop("do it");
-  assert.ok(calls >= 3, `recovery attempts should exhaust (calls=${calls})`);
-  assert.ok(written.some((m) => m.fact?.startsWith("Avoid:")), "failure memory persisted");
+  // D1: a 400 is never re-sent unchanged — one prompt-shape switch, then stop.
+  assert.strictEqual(calls, 2, `one strategy switch, then stop (calls=${calls})`);
+  // #81: what is remembered is the concrete failure, never `Avoid: <class>`.
+  assert.ok(written.length >= 1, "failure memory persisted");
+  const fact: string = written[0].fact;
+  assert.ok(!fact.startsWith("Avoid:"), `no placeholder fact: ${fact}`);
+  assert.match(fact, /请求被拒绝/, `the fact names the failure class: ${fact}`);
+  assert.match(fact, /content filter violation/, `the fact keeps the raw text: ${fact}`);
   assert.strictEqual(out, "");
 });
 

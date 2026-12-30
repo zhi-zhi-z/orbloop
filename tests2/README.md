@@ -1,6 +1,6 @@
 # tests2 — 运行时不变量的回归层
 
-> 2026-12-30 状态：`tests2` **847 条：847 通过 / 0 跳过 / 0 失败**；
+> 2026-12-30 状态：`tests2` **886 条：886 通过 / 0 跳过 / 0 失败**；
 > `tests/` **15/15 通过**；`desktop/tests` **10/10 通过**（8 条真实 engine 子进程 + 2 条静态 spec/renderer 检查）；`tsc --noEmit` 通过；`test:soak` 通过；`npm run test:coverage`（含 per-module gates + raw CJS/ESM guard）与 `npm run test:mutation` 通过；验收标准见 [../docs/stability-acceptance-2026-12-26.md](../docs/stability-acceptance-2026-12-26.md)。
 
 ## 为什么这样组织
@@ -133,7 +133,7 @@
 |---|---|---|
 | `openai-provider.test.ts` | 🔵 | SSE 分片重组、并行 tool call 累积、usage/cache 字段归一化、`thinking` 四态、401 分类 |
 | `abort-signal.test.ts` | 🟢 | provider 把 signal 传给 SDK 请求选项；abort 中止流且不重试；queryLoop 对抛错/正常结束两种 abort 都停止、不继续；真实本地 SSE 流被 SDK 取消 |
-| `retry.test.ts` | 🔵 | 错误分类、1s/2s/4s 退避、不可重试短路、用户 abort |
+| `retry.test.ts` | 🔵 | 统一错误分类（`Connection error.`/`socket hang up`/undici AggregateError/超时/DNS 同一张表）、D1 预算（传输层 1 次、429/5xx 2 次、其余 0 次）、1s/2s 退避、30s 单次上限、`retry-after` 取大值、不可重试短路、用户 abort |
 | `config-loader.test.ts` | 🔵 | 四层配置合并、环境变量别名、坏 YAML 跳过、路径一致 |
 | `provider-factory.test.ts` | 🟢 | v1.25.10：无可用 key 的 provider 不创建、legacy 无 key 不伪造、`isNoProviderError` 精确匹配；v1.25.10 gate 修复后补 `missingProviderKeyEnvs()`（只报配置里的 `${ENV}`，不把 providers:[] 当缺 key） |
 | `startup-guidance.test.ts` | 🟢 | v1.25.9：当前工作区行、危险目录警告不阻塞、非 TTY 提示、缺 key/缺 provider 三段提示、80 列；v1.25.10：缺服务商门可达、模板 baseUrl/模型占位；gate 修复后补 OpenAI-only 配置无需 DEEPSEEK_API_KEY 即可启动、缺 OPENAI_API_KEY 时提示指向实际 env；v1.25.14：banner 只有两行（版本弱化在品牌名后）、状态行 `当前工作区：<中间省略>·供应商·模型` 不含权限模式、`shortenPath` 保留最后一级、三档字形检测（unicode/compat/ascii 由程序判断）、`ORBLOOP_NO_BANNER`、恰好一行「试试」按目录形态三选一、更新提示只挂在 idle 状态栏 |
@@ -197,7 +197,7 @@
 | `engine-protocol-e2e.test.ts` | 🟢 | v1.23.0：真实 engine.ts 子进程 JSONL 协议——config/session/workspace/preview/files/groups/kb/skills/workflows/query/checkpoint/fork/translate/git/config_set/clear/errors + 干净退出 |
 | `engine-api.test.ts` | 🟢 | v1.21.0：10 条真实集成测试——workspace set/get、checkpoint/rewind、clearHistory、fork、memory CRUD、workflow、preview、translate、JIT/instances/task tree |
 | `caution-policy.test.ts` | 🟢 | v1.6.0：caution 模式（普通重定向 safe；publish/docker rm/rm -rf/git clean/branch -D caution）；默认 confirm、env 覆盖；bypass 下 confirm 不自动放行、warn 兼容、block 硬拒 |
-| `model-recovery.test.ts` | 🟢 | v1.7.0 Phase 7：auth/balance 致命；transient 1s→2s→4s 退避 + 最多 3 次 + 失败记忆；context 回滚压缩；content 策略切换消息 |
+| `model-recovery.test.ts` | 🟢 | v1.7.0 Phase 7：auth/balance 致命；#86 单一计数（`正在重试（第 n/N 次，原因：…）` 与收尾同一分母，不再出现第二套「第 N 次」）；#89 D1 预算（传输层 1 次、429/5xx 2 次、配置类 0 次）；context 回滚压缩；content 策略切换消息；#81 瞬态失败不写记忆、可行动失败写具体事实并按 fact 去重；用户 abort 不解释不记忆 |
 | `slash-commands.test.ts` | 🟢 | Phase 6 slash 域模块：help/memory/skills/sessions/tasks/history/instances/groups/send/sandbox/metrics/diff/debug/recipe/workflow fallback/unknown 建议 |
 | `security-seams.test.ts` | 🟢 | 安全缝：每轮仅 1 条 USER_INPUT；junction/symlink realpath 守卫；`.git/.orbloop/.claude/.env` 保护与 rm 大小写；git/search/grep/find 无 shell 注入；密钥 env 剥离与输出脱敏；GBK TextDecoder |
 | `turn-limits.test.ts` | 🟢 | 硬步数/墙钟/token 上限；换工具循环也会停；runModelCall 显式 timeout 中止 provider signal；v1.25.15：停止原因带 `at step N/M`、pre/post 两种时机分口径（`post` 点名未执行的工具）、steps / LLM 回复 / 工具调用三计数（只在两者不等时追加定义串）、`TURN_LIMIT_EXCEEDED` 带 `llmCalls`/`toolCalls`/`pendingToolCalls`/`phase`；停止提示在**终端**与桌面通道（`errToChat`）是同一串文案（pre/post 各一条，逐字比对，含英文原因串与步数分母），另有一条**完全不设 engine sink**、只捕获 stdout 的断言，防止终端输出再退回 `errToChat` 的条件里 |
@@ -327,7 +327,7 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：Windows **847 / 847 pass / 0 skip / 0 fail**（2026-12-30；v1.25.15 + #59/#97/#98 本机实测）；Linux 由 CI job 实测（v1.25.12 基线为 676/679 pass + 3 条平台条件跳过：2 条 Windows-only console、1 条 system layer path 为 `/etc`；v1.25.13 / v1.25.14 / v1.25.15 新增用例全部跨平台，无 Windows-only 断言）。
+- `tests2`：Windows **886 / 886 pass / 0 skip / 0 fail**（2026-12-30；v1.25.15 + #59/#97/#98/#79/#80/#81/#85/#86 本机实测）；Linux 由 CI job 实测（v1.25.12 基线为 676/679 pass + 3 条平台条件跳过：2 条 Windows-only console、1 条 system layer path 为 `/etc`；v1.25.13 / v1.25.14 / v1.25.15 新增用例全部跨平台，无 Windows-only 断言）。
 - `desktop/tests`：**10 / 10 pass**（8 条真实 engine 子进程 + 2 条静态检查；不进入 `tests2`/c8 计数；CI Windows+Linux 跑 `npm run test:desktop`，Electron GUI 不跑）。
 - `tests`：**15 / 15 pass**（删除 `tests/assembler.test.ts` 后）。
 - `test:soak`：默认 120 轮 + 20 个 3 成员 group cycles（=60 turns）通过；实测 loop 20/60/120/500 轮、group 5/20 cycles（CI 60+20 cycles、nightly 500+50 cycles）；120 轮含 transcript 822 行/318KB 且 resume 480 msgs；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。
