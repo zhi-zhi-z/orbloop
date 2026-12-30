@@ -214,6 +214,9 @@ interface RuntimeServices {
   bashSandbox: BashSandbox | null;
   virtualFS: VirtualFileSystem | null;
   compactionCache: CompactionCache | null;
+  /** Issue #3: a user message typed while a turn is running is parked here
+   *  and surfaced to the model before its next call. */
+  userInterrupt: import("./user-interrupt.js").UserInterruptState;
 }
 
 /** Services that bootstrap() guarantees before any query/slash/tool execution. */
@@ -221,7 +224,7 @@ interface ReadyRuntimeServices extends Omit<RuntimeServices,
   "autoVerifyFn" | "config" | "provider" | "bus" | "transcript" | "memoryStorage" | "memoryExtractor"
   | "projectIndexer" | "checkpointManager" | "skillRegistry" | "workflowRegistry" | "toolRegistry"
   | "toolExecutor" | "lifecycle" | "agentRegistry" | "slashParser" | "skillInstaller"
-  | "hookRegistry" | "jitPermissions" | "taskRegistry" | "promptHistory" | "bashSandbox" | "virtualFS" | "compactionCache"> {
+  | "hookRegistry" | "jitPermissions" | "taskRegistry" | "promptHistory" | "bashSandbox" | "virtualFS" | "compactionCache" | "userInterrupt"> {
   autoVerifyFn: typeof autoVerify;
   config: OrbloopConfig;
   provider: LlmProvider;
@@ -246,6 +249,7 @@ interface ReadyRuntimeServices extends Omit<RuntimeServices,
   bashSandbox: BashSandbox;
   virtualFS: VirtualFileSystem;
   compactionCache: CompactionCache;
+  userInterrupt: import("./user-interrupt.js").UserInterruptState;
 }
 
 export interface RuntimeState extends ConversationState, LoopControlState, PermissionState, AccountingState, RuntimeIdentity {
@@ -303,6 +307,7 @@ function createRuntimeServices(): RuntimeServices {
     bashSandbox: null,
     virtualFS: null,
     compactionCache: null,
+    userInterrupt: { pending: null, extra: [] },
   };
 }
 

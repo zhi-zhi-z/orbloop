@@ -114,6 +114,7 @@ import { runToolBatch } from "./runtime/tool-batch.js";
 import { getTurnLimits, turnLimitReason, normalizePendingToolName, turnStopNotice, turnStopReason } from "./runtime/turn-limits.js";
 import { chargeTurnTokens, createTurnBudgetState, tokenBudgetNote } from "./runtime/turn-budget.js";
 import { repetitiveBlockedNotice, repetitiveRecoveryPrompt, repetitiveStopNotice } from "./runtime/turn-limits-extra.js";
+import { drainUserInterrupt, hasUserInterrupt, parkUserInterrupt, userInterruptNotice, userInterruptPrompt } from "./runtime/user-interrupt.js";
 import { getCostLimits, costLimitReason, estimateCostUsd, rollCostDay } from "./runtime/cost.js";
 import { readDailyCostRecovering, addDailyCost } from "./runtime/daily-cost.js";
 import { createRuntimeState, createTurnState, type ReadyRuntimeState } from "./runtime/state.js";
@@ -570,6 +571,12 @@ const eofGuard = createEofExitGuard(() => saveSessionAndExit());
 // ---- Query Mutex: serialize queryLoop calls from REPL and WeChat ----
  // true while any query (REPL or WeChat) is running or queued
 function enqueueQuery(input: string, source: "user" | "autonomous" = "user"): Promise<string> {
+  // Issue #3: a user message that arrives while a turn is running must reach
+  // the model BEFORE its next call, not after the whole turn ends.
+  // Parking it here keeps the queueing behaviour for autonomous turns.
+  if (source === "user" && runtimeState.mainQueryActive && parkUserInterrupt(runtimeState.services.userInterrupt, input)) {
+    return Promise.resolve("");
+  }
   const prev = runtimeState._queryQueue;
   let resolve: (v: string) => void;
   const next = new Promise<string>(r => { resolve = r; });
@@ -739,6 +746,21 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   runtimeState.globalLoopAborted = false;
   while(true){
     if(runtimeState.globalLoopAborted){ln(systemLine("Loop aborted by user", "warn"));break;}
+    // Issue #3: the user typed something while this turn was running.
+    // Surface it BEFORE the next model call: the model must answer the user
+    // first instead of replaying its last tool call.
+    if (hasUserInterrupt(runtimeState.services.userInterrupt)) {
+      const pend = drainUserInterrupt(runtimeState.services.userInterrupt);
+      if (pend) {
+        logEvent("USER_INTERRUPT", { text: pend.text.slice(0, 500), step: stepNum, llmCalls });
+        ln(`  ${A.y}↳ ${userInterruptNotice(pend.text)}${A.R}`);
+        errToChat(userInterruptNotice(pend.text));
+        safePushUserMsg(messages, userInterruptPrompt(pend.text));
+        // Let the model answer the user from a clean slate, not from a tool
+        // call that is about to be replayed.
+        recentToolFingerprints.length = 0;
+      }
+    }
     // Hard turn bounds: unlike the soft empty/repeat/recovery detectors below,
     // these cannot be dodged by changing tools/arguments every step.
     syncDailyCost(costState, costLimits.maxDailyUsd); // another engine may have spent since our last check
@@ -2200,6 +2222,11 @@ if (process.env.ORBLOOP_TEST === "1") {
     queryLoop,
     state() { return runtimeState; },
     resetRuntimeState() { Object.assign(runtimeState, createRuntimeState()); return runtimeState; },
+    // Issue #3: drive the mid-turn user interrupt from a test.
+    pushUserInterrupt(text: string) {
+      return parkUserInterrupt(runtimeState.services.userInterrupt, text);
+    },
+    clearUserInterrupt() { drainUserInterrupt(runtimeState.services.userInterrupt); },
     setDeps(d: any) {
       if (d.provider !== undefined) runtimeState.services.provider = d.provider;
       if (d.toolRegistry !== undefined) runtimeState.services.toolRegistry = d.toolRegistry;
