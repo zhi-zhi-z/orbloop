@@ -182,7 +182,7 @@
 | `jit-secret-persistence.test.ts` | 🟢 | v1.19.0：JIT secret 落盘复用（session token 重启有效；one-shot 不重放；revoke 持久）；secret/tokens 0o600；writePrivateFile |
 | `autonomy-controller.test.ts` | 🟢 | v1.20.0：autonomy 控制器显式注入 state/gate/budget/groups；消息唤醒 lead；CLI/无 runner inert；v1.25.12：peer notes 走 `[UNTRUSTED]` 注入检测，指令改用 schema 工具名 |
 | `persist-state.test.ts` | 🟢 | v1.21.0：owner/role/usage meta、saveSessionState 截断/失败隔离、applyRunState goal 绑定、fork transcript、archive 备份 |
-| `private-files-acl.test.ts` | 🟢 | v1.21.0：Windows icacls 去继承/仅用户+SYSTEM+Admins；append 重新加固（Linux 早退） |
+| `private-files-acl.test.ts` | 🟢 | v1.21.0：Windows icacls 去继承/仅用户+SYSTEM+Admins；append 重新加固（Linux 早退）；icacls 被子进程策略拦截（spawn EPERM / 被终止且无输出）时按签名 skip（断言失败仍 fail）；注入子进程覆盖运行时降级：写盘成功只提示一次、不报 error |
 | `headless-policy.test.ts` | 🟢 | v1.24.3：runtime narrowing 无 base 行为、自定义 base + late env 交集、set/clear/enable 不放宽、env 在 import 前锁定子进程 |
 | `mcp-output-sanitize.test.ts` | 🟢 | v1.23.0：MCP 输出/描述/错误走 sanitizeExternal；clean 包 UNTRUSTED；注入告警；circular fallback；repl 注册静态检查；v1.24.1：8KB 分页/无损取回/全量注入扫描/reader 错误/静态 wiring；v1.24.2：7950 字节 near-boundary wrapper 预算（最终输出含 UNTRUSTED/告警/footer 计入 8KB） |
 | `mcp-client-wiring.test.ts` | 🟢 | v1.24.0：真实 stdio 子进程 MCP server 接线（initialize/tools/list/tools/call/error/auto-connect/disconnect）；mcp/client 覆盖率 93.43% |
