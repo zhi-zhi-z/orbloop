@@ -382,3 +382,17 @@ test("askExplicit (protected delete): asks despite [A]/[a]/bypass cache, never w
   state.services.permissionDelegate = null;
   assert.equal(await a("delete_protected_path", { path }), false, "non-TTY denies");
 });
+
+test("askExplicitLocked serializes the protected-delete questions through _permChain too", async () => {
+  const { state } = makeState();
+  const order: number[] = [];
+  state.services.permissionDelegate = async () => { order.push(order.length); await new Promise((r) => setTimeout(r, 10)); return true; };
+  const asker = createPermissionAsker(deps(state, new Map()));
+  const [a, b] = await Promise.all([
+    asker.askExplicitLocked("delete_protected_path", { path: "/ws/node_modules" }, null, "受保护删除目标（node_modules）"),
+    asker.askExplicitLocked("delete_protected_path", { path: "/ws/node_modules/pkg" }, null, "受保护删除目标（node_modules）"),
+  ]);
+  assert.deepEqual([a, b], [true, true], "both confirmed");
+  assert.deepEqual(order, [0, 1], "the second question waits for the first (single stdin listener)");
+  assert.ok(state._permChain instanceof Promise);
+});
