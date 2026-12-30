@@ -13,7 +13,10 @@
 //      is a no-op in the CLI — the same defect #97 fixed for turn limits);
 //   4. the interception covers exactly one turn, and the copy says so;
 //   5. the boundaries that are NOT bugs: a different first batch, a batch that
-//      merely contains the stuck call, and an aged-out fingerprint.
+//      merely contains the stuck call, and an aged-out fingerprint;
+//   6. the two mechanisms do not fight (#103/#109): a mid-turn user message
+//      clears recentToolFingerprints, and that must NOT re-arm the cross-turn
+//      block — it covers this turn's FIRST ACT only.
 process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
@@ -197,6 +200,37 @@ function differThenRepeatProvider(counter: { calls: number }) {
   };
 }
 
+/** Turn after a hard stop: ONE different ACT runs first, the user then speaks
+ *  mid-turn, and only after that does the old stuck call come back. */
+function readThenStuckAfterInterruptProvider(counter: { calls: number }) {
+  return {
+    call: () => {
+      const n = counter.calls++;
+      return (async function* () {
+        if (n === 0) {
+          yield { type: "tool_use_start", id: `r${n}`, name: "orbloop:read" };
+          yield { type: "tool_use_stop", id: `r${n}`, name: "orbloop:read", parsedArgs: { path: "pelican.txt" } };
+          // The user types while this turn runs. Parked here; the loop drains it
+          // before the NEXT model call, which is what clears
+          // recentToolFingerprints mid-turn (#103/#109).
+          seam.pushUserInterrupt("别再看那个文件了");
+        } else if (n === 1) {
+          yield { type: "tool_use_start", id: `b${n}`, name: "orbloop:bash" };
+          yield {
+            type: "tool_use_stop",
+            id: `b${n}`,
+            name: "orbloop:bash",
+            parsedArgs: { cmd: "sed -n '1,120p' pelican.txt" },
+          };
+        } else {
+          yield { type: "text", text: "换了路子，做完了" };
+        }
+        yield { type: "usage", totalTokens: 10, promptTokens: 8, completionTokens: 2 };
+      })();
+    },
+  };
+}
+
 /** One batch whose SECOND call is the stuck one, then a plain text reply. */
 function stuckCallSecondInBatchProvider(counter: { calls: number }) {
   return {
@@ -304,6 +338,56 @@ test("the stuck fingerprint only blocks the turn right after the stop", async ()
     setupKeepStuck(boundedSameCallProvider(counter, counter.calls + 6), executed);
     await seam.queryLoop("继续");
     assert.ok(executed.length > before3, "an aged-out fingerprint must not be a permanent tool block");
+  } finally {
+    chat.stop();
+    setEnv({ ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
+  }
+});
+
+test("a mid-turn interrupt does not re-arm the cross-turn block for the same call", async () => {
+  // Where #108 and #109 meet: the cross-turn block is keyed on "this turn's
+  // FIRST ACT" (`actRanThisTurn`), while a user message arriving mid-turn
+  // clears `recentToolFingerprints` so the model can answer from a clean slate.
+  // If the block were keyed on `recentToolFingerprints.length === 0`, every
+  // repeat after the interrupt would look like a first action again and be
+  // intercepted a second time — a block that comes back whenever the user
+  // speaks, in the very turn where the model already changed course once.
+  setEnv({ ORBLOOP_MAX_STEPS: "50", ORBLOOP_TURN_MAX_TOKENS: "0", ORBLOOP_TURN_TIMEOUT_MS: "0", ORBLOOP_LLM_TIMEOUT_MS: "0" });
+  const executed: string[] = [];
+  const counter = { calls: 0 };
+  const chat = captureChat();
+  try {
+    // Turn 1: hammering the same call hard-stops and arms the memory for ONE turn.
+    setupLoop(sameCallProvider(counter), executed);
+    await seam.queryLoop("keep printing the same map");
+    assert.equal(counter.calls, 5, "hard stop on the 5th identical call");
+    assert.equal(runtimeState.stuckToolFingerprint, FP, "the offending call is remembered");
+    const afterStop = executed.length;
+    chat.messages.length = 0;
+    seam.clearUserInterrupt();
+
+    // Turn 2 ("继续"): a different ACT really runs, then the user speaks, then
+    // the old call comes back.
+    setupKeepStuck(readThenStuckAfterInterruptProvider({ calls: 0 }), executed);
+    await seam.queryLoop("继续");
+
+    const ranInTurn2 = executed.slice(afterStop);
+    assert.equal(ranInTurn2.length, 2, `read then bash, nothing blocked; got ${JSON.stringify(ranInTurn2)}`);
+    assert.match(ranInTurn2[0], /^orbloop:read:/, "the turn's first ACT is the different call");
+    assert.match(ranInTurn2[1], /^orbloop:bash:/, "the old call runs: the block covers this turn's FIRST ACT only");
+    assert.equal(runtimeState.stuckToolTurnsAgo, 1, "the block window really was open during that turn");
+    assert.equal(runtimeState.stuckToolFingerprint, FP, "the memory stayed armed; only the first-ACT rule let it through");
+    assert.equal(
+      chat.messages.filter((m) => m.includes("续跑后的第一条调用")).length,
+      0,
+      "an interrupt that cleared recentToolFingerprints must not re-arm the cross-turn block",
+    );
+    assert.ok(
+      runtimeState.conversationHistory.some(
+        (m: any) => typeof m.content === "string" && m.content.startsWith("[USER_INTERRUPT]"),
+      ),
+      "the interrupt landed inside that turn (which is what cleared the fingerprints)",
+    );
   } finally {
     chat.stop();
     setEnv({ ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
