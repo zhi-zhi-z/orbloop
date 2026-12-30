@@ -112,6 +112,7 @@ import {
 import { checkLatestRelease, updateCheckEnabled } from "./runtime/update-check.js";
 import { runToolBatch } from "./runtime/tool-batch.js";
 import { getTurnLimits, turnLimitReason, normalizePendingToolName, turnStopNotice, turnStopReason } from "./runtime/turn-limits.js";
+import { chargeTurnTokens, createTurnBudgetState } from "./runtime/turn-budget.js";
 import { getCostLimits, costLimitReason, estimateCostUsd, rollCostDay } from "./runtime/cost.js";
 import { readDailyCostRecovering, addDailyCost } from "./runtime/daily-cost.js";
 import { createRuntimeState, createTurnState, type ReadyRuntimeState } from "./runtime/state.js";
@@ -704,6 +705,10 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   let lastToolErrors: string[] = []; // Track errors for root cause analysis
   const turnLimits = getTurnLimits();
   const turnStartedAt = Date.now();
+  // Issue #1: the old counter did `turnTokensSpent += usage.totalTokens`, i.e.
+  // it re-billed the whole 65k prompt on every call. Charge what the turn
+  // ADDED instead — the re-sent prefix is already paid for.
+  const turnBudget = createTurnBudgetState();
   let turnTokensSpent = 0;
   const costLimits = getCostLimits(runtimeState.services.config?.cost);
   const costState = rollCostDay(runtimeState.persistentUsage.cost);
@@ -922,7 +927,8 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       const { turnText, toolCalls, turnUsage } = model;
       finalText += turnText;
       autonomousTokens = model.autonomousTokens;
-      turnTokensSpent += Number(turnUsage?.totalTokens || 0);
+      // Issue #1: charge only what this call ADDED to the turn.
+      turnTokensSpent += chargeTurnTokens(turnBudget, turnUsage ?? {}).added;
       if (turnUsage) {
         const cost = estimateCostUsd(runtimeState.model, turnUsage, costLimits);
         turnCostUsd += cost.usd;

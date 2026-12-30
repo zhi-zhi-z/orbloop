@@ -125,7 +125,9 @@ test("hard token budget stops the turn even with changing tools", async () => {
   try {
     setupLoop(varyingToolProvider(counter));
     await seam.queryLoop("spend tokens forever");
-    assert.equal(counter.calls, 3, "10 tokens/call: crosses 25 at call 3");
+    // First call bills its whole prompt (10); each later call bills only what the
+    // prompt ADDED plus the completion (2). 10 + 2*n crosses 25 at call 9.
+    assert.equal(counter.calls, 9, "first call in full, later calls incremental: crosses 25 at call 9");
   } finally {
     setEnv({ ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
   }
@@ -275,10 +277,10 @@ test("post-step stop notice names the tool calls that never ran", async () => {
     setupLoop(varyingToolProvider(counter));
     const chat = captureChat();
     try { await seam.queryLoop("spend tokens forever"); } finally { chat.stop(); }
-    assert.equal(counter.calls, 3, "10 tokens/call: crosses 25 at step 3");
+    assert.equal(counter.calls, 9, "first call in full, later calls incremental: crosses 25 at step 9");
     assert.equal(
       stopNoticeOf(chat.messages),
-      `本轮已停止：token budget exceeded (30/25) at step 3/50；模型回复已产出，但其中 1 个工具调用未执行（read）；${counts(3, 3, 2)}${HINT}`,
+      `本轮已停止：token budget exceeded (26/25) at step 9/50；模型回复已产出，但其中 1 个工具调用未执行（read）；${counts(9, 9, 8)}${HINT}`,
     );
   } finally {
     setEnv({ ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
