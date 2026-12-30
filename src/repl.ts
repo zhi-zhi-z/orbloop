@@ -698,9 +698,13 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     if (preLimit) {
       // stepNum is still the count of finished steps here: this step never ran.
       const stopReason = turnStopReason(preLimit, stepNum, turnLimits.maxSteps);
-      ln(`  ${A.r}⛔ Turn stopped: ${stopReason}${A.R}`);
+      // One composed notice, two surfaces: the terminal and the desktop chat.
+      // Printing only the bare reason here made the step counter / phase note /
+      // counts invisible wherever errToChat is a no-op (the CLI: no engine sink).
+      const stopNotice = turnStopNotice({ reason: preLimit, steps: stepNum, maxSteps: turnLimits.maxSteps, phase: "pre", llmCalls, toolCalls: toolCallCount });
+      ln(`  ${A.r}⛔ ${stopNotice}${A.R}`);
       logEvent("TURN_LIMIT_EXCEEDED", { reason: stopReason, steps: stepNum, llmCalls, toolCalls: toolCallCount, pendingToolCalls: 0, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd, phase: "pre" });
-      errToChat(turnStopNotice({ reason: preLimit, steps: stepNum, maxSteps: turnLimits.maxSteps, phase: "pre", llmCalls, toolCalls: toolCallCount }));
+      errToChat(stopNotice);
       break;
     }
     stepNum++;
@@ -906,9 +910,10 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         // tool calls it asked for never ran, and no result reached the user.
         const stopReason = turnStopReason(postLimit, stepNum, turnLimits.maxSteps);
         const pendingTools = toolCalls.map((tc) => normalizePendingToolName(tc.name));
-        ln(`  ${A.r}⛔ Turn stopped: ${stopReason}${A.R}`);
+        const stopNotice = turnStopNotice({ reason: postLimit, steps: stepNum, maxSteps: turnLimits.maxSteps, phase: "post", llmCalls, toolCalls: toolCallCount, pendingTools });
+        ln(`  ${A.r}⛔ ${stopNotice}${A.R}`);
         logEvent("TURN_LIMIT_EXCEEDED", { reason: stopReason, steps: stepNum, llmCalls, toolCalls: toolCallCount, pendingToolCalls: pendingTools.length, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd, phase: "post" });
-        errToChat(turnStopNotice({ reason: postLimit, steps: stepNum, maxSteps: turnLimits.maxSteps, phase: "post", llmCalls, toolCalls: toolCallCount, pendingTools }));
+        errToChat(stopNotice);
         break;
       }
 
@@ -931,8 +936,11 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
           if (consecutiveEmptyTurns >= EMPTY_TURN_ABORT_THRESHOLD) {
             // Real stuck loop: stop instead of logging AGENT_STUCK and idling on.
             logEvent("AGENT_STUCK", { agentId: "coordinator", reason: "empty_turns", turnCount: consecutiveEmptyTurns, finishReason: diag.finishReason, completionTokens: diag.completionTokens, maxTokens: diag.maxTokens });
-            ln(`  ${A.r}✕ Stopped: ${consecutiveEmptyTurns} consecutive empty replies.${A.R}`);
-            errToChat(emptyAbortNotice({ streak: consecutiveEmptyTurns, diagnostics: diag }));
+            // Same string on both surfaces; the bare `Stopped: N consecutive
+            // empty replies` line said what happened but not what to do next.
+            const abortNotice = emptyAbortNotice({ streak: consecutiveEmptyTurns, diagnostics: diag });
+            ln(`  ${A.r}⛔ ${abortNotice}${A.R}`);
+            errToChat(abortNotice);
             break;
           }
           // Recovery starts on the FIRST empty reply: this retry gets a smaller

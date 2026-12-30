@@ -235,15 +235,40 @@ test("consecutive empty replies interrupt the turn with a next step instead of i
   const { provider, calls } = recordingProvider([emptyAtCap]);
   seam.setDeps({ provider });
 
-  const { out, events } = await runTurn("never answers");
+  // The advice has to be on the terminal: errToChat only reaches the desktop
+  // sink, which is null in the CLI.
+  const chat: string[] = [];
+  const repl = await import("../src/repl.js");
+  repl.setEngineSink((ev: any) => { if (ev?.type === "error") chat.push(String(ev.message ?? "")); });
+  const chunks: string[] = [];
+  const out = process.stdout as any;
+  const original = out.write;
+  out.write = function tee(chunk: any, ...rest: any[]) {
+    chunks.push(String(chunk));
+    return original.apply(process.stdout, [chunk, ...rest]);
+  };
+  let result: { out: string; events: any[] };
+  try {
+    result = await runTurn("never answers");
+  } finally {
+    out.write = original;
+    repl.setEngineSink(null);
+  }
+  const { out: text, events } = result;
 
   assert.equal(calls.length, 3, "exactly 3 attempts: two recoveries, then stop");
   assert.deepEqual(calls.map((c) => c.maxTokens), [FULL_CAP, FULL_CAP / 2, FULL_CAP / 4]);
-  assert.equal(out, "", "no fake final answer");
+  assert.equal(text, "", "no fake final answer");
   assert.equal(events.filter((e) => e.type === "EMPTY_COMPLETION").length, 3);
   const stuck = events.filter((e) => e.type === "AGENT_STUCK");
   assert.equal(stuck.length, 1, "one stuck event, at the threshold");
   assert.equal(stuck[0].payload.reason, "empty_turns");
   assert.equal(stuck[0].payload.turnCount, 3);
   assert.equal(seam.state().coordMaxTok, FULL_CAP, "aborting never rewrites the configured cap");
+
+  const notice = chat.find((m) => m.startsWith("模型连续 3 次返回空内容")) ?? "";
+  assert.ok(notice.length > 0, `the desktop sink must still get the abort notice, got: ${JSON.stringify(chat)}`);
+  const printed = chunks.join("").split("\n").find((l) => l.includes("模型连续 3 次返回空内容")) ?? "";
+  assert.ok(printed.includes(notice), `the terminal must print the same abort notice, got: "${printed}"`);
+  assert.match(printed, /下一步任选其一/);
 });

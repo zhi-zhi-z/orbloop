@@ -199,11 +199,11 @@
 | `model-recovery.test.ts` | 🟢 | v1.7.0 Phase 7：auth/balance 致命；transient 1s→2s→4s 退避 + 最多 3 次 + 失败记忆；context 回滚压缩；content 策略切换消息 |
 | `slash-commands.test.ts` | 🟢 | Phase 6 slash 域模块：help/memory/skills/sessions/tasks/history/instances/groups/send/sandbox/metrics/diff/debug/recipe/workflow fallback/unknown 建议 |
 | `security-seams.test.ts` | 🟢 | 安全缝：每轮仅 1 条 USER_INPUT；junction/symlink realpath 守卫；`.git/.orbloop/.claude/.env` 保护与 rm 大小写；git/search/grep/find 无 shell 注入；密钥 env 剥离与输出脱敏；GBK TextDecoder |
-| `turn-limits.test.ts` | 🟢 | 硬步数/墙钟/token 上限；换工具循环也会停；runModelCall 显式 timeout 中止 provider signal；v1.25.15：停止原因带 `at step N/M`、pre/post 两种时机分口径（`post` 点名未执行的工具）、steps / LLM 回复 / 工具调用三计数（只在两者不等时追加定义串）、`TURN_LIMIT_EXCEEDED` 带 `llmCalls`/`toolCalls`/`pendingToolCalls`/`phase` |
+| `turn-limits.test.ts` | 🟢 | 硬步数/墙钟/token 上限；换工具循环也会停；runModelCall 显式 timeout 中止 provider signal；v1.25.15：停止原因带 `at step N/M`、pre/post 两种时机分口径（`post` 点名未执行的工具）、steps / LLM 回复 / 工具调用三计数（只在两者不等时追加定义串）、`TURN_LIMIT_EXCEEDED` 带 `llmCalls`/`toolCalls`/`pendingToolCalls`/`phase`；停止提示在**终端**与桌面通道（`errToChat`）是同一串文案（pre/post 各一条，逐字比对，含英文原因串与步数分母） |
 | `bash-path-gate.test.ts` | 🟢 | v1.25.15：bash 的字面路径门——重定向/写类/读类目标解析成绝对路径、引号里的 `>` 不算写、`/dev/null` 等设备名不打扰、裸词不当路径；`.git`/`.orbloop`/`.env` 与越界读写被拒且**不弹第二个窗**、工作区内递归删除放行、含受保护段仍拒并给出替代做法；`node -e`/`bash -c`/`sed -i`/`find -delete`/`xargs`/`$( )`/通配符各报一条缺口，纯静态命令静默，拒绝时也保留缺口行 |
 | `bash-exit-semantics.test.ts` | 🟢 | v1.25.15：`interpretExit()` 一个口径——`;` / `&&` / `||` 是语句、`|` 才是管道；probe（grep/rg/diff/cmp/test + head/tail/wc 等透明过滤器）exit 1 是「答案是否」，含可失败程序的管道不是 probe；SIGPIPE 141 良性；运行时崩溃栈即使 exit 0 也降级，`cat crash.log` 不降级；`expectedExitCodes` 只标注、绝不翻转 success |
 | `empty-completion.test.ts` | 🔵 | v1.25.15：空响应判定（无正文 + 无工具调用，纯空白算空）、诊断（`finishReason`/`completionTokens`/`nearLimit`，provider 未回报 usage 记 null 而不是 0）、`recoveryMaxTokens` 减半且不低于下限不超过原值、`[RECOVERY]` 与中断提示的文案要素 |
-| `empty-completion-recovery.test.ts` | 🟢 | v1.25.15：真 `queryLoop`——顶到上限的空回复被记录且重试改变形状、无 usage 也照样纠偏、纠偏后上限复原且下一轮干净、异常路径由 `finally` 清空 override、中途 `/model` 改的上限压过纠偏值、连续三次空响应中断本轮并给出下一步 |
+| `empty-completion-recovery.test.ts` | 🟢 | v1.25.15：真 `queryLoop`——顶到上限的空回复被记录且重试改变形状、无 usage 也照样纠偏、纠偏后上限复原且下一轮干净、异常路径由 `finally` 清空 override、中途 `/model` 改的上限压过纠偏值、连续三次空响应中断本轮并给出下一步（中断提示同样在终端与桌面通道逐字一致） |
 
 > 安全相关的跨文件断言还在：`subtasks-security.test.ts`（注入守卫、工作区写/读门禁）、
 > `concurrency-sandbox.test.ts`（危险命令）、`auto-verify.test.ts`（失败输出不污染上下文）。

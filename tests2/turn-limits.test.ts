@@ -33,6 +33,20 @@ function captureChat() {
   return { messages, stop() { repl.setEngineSink(null); } };
 }
 
+/** Collect what the terminal gets while one turn runs. `ln()` writes to stdout
+ *  outside engine mode, which is exactly the surface that used to carry only the
+ *  bare English reason. */
+function captureScreen() {
+  const chunks: string[] = [];
+  const out = process.stdout as any;
+  const original = out.write;
+  out.write = function tee(chunk: any, ...rest: any[]) {
+    chunks.push(String(chunk));
+    return original.apply(process.stdout, [chunk, ...rest]);
+  };
+  return { text: () => chunks.join(""), stop() { out.write = original; } };
+}
+
 function stopNoticeOf(messages: string[]): string {
   return messages.find((m) => m.startsWith("本轮已停止：")) ?? "";
 }
@@ -269,6 +283,56 @@ test("post-step stop notice names the tool calls that never ran", async () => {
   } finally {
     setEnv({ ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
   }
+});
+
+test("the post-step stop notice is printed on the terminal, not only sent to the desktop", async () => {
+  setEnv({ ORBLOOP_MAX_STEPS: "50", ORBLOOP_TURN_MAX_TOKENS: "25", ORBLOOP_TURN_TIMEOUT_MS: "0", ORBLOOP_LLM_TIMEOUT_MS: "0" });
+  let screen: ReturnType<typeof captureScreen> | null = null;
+  const chat = captureChat();
+  try {
+    const counter = { calls: 0, tools: 0 };
+    setupLoop(varyingToolProvider(counter));
+    screen = captureScreen();
+    await seam.queryLoop("spend tokens forever");
+  } finally {
+    screen?.stop();
+    chat.stop();
+    setEnv({ ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
+  }
+  const notice = stopNoticeOf(chat.messages);
+  assert.ok(notice.startsWith("本轮已停止："), "the desktop sink keeps receiving the notice");
+  const printed = (screen?.text() ?? "").split("\n").find((l) => l.includes("本轮已停止")) ?? "";
+  assert.ok(printed.includes(notice), `the terminal must print the same notice as the event carrier, got: "${printed}"`);
+  // The three pieces that were invisible on screen: the English reason with its
+  // step denominator, the tool calls the stop dropped, and the counters.
+  assert.match(printed, /token budget exceeded \(30\/25\) at step 3\/50/);
+  assert.match(printed, /1 个工具调用未执行（read）/);
+  assert.match(printed, /循环步数 3 \/ LLM 回复 3 次 \/ 工具调用 2 个/);
+});
+
+test("the pre-step stop notice is printed on the terminal too", async () => {
+  setEnv({ ORBLOOP_MAX_STEPS: "50", ORBLOOP_TURN_MAX_TOKENS: "0", ORBLOOP_TURN_TIMEOUT_MS: "0", ORBLOOP_LLM_TIMEOUT_MS: "0", ORBLOOP_MAX_DAILY_COST_USD: "1" });
+  const savedCost = { ...runtimeState.persistentUsage.cost };
+  runtimeState.persistentUsage.cost = { dayKey: "", dayUsd: 0, sessionUsd: 0 };
+  addDailyCost(1);
+  let screen: ReturnType<typeof captureScreen> | null = null;
+  const chat = captureChat();
+  try {
+    setupLoop({ call: () => { throw new Error("a pre-step stop must not call the model"); } });
+    screen = captureScreen();
+    await seam.queryLoop("spend money");
+  } finally {
+    screen?.stop();
+    chat.stop();
+    runtimeState.persistentUsage.cost = savedCost;
+    setEnv({ ORBLOOP_MAX_DAILY_COST_USD: undefined, ORBLOOP_MAX_STEPS: undefined, ORBLOOP_TURN_MAX_TOKENS: undefined, ORBLOOP_TURN_TIMEOUT_MS: undefined, ORBLOOP_LLM_TIMEOUT_MS: undefined });
+  }
+  const notice = stopNoticeOf(chat.messages);
+  const printed = (screen?.text() ?? "").split("\n").find((l) => l.includes("本轮已停止")) ?? "";
+  assert.ok(printed.includes(notice), `the terminal must print the same notice as the event carrier, got: "${printed}"`);
+  assert.match(printed, /daily cost budget exceeded .* at step 0\/50/);
+  assert.match(printed, /第 1 步未执行即停止/);
+  assert.match(printed, /循环步数 0 \/ LLM 回复 0 次 \/ 工具调用 0 个/);
 });
 
 test("post-step stop with no tool calls says nothing was left unexecuted", async () => {
