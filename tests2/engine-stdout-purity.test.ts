@@ -66,6 +66,14 @@ test("engine child stdout is pure JSONL — the REPL guidance never leaks in", {
       assert.equal(stdout.includes(text), false, `engine stdout must not contain ${JSON.stringify(text)}`);
       assert.equal(stderr.includes(text), false, `engine stderr must not contain REPL guidance ${JSON.stringify(text)}`);
     }
+
+    // The conversation marks (src/tui/answer-mark.ts) are a CLI-screen layer
+    // only: the desktop draws its own bubbles, so the engine child prints
+    // neither the reply mark nor a system-line prefix. stdout stays pure JSONL.
+    for (const mark of ["● ", "  · turn:", "  · Saved"]) {
+      assert.equal(stdout.includes(mark), false, `engine stdout must not contain the screen mark ${JSON.stringify(mark)}`);
+      assert.equal(stderr.includes(mark), false, `engine stderr must not contain the screen mark ${JSON.stringify(mark)}`);
+    }
   } finally {
     cleanupTempDir(root, "engine-stdout-purity");
   }

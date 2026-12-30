@@ -51,6 +51,8 @@ import { setInjectionMode } from "./security/injection-guard.js";
 import { isHeadlessToolAllowed, isReadOnlyToolsetLocked, enableReadOnlyToolset } from "./security/headless-policy.js";
 import { A, agentBadge, renderAgentPanel as renderAgentPanelFor, renderToolInBox, renderToolOutBox, renderTodoPanel, renderStatusBar } from "./tui/render.js";
 import { createProgressLine, progressLineEnabled, reclaimProgressLine, releaseProgressLine } from "./tui/progress-line.js";
+import { answerMark, answerStreamChunk, answerStreamEnd, createAnswerStream } from "./tui/answer-mark.js";
+import { noteScreenBlock, systemLine } from "./tui/system-line.js";
 import { sanitizeToolOutput } from "./tools/output.js";
 import { createPermissionAsker, type PermissionDecision } from "./security/permission-ask.js";
 import { wildcardGrantCovers } from "./security/grant-scope.js";
@@ -530,9 +532,13 @@ function syncSubtasks(): void {
 // Box rendering — wrappers around pure renderers (tui/render.ts)
 function printInBox(fqn: string, args: unknown): void {
   for (const line of renderToolInBox(fqn, args)) ln(line);
+  // A box is its own block: system output after it owes a blank line. The box
+  // lines themselves are untouched (copyable as-is).
+  noteScreenBlock("box");
 }
 function printOutBox(fqn: string, r: { success?: boolean; output?: string; error?: string }): void {
   for (const line of renderToolOutBox(fqn, r)) ln(line);
+  noteScreenBlock("box");
 }
 
 // ---- Todo System ----
@@ -666,6 +672,13 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
   logEvent("PREFIX_HASH", { hash: prefixHash, length: prepared.prefixLength, dynamicLength: prepared.dynamicLength });
   logEvent("USER_INPUT", { text: input, raw: input });
   let finalText="",stepNum=0;
+  // Solid mark in front of a reply, the counterpart of the hollow `◇ You >`
+  // prompt line. Resolved once per turn from the console's glyph tier; empty in
+  // engine mode, where stdout is the JSONL protocol and the desktop draws its
+  // own bubbles. See src/tui/answer-mark.ts.
+  const replyMark = answerMark({ engineMode: ENGINE_MODE });
+  // The prompt line the user just typed is the block above this turn.
+  noteScreenBlock("user");
   // `steps` alone reads as an unexplained number (issue #58: "steps 19" next to
   // 17 model replies). These make the stop notice self-explanatory.
   let llmCalls = 0; // model replies this turn
@@ -699,7 +712,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 
   runtimeState.globalLoopAborted = false;
   while(true){
-    if(runtimeState.globalLoopAborted){ln(`  ${A.y}⟳ Loop aborted by user${A.R}`);break;}
+    if(runtimeState.globalLoopAborted){ln(systemLine("Loop aborted by user", "warn"));break;}
     // Hard turn bounds: unlike the soft empty/repeat/recovery detectors below,
     // these cannot be dodged by changing tools/arguments every step.
     syncDailyCost(costState, costLimits.maxDailyUsd); // another engine may have spent since our last check
@@ -711,7 +724,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       // Printing only the bare reason here made the step counter / phase note /
       // counts invisible wherever errToChat is a no-op (the CLI: no engine sink).
       const stopNotice = turnStopNotice({ reason: preLimit, steps: stepNum, maxSteps: turnLimits.maxSteps, phase: "pre", llmCalls, toolCalls: toolCallCount });
-      ln(`  ${A.r}⛔ ${stopNotice}${A.R}`);
+      ln(systemLine(stopNotice, "error"));
       logEvent("TURN_LIMIT_EXCEEDED", { reason: stopReason, steps: stepNum, llmCalls, toolCalls: toolCallCount, pendingToolCalls: 0, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd, phase: "pre" });
       errToChat(stopNotice);
       break;
@@ -805,7 +818,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
             runtimeState.lastPromptTokens = 0;
             messages.splice(0, messages.length, ...res.messages as any[]);
             telemetry.recordCompression(res.events.length);
-            for (const ev of res.events) ln(`  ${A.dim}⧗ pre-call compressed [${ev.layer}]: ${ev.detail}${A.R}`);
+            for (const ev of res.events) ln(systemLine(`pre-call compressed [${ev.layer}]: ${ev.detail}`, "info"));
             logEvent("CONTEXT_COMPRESSED", { events: res.events, description: res.description });
             // Desktop token ring = CURRENT context occupancy. Push the shrunken
             // occupancy now so the ring drops right after compression — even if the
@@ -826,6 +839,10 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         ? runtimeState.coordMaxTok
         : Math.min(maxTokensOverride, runtimeState.coordMaxTok);
       let model!: ModelCallResult;
+      // One mark per model call: a step that only calls tools has no body, so
+      // its stream never prints one. Leading whitespace waits here until the
+      // first visible byte, so the mark can never sit alone over a blank line.
+      const answerStream = createAnswerStream();
       try {
         model = await runModelCall({
           provider: runtimeState.services.provider,
@@ -842,8 +859,15 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
           setAbortCurrent: setAbortCurrentHook,
           isGlobalAborted: () => runtimeState.globalLoopAborted,
           callbacks: {
-            onStreamComplete: () => p("\n"),
-            onTextDelta: (d) => { p(d); runtimeState.tokenRate++; emitEngine({ type: "text_delta", delta: d }); },
+            // Held whitespace goes out first: it is part of the reply's bytes,
+            // not of the mark.
+            onStreamComplete: () => p(answerStreamEnd(answerStream) + "\n"),
+            onTextDelta: (d) => {
+              // The reply is its own block from its first byte on; system output
+              // after it (stats, errors, Saved) then separates itself.
+              if (!answerStream.printed) noteScreenBlock("model");
+              p(answerStreamChunk(answerStream, d, replyMark)); runtimeState.tokenRate++; emitEngine({ type: "text_delta", delta: d });
+            },
             onToolUseStart: (id, name) => { p(`\n  ${A.y}${A.B}▸${A.R} ${A.w}${name}${A.R} ${A.y}⟳${A.R}`); emitEngine({ type: "tool_use_start", id, name }); },
             onToolUseStop: (id, name, args) => { emitEngine({ type: "tool_use_stop", id, name, args }); },
             onUsage: (u) => {
@@ -865,11 +889,11 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
               }
               emitEngine({ type: "usage", totalTokens: u.totalTokens, promptTokens: u.promptTokens, completionTokens: u.completionTokens, ...(u.cacheHitTokens > 0 ? { cacheHitTokens: u.cacheHitTokens } : {}), ...(u.cacheMissTokens > 0 ? { cacheMissTokens: u.cacheMissTokens } : {}), ctxUsage: runtimeState.ctxUsage, ctxWin });
             },
-            onTokenSummary: (tokens) => ln(`  ${A.dim}⧗ turn: ${tokens} tokens${A.R}`),
+            onTokenSummary: (tokens) => ln(systemLine(`turn: ${tokens} tokens`, "info")),
             onCacheSummary: (hit, miss) => {
               const denom = hit + miss;
               const pct = denom > 0 ? Math.round((hit / denom) * 100) : 0;
-              ln(`  ${A.dim}⧗ prefix cache: ${hit}/${denom} (${pct}%)${A.R}`);
+              ln(systemLine(`prefix cache: ${hit}/${denom} (${pct}%)`, "info"));
             },
           },
           logEvent,
@@ -883,7 +907,11 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         // reduced cap armed for the next call / next iteration.
         maxTokensOverride = null;
       }
-      if (model.aborted) { ln(`  ${A.y}Interrupted${A.R}`); break; }
+      // An interrupted stream never reached onStreamComplete, so it still owes
+      // the bytes held before its first visible character.
+      const heldTail = answerStreamEnd(answerStream);
+      if (heldTail) p(heldTail);
+      if (model.aborted) { ln(systemLine("Interrupted", "warn")); break; }
       llmCalls++;
       const { turnText, toolCalls, turnUsage } = model;
       finalText += turnText;
@@ -919,7 +947,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         const stopReason = turnStopReason(postLimit, stepNum, turnLimits.maxSteps);
         const pendingTools = toolCalls.map((tc) => normalizePendingToolName(tc.name));
         const stopNotice = turnStopNotice({ reason: postLimit, steps: stepNum, maxSteps: turnLimits.maxSteps, phase: "post", llmCalls, toolCalls: toolCallCount, pendingTools });
-        ln(`  ${A.r}⛔ ${stopNotice}${A.R}`);
+        ln(systemLine(stopNotice, "error"));
         logEvent("TURN_LIMIT_EXCEEDED", { reason: stopReason, steps: stepNum, llmCalls, toolCalls: toolCallCount, pendingToolCalls: pendingTools.length, elapsedMs: Date.now() - turnStartedAt, tokens: turnTokensSpent, costUsd: turnCostUsd, phase: "post" });
         errToChat(stopNotice);
         break;
@@ -940,14 +968,14 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
             turnText, toolCalls, finishReason: model.finishReason, usage: turnUsage, maxTokens: callMaxTokens,
           });
           logEvent("EMPTY_COMPLETION", { ...diag, streak: consecutiveEmptyTurns, prefixHash });
-          ln(`  ${A.y}○ Empty completion ${consecutiveEmptyTurns}/${EMPTY_TURN_ABORT_THRESHOLD} (finish=${diag.finishReason}, completion=${diag.completionTokens ?? "n/a"}/${diag.maxTokens || "n/a"}${diag.nearLimit ? ", at cap" : ""}, prompt=${diag.promptTokens ?? "n/a"})${A.R}`);
+          ln(systemLine(`Empty completion ${consecutiveEmptyTurns}/${EMPTY_TURN_ABORT_THRESHOLD} (finish=${diag.finishReason}, completion=${diag.completionTokens ?? "n/a"}/${diag.maxTokens || "n/a"}${diag.nearLimit ? ", at cap" : ""}, prompt=${diag.promptTokens ?? "n/a"})`, "warn"));
           if (consecutiveEmptyTurns >= EMPTY_TURN_ABORT_THRESHOLD) {
             // Real stuck loop: stop instead of logging AGENT_STUCK and idling on.
             logEvent("AGENT_STUCK", { agentId: "coordinator", reason: "empty_turns", turnCount: consecutiveEmptyTurns, finishReason: diag.finishReason, completionTokens: diag.completionTokens, maxTokens: diag.maxTokens });
             // Same string on both surfaces; the bare `Stopped: N consecutive
             // empty replies` line said what happened but not what to do next.
             const abortNotice = emptyAbortNotice({ streak: consecutiveEmptyTurns, diagnostics: diag });
-            ln(`  ${A.r}⛔ ${abortNotice}${A.R}`);
+            ln(systemLine(abortNotice, "error"));
             errToChat(abortNotice);
             break;
           }
@@ -968,7 +996,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         consecutiveEmptyTurns = 0;
         if (pending.length > 0 && continuationNudges < 3) {
           const list = pending.map(t => `${t.id}. ${t.content}`).join("; ");
-          ln(`  ${A.y}⟳ ${pending.length} task(s) still pending — continuing...${A.R}`);
+          ln(systemLine(`${pending.length} task(s) still pending — continuing...`, "warn"));
           messages.push({ role: "user", content: `[CONTINUE] The task is not complete. Pending: ${list}. Continue with the next step; do not give the final answer until every task is completed.` });
           continuationNudges++;
           continue;
@@ -998,7 +1026,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         askPermissionLocked: (toolName, args, caution) => runtimeState.services._mainRl ? askPermissionLocked(toolName, args, runtimeState.services._mainRl, caution) : Promise.resolve(false),
         classifyBash: (cmd, cwd) => classifyBashCommand(cmd, cwd),
         onCaution: (reason, args) => {
-          ln(`  ${A.y}⚠ Command caution: ${reason}${A.R}`);
+          ln(systemLine(`Command caution: ${reason}`, "warn"));
           logEvent("BASH_CAUTION", { reason, command: String(args?.command ?? "").slice(0, 200) });
         },
         printInBox,
@@ -1017,10 +1045,10 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
         isGlobalAborted: () => runtimeState.globalLoopAborted,
         autoVerify: runtimeState.services.autoVerifyFn,
         onVerifyFail: (vres) => {
-          ln(`  ${A.r}⚠ ${vres.summary}${A.R}`);
+          ln(systemLine(vres.summary ?? "", "warn"));
           (vres.errors ?? []).slice(0, 6).forEach((e: string) => ln(`  ${A.D}${e.slice(0, 140)}${A.R}`));
         },
-        onVerifyPass: (vres) => { ln(`  ${A.g}✓ ${vres.summary}${A.R}`); },
+        onVerifyPass: (vres) => { ln(systemLine(vres.summary ?? "", "success")); },
         logEvent,
         emitEngine,
         telemetry,
@@ -1110,7 +1138,7 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
     renderTodos,
     autonomousTokens,
     recordGroupSpend,
-    logRecipe: (info) => ln(`  ${A.m}🧠${A.R} ${info.action === "update" ? "updated" : "learned"} recipe: ${A.w}${info.trigger}${A.R} ${A.D}(${info.steps} steps)${A.R}`),
+    logRecipe: (info) => ln(systemLine(`${info.action === "update" ? "updated" : "learned"} recipe: ${info.trigger} (${info.steps} steps)`, "info")),
     logTodos: (text) => ln(text),
   });
   runtimeState.pendingWakePeers = post.pendingWakePeers;
@@ -1125,7 +1153,10 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 // ---- Session Save / run-state wrappers (implementation: session/persist.ts) ----
 export function saveSessionState(quiet = false){
   persistSessionState(runtimeState);
-  if (!quiet) ln(`${A.D}Saved · orbloop continue ${runtimeState.sessionId}${A.R}\n`);
+  // The save line already carries its own `·` separator (a pinned, user-facing
+  // hint), so it takes the indent + dim form of a system line and skips the
+  // severity marker instead of doubling the dot.
+  if (!quiet) ln(systemLine(`Saved · orbloop continue ${runtimeState.sessionId}`, "info", { marker: false }) + "\n");
 }
 
 function applyRunState(sid: string): void {
@@ -1147,7 +1178,7 @@ async function summarizeSessionForRecipes(): Promise<void> {
   if (!runtimeState.services.provider || !runtimeState.services.workflowRegistry) return;
   const transcript = buildSessionTranscript(runtimeState.conversationHistory);
   if (!transcript) return;
-  ln(`  ${A.m}🧠${A.R} ${A.D}Summarizing session to learn reusable recipes...${A.R}`);
+  ln(systemLine("Summarizing session to learn reusable recipes...", "info"));
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 45_000);
   let text = "";
@@ -1167,7 +1198,7 @@ async function summarizeSessionForRecipes(): Promise<void> {
   if (!text.trim()) return;
   const learned = learnFromSession(runtimeState.services.workflowRegistry.listAll(), text, process.cwd());
   for (const r of learned) {
-    ln(`  ${A.m}🧠${A.R} ${r.action === "update" ? "updated" : "learned"} recipe: ${A.w}${r.trigger}${A.R} ${A.D}(${r.steps} steps)${A.R}`);
+    ln(systemLine(`${r.action === "update" ? "updated" : "learned"} recipe: ${r.trigger} (${r.steps} steps)`, "info"));
   }
   if (learned.length) runtimeState.services.workflowRegistry.reload(process.cwd());
 }
@@ -2012,7 +2043,7 @@ function runRepl(): void {
             diffText = execSync(`git diff --cached ${nullDev}`, { encoding: "utf-8", timeout: 5000, shell: true as any }).trim();
           } catch  (e){ /* empty diff */  reportError("repl", e); }
           gitExecRetry(`git commit -m "[orbloop] ${summary}" ${nullDev}`);
-          ln(`  ${A.g}git: committed${A.R} ${A.D}[orbloop] ${summary}${A.R}`);
+          ln(systemLine(`git: committed [orbloop] ${summary}`, "success"));
           // Change report: file list + colored +/- sample lines
           const statLines = statText.split("\n").filter(l => /^\S.*\|\s+\d+/.test(l));
           for (const sl of statLines.slice(0, 6)) {

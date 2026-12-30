@@ -8,6 +8,8 @@
 // observability: identical reports are coalesced into one recent record with an
 // `occurrences` counter and their stderr line is rate-limited (default 5 min;
 // ORBLOOP_ERROR_DEDUPE_MS=0 disables, other values set milliseconds).
+
+import { systemLine } from "../tui/system-line.js";
 export interface ErrorReport {
   scope: string;
   message: string;
@@ -113,7 +115,13 @@ export function reportError(scope: string, err: unknown, options?: ErrorReportOp
   lastPrintedAt.set(key, now);
   try {
     const suffix = (rec.occurrences ?? 1) > 1 ? ` (x${rec.occurrences})` : "";
-    process.stderr.write(`[orbloop:error] ${scope}: ${message}${ctx}${suffix}\n`);
+    // Third visual layer (src/tui/system-line.ts): the error gets the severity
+    // glyph + red of a system line, one blank line in front of it (unless system
+    // output is already running) and one behind it — an error must never sit
+    // inside the user's line or the model's reply. The `[orbloop:error]` tag
+    // stays first inside the text: it is what feedback bundles and greps match.
+    const line = systemLine(`[orbloop:error] ${scope}: ${message}${ctx}${suffix}`, "error");
+    process.stderr.write(`${line}\n\n`);
   } catch { /* reporting must never throw */ }
 }
 
