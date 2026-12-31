@@ -316,6 +316,11 @@ function expandTarget(raw: string, home: string): { path?: string; unresolved?: 
   ];
   for (const [re, value] of replacements) t = t.replace(re, value);
   if (/[$%]/.test(t)) return { unresolved: true }; // unknown expansion
+  // Brace groups (`{dist,build}`, `{1..9}`) and extglob words (`@(a|b)`) are
+  // expansions this function does not perform. A comma list is expanded before
+  // it gets here (see `expandBraces`); whatever is left cannot be read
+  // statically, so it stays unknown instead of becoming a literal file name.
+  if (/\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(t) || /[@!+?*]\(/.test(t)) return { unresolved: true };
   return { path: t };
 }
 
@@ -461,6 +466,56 @@ function riskTarget(raw: string, cwd: string | null, ctx: Required<Pick<ActionCo
   return classifyResolvedPath(op.path, ctx);
 }
 
+/** Top-level comma split of a brace body; null when it has no comma — bash does
+ *  not expand `{x}` or `{1..3}` either. */
+function splitBraceAlternatives(body: string): string[] | null {
+  const out: string[] = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of body) {
+    if (ch === "{") depth++;
+    else if (ch === "}") depth--;
+    if (ch === "," && depth === 0) { out.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  if (out.length === 0) return null;
+  out.push(cur);
+  return out;
+}
+
+/**
+ * Bash brace expansion, done statically: `{node_modules,dist}` → two words,
+ * nesting included (`.git{,.bak}` → `.git` + `.git.bak`).
+ *
+ * Without this the whole operand reached the gate as ONE literal path
+ * (`rm -rf {node_modules,dist}` was recorded as "one verified delete, zero
+ * gaps"), while bash expands it into two words first and deletes both — the
+ * silent pass the #112 review found. Operands bash would keep literal (no
+ * top-level comma, or an unbalanced brace) come back as written and are then
+ * reported as unverifiable by `expandTarget()`.
+ */
+function expandBraces(raw: string): string[] {
+  const open = raw.indexOf("{");
+  if (open < 0) return [raw];
+  let depth = 0;
+  let close = -1;
+  for (let i = open; i < raw.length; i++) {
+    if (raw[i] === "{") depth++;
+    else if (raw[i] === "}" && --depth === 0) { close = i; break; }
+  }
+  if (close < 0) return [raw]; // unbalanced → bash keeps it literal
+  const alternatives = splitBraceAlternatives(raw.slice(open + 1, close));
+  if (!alternatives) return [raw]; // `{x}` / `{1..3}`: bash does not expand it
+  // `{1..9}` / `{a..c}` inside a list are sequences: bash counts them out, so the
+  // words are not written on the command line at all → left to the unknown report.
+  if (alternatives.some((alt) => alt.includes(".."))) return [raw];
+  const prefix = raw.slice(0, open);
+  const suffix = raw.slice(close + 1);
+  const out: string[] = [];
+  for (const alt of alternatives) out.push(...expandBraces(prefix + alt + suffix));
+  return out;
+}
+
 interface DeleteSpec {
   recursive: boolean;
   targets: string[];
@@ -549,6 +604,17 @@ function deleteSpecFor(verb: string, args: string[], allTokens: string[]): Delet
   } else {
     return null;
   }
+  // Brace expansion first (#112 review): a brace-expanding shell hands the
+  // command one word per alternative, so every alternative is a real delete
+  // target and has to be judged on its own. The operand shown in a refusal is
+  // the expanded word — that is literally what the command receives. Where no
+  // shell expands it (cmd /c, PowerShell) the words do not exist, so reading
+  // them costs at most a refusal, never a missed delete.
+  const expanded: string[] = [];
+  for (const raw of targets) {
+    for (const variant of expandBraces(raw)) if (!expanded.includes(variant)) expanded.push(variant);
+  }
+  targets = expanded;
   // Non-recursive deletes are still deletes: the risk table above only escalates
   // recursive ones, while the bash delete gate judges every operand.
   return { recursive, targets, unresolvedOperands, label };

@@ -413,6 +413,31 @@ test("#112 通配符不是只看最后一段：`*/`、前导/尾随 `*`、字符
   assert.equal(sub.deny, undefined, "dist/*/ 这类子目录下的目录级通配符照旧放行");
 });
 
+test("#112 大括号展开与 extglob：bash 展开成几个词，门就判几个目标", () => {
+  mkdirSync(join(ws, "node_modules", "pkg"), { recursive: true });
+  // bash 先把 {…} 展开成多个词再交给 rm，所以每个词都是一个真删除目标。
+  const protectedCases: Array<[string, RegExp]> = [
+    ["rm -rf {node_modules,dist}", /受保护删除目标（node_modules）/],
+    ["rm -rf {.git,node_modules}", /protected workspace metadata \(\.git\)/],
+    ["rm -rf .git{,.bak}", /protected workspace metadata \(\.git\)/],
+    ["rm -rf {.,}git", /protected workspace metadata \(\.git\)/],
+    ["rm -rf node_modules{,}", /受保护删除目标（node_modules）/],
+  ];
+  for (const [cmd, expected] of protectedCases) {
+    const v = judgeBashCommand(cmd, ws);
+    assert.ok(v.deny, `${cmd} 不能当字面量静默放行`);
+    assert.match(v.deny, expected, `${cmd} → ${v.deny}`);
+  }
+  // 展开出来的都是普通子目录时照旧放行
+  assert.equal(judgeBashCommand("rm -rf {dist,build}", ws).deny, undefined, "受保护名之外的展开目标不该被拦");
+  // 静态门展开不了的（序列、extglob）：不许当成字面量，至少要报「未验证」
+  for (const cmd of ["rm -rf {1..3}", "rm -rf @(node_modules)", "rm -rf !(dist)"]) {
+    const v = judgeBashCommand(cmd, ws);
+    assert.equal(v.deny, undefined, `${cmd} 静态门看不到目标，不能装作判过`);
+    assert.ok(v.deleteGate, `${cmd} 必须出 [delete-gate] 未验证提示`);
+  }
+});
+
 test("#112 shred 与 rm 走同一份抽取（gate 不再留第二份删除清单）", async () => {
   const r = await run("shred .env");
   assert.equal(r.success, false, "shred 也是删除：受保护文件同样不许");
@@ -455,6 +480,11 @@ test("#112 git clean：-f 无 pathspec 按实际 cwd 判，-n 与 pathspec 分�
   const atRoot = await run("git clean -fdx");
   assert.equal(atRoot.success, false, "根上 git clean -fdx 等于清掉全部未跟踪文件");
   assert.match(String(atRoot.error || ""), /工作区根/);
+  // 出口必须是这条命令能抄的替代：git clean 没有子路径可收窄，
+  // 「先删子目录/文件」对它不成立（#112 评审）。
+  assert.match(String(atRoot.error || ""), /git clean -fdxn/, `出口要点名 dry run：${atRoot.error}`);
+  assert.match(String(atRoot.error || ""), /git clean -fdx <path>/);
+  assert.doesNotMatch(String(atRoot.error || ""), /删里面的具体内容/, "不能给 git clean 一句它做不到的出口");
   assert.equal(judgeBashCommand("git clean -nd", ws).deny, undefined, "-n 是 dry-run，不算删除");
   assert.ok(judgeBashCommand("git clean -fd node_modules", ws).deny, "带 pathspec 时按 pathspec 判");
   assert.ok(judgeBashCommand("git -C ../external-repo clean -f", ws).deny, "-C 指的目录才是 clean 的目标");

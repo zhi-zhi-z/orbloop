@@ -48,6 +48,10 @@
 //    is allowed over the workspace root; a bare star (`*`), a wildcard-only
 //    directory segment (`*/*.log`) or a trailing slash (`*/`) is judged, so it
 //    cannot wipe the root's entries behind a "matched some files" reading.
+// Brace expansion happens there too, before anything is judged: `rm -rf
+// {node_modules,dist}` is judged as the two words bash makes of it. A brace
+// group bash keeps literal, an extglob word (`@(a|b)`) and a sequence
+// (`{1..9}`) cannot be read statically and are reported as unverified deletes.
 // This file only feeds those paths to `judgeBashDeletePath()`, so both entry
 // points read `rm -rf node_modules/*` the same way. A delete operand that cannot
 // be judged at all (`rm -rf "$DIR"`) prints `[delete-gate: 本次删除未被验证 …]` on
@@ -74,6 +78,9 @@ interface BashPathTarget {
   path: string;
   /** The literal token as written in the command (used in the refusal message). */
   token: string;
+  /** The deleting command as written (`rm`, `git clean` …): the refusal's exit
+   *  has to be one THIS command line can follow, not a generic suggestion. */
+  command?: string;
 }
 
 export interface BashPathAnalysis {  targets: BashPathTarget[];
@@ -287,11 +294,11 @@ export function analyzeBashPaths(command: string, cwd: string): BashPathAnalysis
   const gaps = new Set<string>();
   const seen = new Set<string>();
 
-  const pushAbs = (kind: BashTargetKind, abs: string, token: string): void => {
+  const pushAbs = (kind: BashTargetKind, abs: string, token: string, command?: string): void => {
     const key = `${kind}\u0000${abs}`;
     if (seen.has(key)) return;
     seen.add(key);
-    targets.push({ kind, path: abs, token });
+    targets.push({ kind, path: abs, token, ...(command ? { command } : {}) });
   };
 
   const push = (kind: BashTargetKind, token: string, flags: { glob?: boolean; expand?: boolean } = {}): void => {
@@ -323,7 +330,7 @@ export function analyzeBashPaths(command: string, cwd: string): BashPathAnalysis
   if (deletes.globs.length > 0) gaps.add(GAP_GLOB);
   for (const t of deletes.targets) {
     if (!t.path) continue;
-    pushAbs("delete", t.foreign ? t.path : resolve(t.path), t.raw);
+    pushAbs("delete", t.foreign ? t.path : resolve(t.path), t.raw, t.verb);
   }
 
   // Command substitution runs code wherever it appears — even inside double quotes.
@@ -477,7 +484,7 @@ export function judgeBashPaths(analysis: BashPathAnalysis): BashPathVerdict {
   };
   for (const target of analysis.targets) {
     if (target.kind === "delete") {
-      const del = judgeBashDeletePath(target.path);
+      const del = judgeBashDeletePath(target.path, target.command);
       if (del.kind === "allow") continue;
       if (del.kind === "deny") {
         return {

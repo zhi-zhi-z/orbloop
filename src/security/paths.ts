@@ -195,6 +195,20 @@ export type DeleteVerdict =
   | { kind: "needs-approval"; reason: string; exit: string };
 
 /**
+ * What to do instead of deleting the workspace root. The exit has to be a
+ * substitute the caller can copy for THIS command, not a general suggestion:
+ * `git clean -fdx` has no sub-path to narrow to, so "delete the contents first"
+ * sent it looking for a rewritten command instead (issue #112 review). Its own
+ * pair — preview, then per-directory — is the exit that actually works.
+ */
+function rootDeleteExit(command?: string): string {
+  if (command === "git clean") {
+    return "先 `git clean -fdxn` 看一眼会清掉哪些文件（dry run 不算删除），再 `git clean -fdx <path>` 按目录删；根上不带 pathspec 等于清空工作区，bash 与 rm 工具都不接受「删掉工作区根」这个目标";
+  }
+  return "要清空工作区就删里面的具体内容（先删子目录/文件，或用 find 指定子路径）；bash 与 rm 工具都不接受「删掉工作区根」这个目标";
+}
+
+/**
  * THE delete judgment — the single list every entry point shares (issue #76).
  *
  * Before this, bash (`judgeBashDeletePath`) and the rm tool
@@ -207,8 +221,12 @@ export type DeleteVerdict =
  *                   — no approval deletes these.
  *   needs-approval  node_modules — the rm tool asks for one separate
  *                   confirmation; bash refuses and names the exit.
+ *
+ * `command` is the deleting command as written (`rm`, `git clean`, `find` …);
+ * it only picks the exit wording, so the same target gets an exit its own
+ * command line can follow.
  */
-export function deleteVerdict(path: string): DeleteVerdict {
+export function deleteVerdict(path: string, command?: string): DeleteVerdict {
   const target = norm(path);
   const sys = isSystemWriteBlocked(path);
   if (sys) return { kind: "deny", reason: `Blocked: cannot delete ${sys}: ${path}` };
@@ -226,7 +244,7 @@ export function deleteVerdict(path: string): DeleteVerdict {
   if (isWorkspaceRootTarget(path)) {
     return {
       kind: "deny",
-      reason: `Blocked: 工作区根本身不能删除: ${path}\n出口：要清空工作区就删里面的具体内容（先删子目录/文件，或用 find 指定子路径）；bash 与 rm 工具都不接受「删掉工作区根」这个目标`,
+      reason: `Blocked: 工作区根本身不能删除: ${path}\n出口：${rootDeleteExit(command)}`,
     };
   }
   // `.orbloop/workspace` scratch is exempt from every delete rule (same order as
@@ -324,9 +342,11 @@ export type BashDeleteVerdict =
  * bash alone owns: is the target inside the writable set at all? A needs-approval
  * verdict is a REFUSAL here; bash's single approval ("may this command run?") is
  * not a delete authorization, so `via` says which tool could grant one.
+ * `command` is the deleting command as written (`rm`, `git clean` …) and only
+ * selects the exit wording.
  */
-export function judgeBashDeletePath(path: string): BashDeleteVerdict {
-  const verdict = deleteVerdict(path);
+export function judgeBashDeletePath(path: string, command?: string): BashDeleteVerdict {
+  const verdict = deleteVerdict(path, command);
   if (verdict.kind === "deny") return verdict;
   if (verdict.kind === "needs-approval") return { ...verdict, via: "protected" };
   if (isScratchWorkspacePath(path) || isInsideSelectedWorkspace(path) || isAllowedOutsideWrite(path)) {
