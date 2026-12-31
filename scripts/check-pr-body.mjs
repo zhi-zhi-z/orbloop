@@ -6,8 +6,13 @@
 //   3. it contains at least one backtick, `npm run`, or a link
 // Everything else in the body is free text (see .github/PULL_REQUEST_TEMPLATE.md).
 //
+// Headings inside fenced code blocks are ignored: a `## Verification` example in
+// a fence is not a section, and a `# comment` line in a fence does not end one.
+//
 // Fork PRs never go red: a violation is an ::warning (the workflow leaves one
-// reminder comment). Same-repo branches fail, so the author fixes the body.
+// reminder comment). Same-repo branches fail, so the author fixes the body. If
+// the head repository is unknown (deleted fork, missing payload field) the body
+// is treated as a fork's: an ambiguous origin must never red a stranger.
 //
 // Usage:
 //   PR_BODY=... node scripts/check-pr-body.mjs
@@ -17,8 +22,9 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
 const HEADING_RE = /^##+ *(Verification|验证|测试)/i;
-const ANY_HEADING_RE = /^(#{1,6})\s/;
 const LINK_RE = /\[[^\]]*\]\([^)]+\)|https?:\/\/\S+/;
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
+const MARKDOWN_HEADING_RE = /^(#{1,6})\s/;
 
 // Windows editors and PowerShell redirection like to prepend a BOM.
 const readText = (file) => readFileSync(file, "utf-8").replace(/^\uFEFF/, "");
@@ -52,20 +58,49 @@ function die(message) {
   process.exit(2);
 }
 
+// Annotates every line with `headingLevel` (0 = not a heading) and `fenced`
+// (inside or delimiting a ``` / ~~~ block). Fence state is tracked so heading-
+// looking lines inside code are never treated as Markdown structure.
+function scanLines(lines) {
+  const scanned = [];
+  let open = null; // { char, length } of the open fence
+  for (const line of lines) {
+    const fence = line.match(FENCE_RE);
+    if (open) {
+      const closes = fence && fence[1][0] === open.char && fence[1].length >= open.length;
+      if (closes) open = null;
+      scanned.push({ text: line, fenced: true, level: 0 });
+      continue;
+    }
+    if (fence) {
+      open = { char: fence[1][0], length: fence[1].length };
+      scanned.push({ text: line, fenced: true, level: 0 });
+      continue;
+    }
+    const heading = line.match(MARKDOWN_HEADING_RE);
+    scanned.push({ text: line, fenced: false, level: heading ? heading[1].length : 0 });
+  }
+  return scanned;
+}
+
 // Returns the first matching section's heading and raw body, or null.
 function findSection(lines) {
-  const start = lines.findIndex((line) => HEADING_RE.test(line));
+  const scanned = scanLines(lines);
+  const start = scanned.findIndex((line) => !line.fenced && HEADING_RE.test(line.text));
   if (start === -1) return null;
-  const level = lines[start].match(/^#+/)[0].length;
-  let end = lines.length;
-  for (let i = start + 1; i < lines.length; i++) {
-    const m = lines[i].match(ANY_HEADING_RE);
-    if (m && m[1].length <= level) {
+  const level = scanned[start].level;
+  let end = scanned.length;
+  for (let i = start + 1; i < scanned.length; i++) {
+    const line = scanned[i];
+    if (!line.fenced && line.level > 0 && line.level <= level) {
       end = i;
       break;
     }
   }
-  return { heading: lines[start].trim(), body: lines.slice(start + 1, end).join("\n") };
+  return {
+    heading: scanned[start].text.trim(),
+    body: scanned.slice(start + 1, end).map((line) => line.text).join("\n"),
+  };
 }
 
 const stripComments = (text) => text.replace(/<!--[\s\S]*?-->/g, "");
@@ -85,13 +120,24 @@ function collectProblems(body) {
   return [];
 }
 
+// `PR_HEAD_FORK` is the authoritative flag when present. Otherwise compare
+// slugs; an empty head slug with a known base means "unknown origin", which is
+// treated like a fork so an external contributor never sees a false red.
+function detectFork(headRepo, baseRepo) {
+  const headFlag = (process.env.PR_HEAD_FORK ?? "").trim().toLowerCase();
+  if (headFlag === "true") return true;
+  if (headRepo === "" && baseRepo !== "") return true;
+  if (headRepo !== "" && baseRepo !== "") return headRepo !== baseRepo;
+  return false; // local run: same-repo semantics
+}
+
 const body = readBody();
 const problems = collectProblems(body);
 
 const headRepo = (process.env.PR_HEAD_REPO ?? "").trim().toLowerCase();
 const baseRepo = (process.env.PR_BASE_REPO ?? "").trim().toLowerCase();
-const isFork = headRepo !== "" && baseRepo !== "" && headRepo !== baseRepo;
-const origin = isFork ? "fork（只警告）" : "同仓库分支（违反即失败）";
+const isFork = detectFork(headRepo, baseRepo);
+const origin = isFork ? "fork / 来源未知（只警告）" : "同仓库分支（违反即失败）";
 const repoSlug = baseRepo || headRepo || "(unknown)";
 
 const summary = [

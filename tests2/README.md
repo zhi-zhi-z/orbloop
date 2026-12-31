@@ -1,6 +1,6 @@
 ﻿# tests2 — 运行时不变量的回归层
 
-> 2026-12-31 状态：`tests2` **915 条：915 通过 / 0 跳过 / 0 失败**；
+> 2026-12-31 状态：`tests2` **934 条：934 通过 / 0 跳过 / 0 失败**；
 > `tests/` **15/15 通过**；`desktop/tests` **10/10 通过**（8 条真实 engine 子进程 + 2 条静态 spec/renderer 检查）；`tsc --noEmit` 通过；`test:soak` 通过；`npm run test:coverage`（含 per-module gates + raw CJS/ESM guard）与 `npm run test:mutation` 通过；验收标准见 [../docs/stability-acceptance-2026-12-26.md](../docs/stability-acceptance-2026-12-26.md)。
 
 ## 为什么这样组织
@@ -223,6 +223,7 @@
 | `system-line.test.ts` | 🔵 | #93 系统输出第三层：`formatSystemLine` 两空格缩进 + 严重度字形/颜色（info/success/warn/error 可分辨），字形按控制台三档降级；`systemLine` 只在从用户行/回复/工具框进入系统块时补**一个**空行（系统行之间不空）；`[orbloop:error]` 两侧各一空行；工具框/ diff 渲染器不受影响 |
 | `auto-commit.test.ts` | 🟢 | #113 轮末自动提交先判断是否 git 仓库：**明确的**非仓库（`fatal: not a git repository`）静默跳过——stdout/stderr 一个字节都不出、不记 error report、不创建仓库；探针因别的原因失败（git 不在 PATH / dubious ownership / 3s 超时）仍保留一行 `[orbloop:error] repl:`（带 git 的原因），免得「有仓库、提交停了」无声；真仓库仍照常 `git add -A` + 提交、`git: committed [orbloop] <summary>` 系统行不变，干净工作树同样静默 |
 | `reply-layers-e2e.test.ts` | 🟢 | #93 真 REPL + 本地 SSE stub：一轮里用户行（`◇ You >`）、回复（仅首行 `●`，代码块原样）、系统行（一个空行 + `· turn:`/`Saved`）三层分开；纯空白回复不打标记、空回复纠偏提示仍自成一块且只有一个 `●` |
+| `pr-body-check.test.ts` | 🔵 | PR 正文形状检查（`scripts/check-pr-body.mjs`，真子进程跑，看退出码与 `::error`/`::warning`）：缺验证段 / 段内只有 HTML 注释 / 段内只有散文 / 空正文 / 标题下无内容必须红；反引号命令、裸 `npm run`、链接、`###` 子标题下的命令必须绿；围栏（```/~~~）双向——`# 注释` 不截断段、代码块里的 `## Verification` 不算段；同仓库违规红、fork 与来源未知只 warning 并写 `fork_reminder=true`；未填写的模板本身必须红 |
 | `soak-loop.ts` | 🧪 | 脚本化 provider 驱动真 `queryLoop` 跑 N 轮（真实 `TranscriptWriter`）：history/audit/heap 有界、压缩触发、工具 100%、token/cache 记账、转写落盘并 `resumeSession` 回放；输出 soak-report.json |
 | `prompt-live-eval.ts` | 🧪 | **可选真实模型 live eval（非 CI；需要 provider/key，不执行工具）**：11 场景经真实 `prepareTurnPrompt` + 模式工具面（normal/read-only/autonomous），首条 assistant 回复按 required/forbidden 工具、文本信号、注入警告打分；支持 `--dry-run`（无 API）与 JSON 报告；方案/成本/局限见 `docs/prompt-live-eval.md` |
 | `soak-groups.ts` | 🧪 | 真 inbox + 真 `queryLoop` 的 **3 成员**（lead + A + B）循环：lead task + B task → A result → B 被 result 叫醒但不 ACK → lead status；每轮恰好 3 turn、无 drain 循环、ledger 记账、prune 只留 A 的未读 status；输出 soak-groups-report.json |
@@ -330,7 +331,7 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：Windows **915 / 915 pass / 0 skip / 0 fail**（2026-12-31；v1.25.15 + #59/#97/#98/#110/#79/#80/#81/#85/#86/#99 本机实测）；Linux 由 CI job 实测（v1.25.12 基线为 676/679 pass + 3 条平台条件跳过：2 条 Windows-only console、1 条 system layer path 为 `/etc`；v1.25.13 / v1.25.14 / v1.25.15 / #99 新增用例全部跨平台，无 Windows-only 断言）。
+- `tests2`：Windows **934 / 934 pass / 0 skip / 0 fail**（2026-12-31；v1.25.15 + #59/#97/#98/#110/#79/#80/#81/#85/#86/#99 + `pr-body-check` 16 条 本机实测）；Linux 由 CI job 实测（v1.25.12 基线为 676/679 pass + 3 条平台条件跳过：2 条 Windows-only console、1 条 system layer path 为 `/etc`；v1.25.13 / v1.25.14 / v1.25.15 / #99 新增用例全部跨平台，无 Windows-only 断言）。
 - `desktop/tests`：**10 / 10 pass**（8 条真实 engine 子进程 + 2 条静态检查；不进入 `tests2`/c8 计数；CI Windows+Linux 跑 `npm run test:desktop`，Electron GUI 不跑）。
 - `tests`：**15 / 15 pass**（删除 `tests/assembler.test.ts` 后）。
 - `test:soak`：默认 120 轮 + 20 个 3 成员 group cycles（=60 turns）通过；实测 loop 20/60/120/500 轮、group 5/20 cycles（CI 60+20 cycles、nightly 500+50 cycles）；120 轮含 transcript 822 行/318KB 且 resume 480 msgs；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。

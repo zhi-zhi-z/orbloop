@@ -61,7 +61,15 @@ npm run test:soak
 4. 安全问题不要走私开 Issue/PR；按 [SECURITY.md](SECURITY.md) 通过 GitHub Security Advisories 私下报告。普通 bug 请用 Issue 表单。
 5. 提交即表示你同意以仓库的 [MIT License](LICENSE) 发布你的贡献。
 
-> squash 合并时，`Fixes #N` / `Refs #…` 要写在**提交正文的尾注**里，issue 才会自动关闭；只写在 PR 正文里不会触发。
+> 关联 issue：PR 正文写 `Fixes #N`（要关闭）或 `Refs #N`（只关联），GitHub 在合入默认分支时自动关闭；仓库约定**同时**把 `Fixes #N` / `Refs #…` 写进 squash 提交的正文尾注，这样 `git log` 里也能直接看到关联（正文里的关键词只活在 PR 页面上）。
+
+`pr-body` 检查（[.github/workflows/pr-body.yml](.github/workflows/pr-body.yml)，脚本 `scripts/check-pr-body.mjs`）只看正文形状，规则与处置：
+
+- **会红**：同仓库分支的 PR 缺 `## Verification` / 段内为空 / 段内没有命令或链接 → job 红（不是 required check，红了也不挡合并，等维护者决定是否设成 required）。
+- **不会红**：fork PR 与来源未知的 PR 只在该 job 里写 `::warning` 并留一条提醒评论，属于 **advisory**（fork 的 token 只读，评论可能发不出去，也不影响结果）。
+- **兜底**：维护者（有写权限）给单个 PR 打 `pr-body-skip` 标签即跳过检查，job summary 会写明「已跳过」。
+- **怎么修**：补一节 `## Verification` 写实际跑过的命令和结果即可；改正文（`edited`）或 push 都会自动重跑。
+
 
 ## 需要帮助
 

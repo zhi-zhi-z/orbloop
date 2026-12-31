@@ -4,8 +4,15 @@ name: pr-body
 # contains at least one command or link. Wording, length and the other sections
 # stay free text (see .github/PULL_REQUEST_TEMPLATE.md).
 #
-# Fork PRs must never see red: a violation there is only a ::warning plus one
-# reminder comment. The `pr-body-skip` label is the maintainer escape hatch.
+# Trust boundary: the job checks out the BASE commit, never the PR head/merge
+# ref, so the checker it runs is the one already on the base branch — a PR
+# cannot green itself by editing scripts/check-pr-body.mjs. (The workflow file
+# itself still comes from the merge ref; making that tamper-proof needs a
+# required review / external App, which is branch-protection territory.)
+#
+# Fork PRs never see red: a violation there is only a ::warning plus one
+# reminder comment, so this job is advisory for external contributors. The
+# `pr-body-skip` label is the maintainer escape hatch.
 
 on:
   pull_request:
@@ -29,6 +36,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # Base commit only: never execute a checker supplied by the PR.
+          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -43,13 +52,31 @@ jobs:
             echo "标签 \`pr-body-skip\` 命中，本次不校验正文形状。"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # One-off: on the PR that introduces the checker, the base branch does not
+      # have scripts/check-pr-body.mjs yet. Skip with a visible reason instead of
+      # failing on a missing file; every later PR runs the base copy.
+      - name: Probe the base for the checker
+        id: base
+        run: |
+          if [ -f scripts/check-pr-body.mjs ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## PR 正文形状检查：跳过"
+              echo ""
+              echo "base 提交里还没有 \`scripts/check-pr-body.mjs\`（它由引入本检查的 PR 携带）；合入后每个 PR 都会自动生效。"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Check PR body shape
         id: pr-body
-        if: ${{ !contains(github.event.pull_request.labels.*.name, 'pr-body-skip') }}
+        if: ${{ steps.base.outputs.present == 'true' && !contains(github.event.pull_request.labels.*.name, 'pr-body-skip') }}
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           PR_BASE_REPO: ${{ github.repository }}
+          PR_HEAD_FORK: ${{ github.event.pull_request.head.repo.fork }}
         run: node scripts/check-pr-body.mjs
 
       # Same-repo violations already failed the step above. Fork violations exit
