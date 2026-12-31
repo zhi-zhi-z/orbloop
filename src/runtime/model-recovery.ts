@@ -64,6 +64,8 @@ export interface ModelRecoveryResult {
   sameRequestRetries: number;
   shapeRecoveries: number;
   delayMs?: number;
+  /** True when a user interrupt (not a provider failure) ended the turn. */
+  aborted?: boolean;
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -127,7 +129,7 @@ export async function recoverFromModelError(input: ModelRecoveryInput): Promise<
   let recoveries = input.shapeRecoveries ?? 0;
 
   // A user interrupt is not a provider failure: no block, no retry, no memory.
-  if (facts.kind === "aborted") return { action: "break", sameRequestRetries: retries, shapeRecoveries: recoveries };
+  if (facts.kind === "aborted") return { action: "break", aborted: true, sameRequestRetries: retries, shapeRecoveries: recoveries };
 
   // The full explanation block (what you see / 原因 / 下一步) is printed once per
   // failure streak: repeating it on every attempt is noise, and the same

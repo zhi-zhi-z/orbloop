@@ -1,6 +1,6 @@
 ﻿# tests2 — 运行时不变量的回归层
 
-> 2026-12-31 状态：`tests2` **911 条：911 通过 / 0 跳过 / 0 失败**；
+> 2026-12-31 状态：`tests2` **915 条：915 通过 / 0 跳过 / 0 失败**；
 > `tests/` **15/15 通过**；`desktop/tests` **10/10 通过**（8 条真实 engine 子进程 + 2 条静态 spec/renderer 检查）；`tsc --noEmit` 通过；`test:soak` 通过；`npm run test:coverage`（含 per-module gates + raw CJS/ESM guard）与 `npm run test:mutation` 通过；验收标准见 [../docs/stability-acceptance-2026-12-26.md](../docs/stability-acceptance-2026-12-26.md)。
 
 ## 为什么这样组织
@@ -205,7 +205,7 @@
 | `bash-exit-semantics.test.ts` | 🟢 | v1.25.15：`interpretExit()` 一个口径——`;` / `&&` / `||` 是语句、`|` 才是管道；probe（grep/rg/diff/cmp/test + head/tail/wc 等透明过滤器）exit 1 是「答案是否」，含可失败程序的管道不是 probe；SIGPIPE 141 良性；运行时崩溃栈即使 exit 0 也降级，`cat crash.log` 不降级；`expectedExitCodes` 只标注、绝不翻转 success |
 | `empty-completion.test.ts` | 🔵 | v1.25.15：空响应判定（无正文 + 无工具调用，纯空白算空）、诊断（`finishReason`/`completionTokens`/`nearLimit`，provider 未回报 usage 记 null 而不是 0）、`recoveryMaxTokens` 减半且不低于下限不超过原值、`[RECOVERY]` 与中断提示的文案要素 |
 | `empty-completion-recovery.test.ts` | 🟢 | v1.25.15：真 `queryLoop`——顶到上限的空回复被记录且重试改变形状、无 usage 也照样纠偏、纠偏后上限复原且下一轮干净、异常路径由 `finally` 清空 override、中途 `/model` 改的上限压过纠偏值、连续三次空响应中断本轮并给出下一步（中断提示同样在终端与桌面通道逐字一致） |
-| `turn-output.test.ts` | 🟢 | #99 输出层保证：轮末无正文时出现**一条**固定说明 + 本轮统计（步数 / 工具调用数 / 最后一条结果首行）+ 退出原因，且正常结束（`finish_task`）、步数上限、空回复硬停、错误恢复放弃四条路径都走同一收尾；有正文的轮次不加任何一行；连续 N 步静默每 N 步出现一次状态行（点名工具与上一条结果，不在第 4/5 步重复），`ORBLOOP_SILENT_STEP_NOTICE` 改 N、`0` 关闭；没有 engine sink 时终端仍拿到同一串文案 |
+| `turn-output.test.ts` | 🟢 | #99 输出层保证：轮末无正文时出现**一条**固定说明 + 本轮统计（步数 / 工具调用数 / 最后一条结果首行）+ 退出原因，且正常结束（`finish_task`）、步数上限、空回复硬停、错误恢复放弃、死循环、中断六条路径都走同一收尾（循环体内的异常也落到同一 `catch` → 同一收尾）；有正文的轮次（含带 `summary` 的 `finish_task`）不加任何一行；连续 N 步静默每 N 步出现一次状态行（点位到工具 + 目标参数 + 当前 todo + 上一条结果，输出经同一 sanitizer + ANSI 序列剥离），不在第 4/5 步重复；`ORBLOOP_SILENT_STEP_NOTICE` 改 N、`0` 关闭；没有 engine sink 时终端仍拿到同一串文案，`TURN_NO_BODY` 记录里带那句原文 |
 
 > 安全相关的跨文件断言还在：`subtasks-security.test.ts`（注入守卫、工作区写/读门禁）、
 > `concurrency-sandbox.test.ts`（危险命令）、`auto-verify.test.ts`（失败输出不污染上下文）。
@@ -255,7 +255,7 @@
 | GC 破坏性：坏心跳/链接/trash 冲突/幂等/移入时间 TTL | `session-gc-adversarial.test.ts` |
 | 跨实例 telemetry 快照 + `/api/metrics` 聚合 | `metrics-aggregate.test.ts`、`metrics-snapshot-wire.test.ts` |
 | `finish_task` 收尾 plan + task table | `completion.test.ts`、`p4-finish-edges.test.ts` |
-| 轮末必须有一句人话：无正文时固定说明 + 统计，四条退出路径同一收尾；连续静默每 N 步一条状态行 | `turn-output.test.ts` |
+| 轮末必须有一句人话：无正文时固定说明 + 统计，六条退出路径同一收尾；连续静默每 N 步一条状态行（工具 + 目标 + todo + 上一条结果） | `turn-output.test.ts` |
 | `finish_task(blocked)` / worker / autonomous 可见性 | `p4-finish-edges.test.ts` |
 | auto-verify 失败限定当前 step；两次失败取消 | `auto-verify.test.ts`（探测侧）、`p4-finish-edges.test.ts`（循环侧） |
 | 组消息 kind：status/chat 不唤醒 | `inbox.test.ts`、`autonomy-gate.test.ts` |
@@ -329,7 +329,7 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：Windows **911 / 911 pass / 0 skip / 0 fail**（2026-12-31；v1.25.15 + #59/#97/#98/#110/#79/#80/#81/#85/#86/#99 本机实测）；Linux 由 CI job 实测（v1.25.12 基线为 676/679 pass + 3 条平台条件跳过：2 条 Windows-only console、1 条 system layer path 为 `/etc`；v1.25.13 / v1.25.14 / v1.25.15 / #99 新增用例全部跨平台，无 Windows-only 断言）。
+- `tests2`：Windows **915 / 915 pass / 0 skip / 0 fail**（2026-12-31；v1.25.15 + #59/#97/#98/#110/#79/#80/#81/#85/#86/#99 本机实测）；Linux 由 CI job 实测（v1.25.12 基线为 676/679 pass + 3 条平台条件跳过：2 条 Windows-only console、1 条 system layer path 为 `/etc`；v1.25.13 / v1.25.14 / v1.25.15 / #99 新增用例全部跨平台，无 Windows-only 断言）。
 - `desktop/tests`：**10 / 10 pass**（8 条真实 engine 子进程 + 2 条静态检查；不进入 `tests2`/c8 计数；CI Windows+Linux 跑 `npm run test:desktop`，Electron GUI 不跑）。
 - `tests`：**15 / 15 pass**（删除 `tests/assembler.test.ts` 后）。
 - `test:soak`：默认 120 轮 + 20 个 3 成员 group cycles（=60 turns）通过；实测 loop 20/60/120/500 轮、group 5/20 cycles（CI 60+20 cycles、nightly 500+50 cycles）；120 轮含 transcript 822 行/318KB 且 resume 480 msgs；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。

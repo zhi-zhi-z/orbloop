@@ -1307,20 +1307,24 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 
       // Issue #99: a step that only calls tools prints nothing of its own (text
       // reaches the screen through onTextDelta alone). Every N consecutive silent
-      // steps, say what is running and what the previous result was — a local
-      // line, no model call, nothing added to the prompt. A step that DID speak
-      // resets the count, so a narrating model never sees this.
+      // steps, say what is running (tool + its target), which todo it serves, and
+      // what the previous result was — a local line, no model call, nothing added
+      // to the prompt. A step that DID speak resets the count, so a narrating
+      // model never sees this.
       silentSteps = turnText.trim().length > 0 ? 0 : silentSteps + 1;
       if (shouldAnnounceSilentStep(silentSteps, silentStepEvery)) {
+        const liveTodos = runtimeState.todoList ?? [];
+        const currentTodo = liveTodos.find((t) => t.status === "in_progress") ?? liveTodos.find((t) => t.status === "pending");
         const notice = silentStepNotice({
           step: stepNum,
           silentSteps,
-          tools: toolCalls.map((tc: any) => tc.name),
+          calls: toolCalls.map((tc: any) => ({ name: String(tc.name ?? ""), args: tc.args })),
+          todo: currentTodo?.content ?? null,
           lastResult: lastToolResult,
         });
         ln(systemLine(notice, "info"));
         errToChat(notice);
-        logEvent("SILENT_STEP", { step: stepNum, silentSteps, threshold: silentStepEvery, tools: toolCalls.map((tc: any) => tc.name), llmCalls, toolCalls: toolCallCount });
+        logEvent("SILENT_STEP", { step: stepNum, silentSteps, threshold: silentStepEvery, calls: toolCalls.map((tc: any) => String(tc.name ?? "")), todo: currentTodo?.content ?? "", llmCalls, toolCalls: toolCallCount, notice });
       }
 
       // === ACT phase ===
@@ -1415,14 +1419,25 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       toolCallCount += toolCalls.length;
       // Issue #99: the close-out and silent-step lines quote what the last tool
       // actually said — its name, whether it worked, and the first line of the
-      // result (of the error when it failed).
+      // result (of the error when it failed). The text goes through the SAME
+      // sanitizer the tool box uses (control bytes, ANSI escapes, binary and
+      // truncation markers), so an external page's colour codes or garbage can
+      // never end up inside a line orbloop writes in its own voice.
       const lastRun = batch.results[batch.results.length - 1];
       if (lastRun) {
         const lastAsked = toolCalls[toolCalls.length - 1];
+        const lastFqn = resolveToolFqn(String(lastAsked?.name ?? ""));
+        const raw = lastRun.success ? lastRun.output : lastRun.error ?? lastRun.output;
+        // ANSI sequences go out whole first (ESC + CSI/OSC), so a colour code
+        // leaves no "[31m" fragment behind; the shared sanitizer then handles
+        // control bytes, binary detection and truncation as it does for the box.
+        const noAnsi = String(raw ?? "")
+          .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
+          .replace(/\x1b\][^\x07]*\x07/g, "");
         lastToolResult = {
-          name: normalizePendingToolName(lastAsked?.name ?? ""),
+          name: normalizePendingToolName(String(lastAsked?.name ?? "")),
           success: !!lastRun.success,
-          firstLine: firstLineOf(lastRun.success ? lastRun.output : lastRun.error ?? lastRun.output),
+          firstLine: firstLineOf(sanitizeToolOutput(noAnsi, lastFqn, { args: lastAsked?.args })),
         };
       }
       // Explicit completion: the model called orbloop:finish_task. End the
@@ -1461,18 +1476,23 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
 	      sameRequestRetries = recovery.sameRequestRetries;
 	      shapeRecoveries = recovery.shapeRecoveries;
 	      if (recovery.action === "continue") continue;
-	      turnExit = "error";
+	      // A user interrupt that surfaced as a provider error is not a failure
+	      // recovery giving up — the close-out must not tell the user otherwise.
+	      turnExit = recovery.aborted ? "interrupted" : "error";
 	      break;
 	    }
 	  }
   // ---- Turn close-out (issue #99) -----------------------------------------
   // Every way this loop can end is a `break` above (normal end, step/budget
   // stop, empty-reply hard stop, give-up after error recovery, interrupt, loop
-  // stop), so this is the ONE closing point they all share. A turn with no body
-  // byte still gets one fixed line carrying its own numbers instead of ending on
-  // `Saved · orbloop continue …`, which reads like a conclusion. Local text: no
-  // model call, nothing appended to the conversation, so a silent turn cannot
-  // spend again just to explain itself.
+  // stop), so this is the ONE closing point they all share. Exceptions thrown
+  // inside the body land in the `catch` above (it always breaks or continues),
+  // so a throwing tool cannot skip this line either; an exception thrown in the
+  // loop header before that `try` is a crash of the turn, not a turn ending.
+  // A turn with no body byte still gets one fixed line carrying its own numbers,
+  // so `Saved · orbloop continue …` never arrives as the first thing said.
+  // Local text: no model call, nothing appended to the conversation, so a silent
+  // turn cannot spend again just to explain itself.
   if (finalText.trim().length === 0) {
     const notice = noBodyTurnNotice({
       steps: stepNum,
@@ -1488,6 +1508,10 @@ async function queryLoop(input: string, opts?: { source?: "user" | "autonomous" 
       exit: turnExit, steps: stepNum, llmCalls, toolCalls: toolCallCount,
       lastTool: lastToolResult?.name ?? "", lastOk: lastToolResult?.success ?? null,
       lastFirstLine: lastToolResult?.firstLine ?? "", limitReason: turnLimitStop,
+      // The sentence itself, not just the fields it was built from: "写进会话
+      // 记录，用户下一轮还能指回来" means the transcript can be read back, not
+      // recomputed by whoever remembers the format.
+      notice,
     });
   }
   // Persist ONLY this turn's new messages. `messages` starts with the whole

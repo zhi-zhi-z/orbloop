@@ -18,10 +18,10 @@
 //   1. a turn that ends with no body byte still gets ONE fixed line plus the
 //      turn's own numbers, on every exit path (normal end, step/budget stop,
 //      empty-reply hard stop, give-up after error recovery, interrupt, loop
-//      stop), and the same numbers are logged for the transcript;
+//      stop), and the same text is logged for the transcript;
 //   2. a chain of N consecutive silent steps gets ONE line saying which tool is
-//      running and what the previous result was; N is configurable
-//      (`ORBLOOP_SILENT_STEP_NOTICE`, default 3) and 0 turns it off.
+//      running on what, the current todo, and what the previous result was; N is
+//      configurable (`ORBLOOP_SILENT_STEP_NOTICE`, default 3) and 0 turns it off.
 //
 // Copy is composed once and handed to both surfaces (terminal via `systemLine`,
 // desktop chat via `errToChat`) — the rule #93/#97 settled: a notice routed
@@ -58,9 +58,9 @@ export interface LastToolResult {
 }
 
 /**
- * Steps between two silent-step notices. Unset / empty / non-numeric → default;
- * `0` (or any negative value) disables the notice; a fractional value is
- * rounded down so N is always a whole step count.
+ * Steps between two silent-step notices. `0` disables the notice; an unset,
+ * empty, non-numeric or negative value is not a threshold and falls back to the
+ * default; a fractional value is rounded down so N is always a whole step count.
  */
 export function silentStepThreshold(env: Record<string, string | undefined> = process.env): number {
   const raw = env[SILENT_STEP_ENV];
@@ -88,11 +88,47 @@ export function firstLineOf(text: unknown, max = MAX_FIRST_LINE): string {
   return "";
 }
 
-/** Tool names as they read to a user: `orbloop:bash` / `orbloop_bash` → `bash`. */
-export function displayToolNames(names: readonly string[], max = 3): string {
-  const clean = names.filter((n) => typeof n === "string" && n.trim()).map((n) => normalizePendingToolName(n));
-  if (clean.length === 0) return "工具";
-  return `${clean.slice(0, max).join("、")}${clean.length > max ? "…" : ""}`;
+/** One call as the notices describe it: the tool plus the argument it aims at. */
+export interface ToolCallSummary {
+  name: string;
+  args?: unknown;
+}
+
+/**
+ * The argument that says WHAT a call is aimed at, so ten `webfetch` steps do not
+ * read as ten identical lines: `read src/a.ts`, `webfetch https://…`,
+ * `bash git status`. Priority keys first, then the first string argument; control
+ * bytes are flattened (the value is model input and may carry them) and the
+ * result is capped to one short phrase.
+ */
+export function toolTarget(args: unknown, max = 60): string {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return "";
+  const rec = args as Record<string, unknown>;
+  const preferred = ["path", "file_path", "file", "url", "query", "pattern", "command", "cmd", "prompt", "text", "id"];
+  let value = "";
+  for (const key of preferred) {
+    const v = rec[key];
+    if (typeof v === "string" && v.trim()) { value = v; break; }
+  }
+  if (!value) {
+    for (const v of Object.values(rec)) {
+      if (typeof v === "string" && v.trim()) { value = v; break; }
+    }
+  }
+  const clean = value.replace(/[\x00-\x1F\x7F]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+}
+
+/** Tool calls as they read to a user: `orbloop:bash` → `bash git status`. */
+export function displayToolCalls(calls: readonly ToolCallSummary[], max = 3): string {
+  const parts = calls.slice(0, max).map((call) => {
+    const name = normalizePendingToolName(call.name ?? "");
+    const target = toolTarget(call.args);
+    return target ? `${name} ${target}` : name;
+  }).filter((part) => part.trim());
+  if (parts.length === 0) return "工具";
+  return `${parts.join("、")}${calls.length > max ? "…" : ""}`;
 }
 
 function describeResult(result: LastToolResult | null | undefined, label: string): string {
@@ -104,19 +140,24 @@ function describeResult(result: LastToolResult | null | undefined, label: string
 
 /**
  * One line inserted while a tool chain keeps running without speaking: which
- * tool is about to run, how long it has been silent, and what the previous
- * result was — the three facts a `Working...` spinner never carried.
+ * tool is about to run on what, the todo it is presumably serving, and what the
+ * previous result was — the four facts a `Working...` spinner never carried.
+ * (#99 asked for "在试什么" and named 当前 todo 项 as one of the data sources.)
  */
 export function silentStepNotice(p: {
   /** Loop step this batch belongs to (1-based). */
   step: number;
   /** Consecutive steps with no body text, this one included. */
   silentSteps: number;
-  /** Tool names this step is about to run. */
-  tools: readonly string[];
+  /** Calls this step is about to run. */
+  calls: readonly ToolCallSummary[];
+  /** The in-progress (or next pending) todo item, when there is one. */
+  todo?: string | null;
   lastResult?: LastToolResult | null;
 }): string {
-  return `连续 ${p.silentSteps} 步没有正文：第 ${p.step} 步正在执行 ${displayToolNames(p.tools)}${describeResult(p.lastResult, "上一条结果")}。这不是卡住，工具结果仍在进入上下文。`;
+  const todo = (p.todo ?? "").trim();
+  const todoPart = todo ? `；当前待办：${todo.length > 60 ? `${todo.slice(0, 60)}…` : todo}` : "";
+  return `连续 ${p.silentSteps} 步没有正文：第 ${p.step} 步正在执行 ${displayToolCalls(p.calls)}${todoPart}${describeResult(p.lastResult, "上一条结果")}。这不是卡住，工具结果仍在进入上下文。`;
 }
 
 /** What each exit path says about itself in the close-out line. */
