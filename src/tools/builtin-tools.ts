@@ -529,8 +529,10 @@ same rules the file tools use. Refused: system paths, .git/.orbloop/.claude/.env
 ~/.ssh, out-of-workspace targets, and \`rm -rf node_modules\` / deleting the workspace
 root (use the rm tool for those — it asks for one separate confirmation). Ordinary
 subdirectories (dist/, build/, tmp/) are still yours to delete. Only the paths the
-command NAMES count: variables, \`$( )\`, globs, xargs and scripts are never refused
-for their paths — they get one "not checked" line. This is a guard, not a sandbox.`,
+command NAMES count: variables, \`$( )\`, globs and xargs are never refused for their
+paths — they get one "not checked" line. Scripts are never parsed: \`npm run clean\` or
+\`sh script.sh\` deletes whatever the script says and gets no line at all. This is a
+guard, not a sandbox.`,
     parameters: [
       { name: "command", type: T, required: true, description: "Shell command or pipeline to execute" },
       { name: "cwd", type: T, required: false, description: "Working directory (default: project root)" },

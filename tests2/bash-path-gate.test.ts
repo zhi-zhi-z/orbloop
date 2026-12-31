@@ -613,4 +613,9 @@ test("#125 脚本类是真的完全静默：npm run clean / sh script.sh / make 
     assert.equal(v.deny, undefined, cmd);
     assert.equal(v.deleteGate, undefined, `${cmd} 不许凭空造一条未验证提示`);
   }
+  // 模型可见的工具描述也要与实测一致：脚本不解析、也不出提示行。
+  const desc = String(bashTool.description);
+  assert.doesNotMatch(desc, /xargs and scripts are never refused/, "旧文案把 scripts 也算进「会出一条未检查提示」");
+  assert.match(desc, /Scripts are never parsed/, "要写明脚本根本不解析");
+  assert.match(desc, /gets no line at all/, "要写明脚本删除不产生任何提示行");
 });
