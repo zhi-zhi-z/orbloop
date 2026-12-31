@@ -242,8 +242,9 @@ function isFindDelete(args: string[]): boolean {
 }
 
 /** The starting points of a find command: the words before its expression, with
- *  GNU find's leading global options (`-H`/`-L`/`-P`, `-D debugopts`) skipped —
- *  `find -L build …` starts at `build`, not at the workspace root (#127 review). */
+ *  GNU find's leading global options (`-H`/`-L`/`-P`, `-D debugopts`, `-Olevel`)
+ *  skipped — `find -L build …` starts at `build`, not at the workspace root
+ *  (#127 review). */
 function findStartDirs(args: string[]): string[] {
   const starts: string[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -251,6 +252,7 @@ function findStartDirs(args: string[]): string[] {
     if (a === "-H" || a === "-L" || a === "-P") continue;
     if (a === "-D") { i++; continue; } // `-D debugopts` takes its own word
     if (/^-D./.test(a)) continue;
+    if (/^-O\d*$/.test(a)) continue; // `-O1`/`-O2`/`-O3` optimisation level
     if (a.startsWith("-") || a === "!" || a === "(") break;
     starts.push(a);
   }
@@ -1026,19 +1028,20 @@ export function scanDeleteTargets(command: string, ctx: ActionContext = {}): Del
     }
     if (spec.targets.length === 0) return;
     for (const raw of spec.targets) {
-      // One expression operand is unverified ON ITS OWN (#127 review): the other
-      // operands are still literal and still judged, so
-      // `Remove-Item -Recurse (Join-Path 'sub' 'x'), node_modules` keeps judging
-      // `node_modules` instead of dropping the whole spec.
-      if (ps && isPowerShellExpression(raw)) {
-        scan.unverified.push(`${spec.label}：操作数是 PowerShell 表达式（${raw}），删除目标未验证`);
-        continue;
-      }
-      // PowerShell's comma operator builds an array (`Remove-Item build,node_modules`
-      // deletes both paths). Only a PowerShell operand is split: in POSIX/cmd a
-      // comma is an ordinary file-name character.
+      // The comma split comes FIRST (#127 review): PowerShell's comma operator
+      // builds an array, and `(Join-Path 'sub' 'x'),node_modules` tokenizes into
+      // ONE word — judging that whole word as an expression dropped the
+      // `node_modules` riding along in it. Only a PowerShell operand is split: in
+      // POSIX/cmd a comma is an ordinary file-name character.
       const words = ps ? raw.split(",").filter((w) => w.trim()) : [raw];
       for (const word of words) {
+        // One expression operand is unverified ON ITS OWN: the other operands are
+        // still literal and still judged, so `… (Join-Path 'sub' 'x'), node_modules`
+        // keeps judging `node_modules` instead of dropping the whole spec.
+        if (ps && isPowerShellExpression(word)) {
+          scan.unverified.push(`${spec.label}：操作数是 PowerShell 表达式（${word}），删除目标未验证`);
+          continue;
+        }
         const op = staticOperand(word, cwd, state.home);
         if (op.unresolved || !op.path) {
           scan.unverified.push(`${spec.label}：${op.unresolved ?? `无法判定 ${word}`}`);
