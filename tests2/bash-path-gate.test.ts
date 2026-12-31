@@ -588,11 +588,10 @@ test("#125 PowerShell 表达式不假装检查过：表达式操作数与管道�
   ];
   for (const cmd of cases) {
     const analysis = analyzeBashPaths(cmd, ws);
-    assert.deepEqual(
-      analysis.targets.filter((t) => t.kind === "delete"),
-      [],
-      `${cmd} 不能把表达式碎片当成「工作区内已判过的字面路径」`,
-    );
+    // 表达式碎片（`(Join-Path`、`x)` …）不许当成「工作区内已判过的字面路径」；
+    // 表达式里的普通字面词（`sub`）会被判，但只会多拒、不会漏拒（#127）。
+    const judged = analysis.targets.filter((t) => t.kind === "delete").map((t) => t.token);
+    assert.ok(judged.every((raw) => !/[()]/.test(raw)), `${cmd} 不能把表达式碎片当成已判目标：${JSON.stringify(judged)}`);
     assert.ok(analysis.unverifiedDeletes.length > 0, `${cmd} 必须记成未验证`);
     const v = judgeBashCommand(cmd, ws);
     assert.equal(v.deny, undefined, `${cmd} 口径是「未验证」，不是拒绝`);
@@ -618,4 +617,79 @@ test("#125 脚本类是真的完全静默：npm run clean / sh script.sh / make 
   assert.doesNotMatch(desc, /xargs and scripts are never refused/, "旧文案把 scripts 也算进「会出一条未检查提示」");
   assert.match(desc, /Scripts are never parsed/, "要写明脚本根本不解析");
   assert.match(desc, /gets no line at all/, "要写明脚本删除不产生任何提示行");
+});
+
+// ---------------------------------------------------------------------------
+// #127 复核（PR127.md 五条）：逐条复现成立，一并收口
+//   1. find 有多个 -exec 时只读第一个 → 遍历全部子句
+//   2. PowerShell 的 rm/del/erase/rd/rmdir 别名不进表达式判定 → 按上下文纳入
+//   3. 表达式命中后整条 spec 直接 return，同条命令的字面受保护目标漏判 → 逐操作数
+//   4. PowerShell 逗号数组没拆（`build,node_modules` 当一个文件名） → 按数组拆
+//   5. `find -L build` 的起始目录退成根 → 跳过路径前的全局选项
+// ---------------------------------------------------------------------------
+
+test("#127 find 的每个 -exec 都算：删除子句在第二个也进删除门", () => {
+  const deny: Array<[string, RegExp]> = [
+    ["find node_modules -exec echo {} \\; -exec rm {} +", /受保护删除目标（node_modules）/],
+    ["find . -exec echo {} \\; -exec rm -rf {} +", /工作区根/],
+    ["find .git -exec echo {} \\; -execdir rm {} +", /protected workspace metadata/],
+  ];
+  for (const [cmd, expected] of deny) {
+    const v = judgeBashCommand(cmd, ws);
+    assert.ok(v.deny, `${cmd} 必须被拒（真正删除的是第二个 -exec）`);
+    assert.match(v.deny, expected, `${cmd} → ${v.deny}`);
+  }
+  const ok = judgeBashCommand("find build -exec echo {} \\; -exec rm {} +", ws);
+  assert.equal(ok.deny, undefined, "两个 -exec 都不碰受保护目标时照旧放行");
+});
+
+test("#127 PowerShell 删除别名（rm/del/erase/rd/rmdir）在命令串里同判表达式", () => {
+  for (const verb of ["rm", "del", "erase", "rd", "rmdir"]) {
+    const cmd = `powershell -Command "${verb} -Path (Join-Path (Get-Location) node_modules) -Recurse -Force"`;
+    const a = analyzeBashPaths(cmd, ws);
+    assert.deepEqual(a.targets.filter((t) => t.kind === "delete"), [], `${cmd} 不许把表达式碎片当已判目标`);
+    assert.ok(a.unverifiedDeletes.length > 0, `${cmd} 必须记成未验证`);
+    const v = judgeBashCommand(cmd, ws);
+    assert.equal(v.deny, undefined, `${cmd} 口径是「未验证」，不是拒绝`);
+    assert.ok(v.deleteGate, `${cmd} 必须出 [delete-gate] 提示`);
+  }
+  // 同名词在 POSIX 里仍是普通删除：`(x)` 是文件名，不是表达式
+  const posix = analyzeBashPaths('rm -rf "(x)"', ws);
+  assert.deepEqual(posix.targets.filter((t) => t.kind === "delete").map((t) => t.path), [join(ws, "(x)")]);
+  assert.deepEqual(posix.unverifiedDeletes, [], "POSIX 的 rm 不许按 PowerShell 表达式判");
+  assert.equal(judgeBashCommand('rm -rf "(x)"', ws).deleteGate, undefined);
+});
+
+test("#127 表达式操作数只跳过自己：同一条命令里写明的 node_modules 仍判", () => {
+  const cases = [
+    'powershell -Command "Remove-Item -Recurse -Force (Join-Path \'sub\' \'x\'), node_modules"',
+    'powershell -Command "Remove-Item -Recurse -Force (Join-Path \'sub\' \'x\') node_modules"',
+  ];
+  for (const cmd of cases) {
+    const v = judgeBashCommand(cmd, ws);
+    assert.ok(v.deny, `${cmd} 里写明的 node_modules 必须判`);
+    assert.match(v.deny!, /受保护删除目标（node_modules）/, cmd);
+    assert.ok(v.deleteGate, `${cmd} 仍要保留未验证行（表达式那部分没判过）`);
+  }
+});
+
+test("#127 PowerShell 逗号数组按多个路径判，POSIX 的逗号仍是文件名", () => {
+  for (const cmd of [
+    'powershell -Command "Remove-Item -Recurse -Force build,node_modules"',
+    'powershell -Command "rm -Recurse -Force build,node_modules"',
+  ]) {
+    const v = judgeBashCommand(cmd, ws);
+    assert.ok(v.deny, `${cmd} 的 node_modules 不能躲在逗号数组里`);
+    assert.match(v.deny!, /受保护删除目标（node_modules）/, cmd);
+  }
+  assert.equal(judgeBashCommand('powershell -Command "Remove-Item -Recurse -Force build,tmp"', ws).deny, undefined, "拆开后都是普通子目录就照旧放行");
+  const posix = analyzeBashPaths("rm -f build,node_modules", ws);
+  assert.deepEqual(posix.targets.filter((t) => t.kind === "delete").map((t) => t.path), [join(ws, "build,node_modules")], "POSIX 的逗号是文件名的一部分");
+});
+
+test("#127 find 路径前的全局选项（-L/-H/-P/-D）不算起始目录", () => {
+  assert.equal(judgeBashCommand("find -L build -exec rm {} +", ws).deny, undefined, "find -L build 的起始目录是 build");
+  assert.ok(judgeBashCommand("find -L . -exec rm {} +", ws).deny, "起始目录仍是根时照旧拒");
+  assert.equal(judgeBashCommand("find -H build -delete", ws).deny, undefined, "既有 -delete 分支的同一处误报一起修平");
+  assert.ok(judgeBashCommand("find -D tree . -delete", ws).deny, "-D 的 debugopts 也不当起始目录");
 });

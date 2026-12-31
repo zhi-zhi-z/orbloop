@@ -206,9 +206,14 @@ const DELETE_VERBS = new Set(["rm", "unlink", "rmdir", "rimraf", "del", "erase",
 /** PowerShell delete verbs (#125). Their operand is routinely a sub-expression
  *  (`-Path (Join-Path …)`), a variable (`$env:X`) or pipeline input rather than a
  *  path list, so the delete scan reports them as unverified instead of reading
- *  the tokenizer's fragments as in-workspace paths. Cmd's `del`/`rd` are NOT in
- *  this set: `(x)` there is an ordinary file name. */
+ *  the tokenizer's fragments as in-workspace paths. */
 const POWERSHELL_DELETE_VERBS = new Set(["remove-item", "ri"]);
+
+/** The same verbs PLUS PowerShell's own aliases for `Remove-Item` (#127 review).
+ *  `rm` in POSIX and `del`/`erase`/`rd`/`rmdir` in cmd take plain paths, so these
+ *  words only read as PowerShell deletes inside a `powershell`/`pwsh -Command`
+ *  string — see `deleteSpecFor()`'s `powerShell` option. */
+const POWERSHELL_DELETE_ALIASES = new Set(["remove-item", "ri", "rm", "del", "erase", "rd", "rmdir"]);
 
 /** An operand the tokenizer split out of a PowerShell expression. */
 function isPowerShellExpression(raw: string): boolean {
@@ -216,16 +221,40 @@ function isPowerShellExpression(raw: string): boolean {
   return t.startsWith("(") || t.startsWith("@(") || t.includes(")") || t.includes("$") || t.includes("::");
 }
 
-function isFindDelete(args: string[]): boolean {
-  if (args.includes("-delete")) return true;
+/** Every `-exec`/`-execdir` clause of a find command, as its inner argv. GNU find
+ *  runs the clauses in order, so `-exec echo {} \; -exec rm {} +` deletes through
+ *  the SECOND one — reading only the first is how `find <protected> -exec echo {}
+ *  \; -exec rm {} +` slipped past the gate (#127 review). */
+function findExecClauses(args: string[]): string[][] {
+  const clauses: string[][] = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] !== "-exec" && args[i] !== "-execdir") continue;
     const after = args.slice(i + 1);
     const end = after.findIndex((a) => a === ";" || a === "+");
-    const inner = skipPrefixes(end >= 0 ? after.slice(0, end) : after).rest;
-    if (inner.length && DELETE_VERBS.has(basenameLower(inner[0]))) return true;
+    clauses.push(skipPrefixes(end >= 0 ? after.slice(0, end) : after).rest);
   }
-  return false;
+  return clauses;
+}
+
+function isFindDelete(args: string[]): boolean {
+  if (args.includes("-delete")) return true;
+  return findExecClauses(args).some((inner) => inner.length > 0 && DELETE_VERBS.has(basenameLower(inner[0])));
+}
+
+/** The starting points of a find command: the words before its expression, with
+ *  GNU find's leading global options (`-H`/`-L`/`-P`, `-D debugopts`) skipped —
+ *  `find -L build …` starts at `build`, not at the workspace root (#127 review). */
+function findStartDirs(args: string[]): string[] {
+  const starts: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "-H" || a === "-L" || a === "-P") continue;
+    if (a === "-D") { i++; continue; } // `-D debugopts` takes its own word
+    if (/^-D./.test(a)) continue;
+    if (a.startsWith("-") || a === "!" || a === "(") break;
+    starts.push(a);
+  }
+  return starts.length > 0 ? starts : ["."];
 }
 
 const INTERPRETERS = new Set(["python", "python3", "python2", "py", "node", "nodejs", "deno", "bun", "ruby", "perl", "php", "tsx", "ts-node", "Rscript", "julia"]);
@@ -534,9 +563,16 @@ interface DeleteSpec {
   targets: string[];
   unresolvedOperands?: boolean;
   label: string;
+  /** Operands are PowerShell's: expressions/arrays rather than a plain path list. */
+  powerShell?: boolean;
 }
 
-function deleteSpecFor(verb: string, args: string[], allTokens: string[]): DeleteSpec | null {
+function deleteSpecFor(
+  verb: string,
+  args: string[],
+  allTokens: string[],
+  opts: { powerShell?: boolean } = {},
+): DeleteSpec | null {
   const v = verb.toLowerCase();
   let recursive = false;
   let targets: string[] = [];
@@ -598,33 +634,25 @@ function deleteSpecFor(verb: string, args: string[], allTokens: string[]): Delet
     label = "git clean";
   } else if (v === "find") {
     const del = args.indexOf("-delete");
-    const execIdx = args.findIndex((a) => a === "-exec" || a === "-execdir");
-    let execSpec: DeleteSpec | null = null;
-    if (execIdx >= 0) {
-      const after = args.slice(execIdx + 1);
-      const end = after.findIndex((a) => a === ";" || a === "+");
-      const inner = skipPrefixes(end >= 0 ? after.slice(0, end) : after).rest;
-      const innerHead = inner.length ? basenameLower(inner[0]) : "";
-      // ANY delete verb in -exec counts, recursive or not (#125): `find … -exec
-      // rm {} +` deletes through the inner command, so the start directory is a
-      // delete operand the gate has to judge. Reading only the recursive form
-      // left `find node_modules -exec rm {} +` with zero delete targets.
-      execSpec = deleteSpecFor(innerHead, inner.slice(1), inner);
-    }
-    if (del < 0 && !execSpec) return null;
+    // EVERY `-exec`/`-execdir` clause counts, not just the first (#127 review):
+    // `find node_modules -exec echo {} \; -exec rm {} +` deletes through the
+    // second clause. ANY delete verb counts, recursive or not (#125): the start
+    // directory is the operand the gate then judges.
+    const execSpecs = findExecClauses(args)
+      .map((inner) => deleteSpecFor(inner.length ? basenameLower(inner[0]) : "", inner.slice(1), inner))
+      .filter((spec): spec is DeleteSpec => spec !== null);
+    if (del < 0 && execSpecs.length === 0) return null;
     // The classifier keeps its recursive-only remit (#125): `-delete` and
     // `-exec rm -r` escalate, a non-recursive `-exec rm` does NOT — escalating it
     // would add an approval to everyday cleanup (`find build -exec rm`) for no
     // gain, because the static gate already judges the start directory.
-    recursive = del >= 0 || !!execSpec?.recursive;
-    const exprStart = args.findIndex((a) => a.startsWith("-") || a === "!" || a === "(");
-    targets = (exprStart < 0 ? args : args.slice(0, exprStart)).filter((a) => !a.startsWith("-"));
-    if (targets.length === 0) targets = ["."];
+    recursive = del >= 0 || execSpecs.some((spec) => spec.recursive);
+    targets = findStartDirs(args);
     // The inner command's operands (`{}`, stdin) are runtime data: only the start
     // directory is statically judgeable, so the spec stays "unresolved" for the
     // risk table while the gate still gets the start directory (see the collector
     // call in analyzeTokens).
-    if (execSpec) unresolvedOperands = true;
+    if (execSpecs.length > 0) unresolvedOperands = true;
   } else {
     return null;
   }
@@ -639,9 +667,15 @@ function deleteSpecFor(verb: string, args: string[], allTokens: string[]): Delet
     for (const variant of expandBraces(raw)) if (!expanded.includes(variant)) expanded.push(variant);
   }
   targets = expanded;
+  // PowerShell's delete operand is an expression or an array, not a path list —
+  // inside `powershell -Command` that includes the `Remove-Item` aliases
+  // (`rm`/`del`/`erase`/`rd`/`rmdir`) (#127 review). Outside that context those
+  // words keep their POSIX/cmd meaning, so plain `rm` stays a plain delete.
+  const powerShell = POWERSHELL_DELETE_VERBS.has(v)
+    || (opts.powerShell === true && POWERSHELL_DELETE_ALIASES.has(v));
   // Non-recursive deletes are still deletes: the risk table above only escalates
   // recursive ones, while the bash delete gate judges every operand.
-  return { recursive, targets, unresolvedOperands, label };
+  return { recursive, targets, unresolvedOperands, label, ...(powerShell ? { powerShell: true } : {}) };
 }
 
 function gitSubcommandArgs(args: string[]): { sub: string; rest: string[] } {
@@ -718,9 +752,20 @@ interface AnalyzeState {
   mtimePreserving: boolean;
   deletes: boolean;
   mayDelete: boolean;
+  /** Inside a `powershell`/`pwsh -Command` string: `rm`/`del`/`erase`/`rd`/`rmdir`
+   *  are `Remove-Item` aliases there (#127 review). */
+  powerShell: boolean;
   /** Optional collector for the bash delete gate (#112): the same walk that
    *  classifies risk also hands back every delete operand it saw. */
   collectDelete?: (spec: DeleteSpec, cwd: string | null) => void;
+}
+
+/** Run `body` with the PowerShell-context flag set, then restore it (the walk is
+ *  a synchronous DFS, so save/restore is enough). */
+function withPowerShell(state: AnalyzeState, value: boolean, body: () => void): void {
+  const prev = state.powerShell;
+  state.powerShell = value;
+  try { body(); } finally { state.powerShell = prev; }
 }
 
 function bumpIntent(state: AnalyzeState, intent: WriteIntent): void {
@@ -772,22 +817,24 @@ function analyzeTokens(tokensIn: string[], cwd: string | null, state: AnalyzeSta
       return cwd ? resolve(cwd, expanded.path) : null;
     }
 
-    // Wrappers: analyze the inner command (and keep write intent).
+    // Wrappers: analyze the inner command (and keep write intent). The
+    // PowerShell-context flag is set per wrapper so `rm`/`del`/… are read as
+    // Remove-Item aliases only inside a PowerShell string (#127 review).
     if ((head === "cmd" || head === "cmd.exe") && args.some((a) => /^\/[ck]$/i.test(a))) {
       const idx = args.findIndex((a) => /^\/[ck]$/i.test(a));
       const inner = args.slice(idx + 1).join(" ");
-      analyzeString(inner, cwd, state);
+      withPowerShell(state, false, () => analyzeString(inner, cwd, state));
       return cwd;
     }
     if ((head === "powershell" || head === "pwsh") && args.some((a) => /^-(?:command|cmd|c)$/i.test(a) || /^-(?:command|cmd)$/i.test(a))) {
       const idx = args.findIndex((a) => /^-(?:command|cmd|c)$/i.test(a));
-      analyzeString(args.slice(idx + 1).join(" "), cwd, state);
+      withPowerShell(state, true, () => analyzeString(args.slice(idx + 1).join(" "), cwd, state));
       return cwd;
     }
     if (["bash", "sh", "zsh", "dash", "ksh", "fish"].includes(head)) {
       const ci = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
       if (ci >= 0 && args[ci + 1] !== undefined) {
-        analyzeString(args[ci + 1], cwd, state);
+        withPowerShell(state, false, () => analyzeString(args[ci + 1], cwd, state));
         return cwd;
       }
     }
@@ -801,7 +848,7 @@ function analyzeTokens(tokensIn: string[], cwd: string | null, state: AnalyzeSta
       if (inner.length === 0) return cwd;
       // stdin-derived targets are unknown: recursive deletes via xargs fail closed.
       const innerHead = basenameLower(inner[0]);
-      const innerSpec = deleteSpecFor(innerHead, inner.slice(1), inner);
+      const innerSpec = deleteSpecFor(innerHead, inner.slice(1), inner, { powerShell: state.powerShell });
       if (innerSpec?.recursive) { analyzeDelete({ ...innerSpec, unresolvedOperands: true }, cwd, state); return cwd; }
       analyzeTokens(inner, cwd, state, { unresolvedOperands: true });
       return cwd;
@@ -834,7 +881,7 @@ function analyzeTokens(tokensIn: string[], cwd: string | null, state: AnalyzeSta
     }
 
     // Recursive deletes and path risk.
-    const spec = deleteSpecFor(head, args, rest);
+    const spec = deleteSpecFor(head, args, rest, { powerShell: state.powerShell });
     if (spec) {
       // Runtime-produced targets (xargs) stay on the gap ledger — one record per
       // construct instead of a second ledger. `find -exec` is collected anyway:
@@ -884,6 +931,7 @@ function initialState(ctx: ActionContext): { state: AnalyzeState; startCwd: stri
   const state: AnalyzeState = {
     intent: "none", depth: 0, ctx: { workspaceRoot, home }, home,
     hasSubshell: false, balanced: true, hasChain: false, unknownOutput: false, mtimePreserving: false, deletes: false, mayDelete: false,
+    powerShell: false,
   };
   return { state, startCwd };
 }
@@ -964,41 +1012,50 @@ export function scanDeleteTargets(command: string, ctx: ActionContext = {}): Del
   if (!command || !command.trim()) return scan;
   const { state, startCwd } = initialState(ctx);
   state.collectDelete = (spec: DeleteSpec, cwd: string | null): void => {
-    // PowerShell delete verbs (#125): `Remove-Item -Path (Join-Path …)`,
-    // `Remove-Item $env:X` and `Get-ChildItem … | Remove-Item` hand the verb a
-    // runtime expression (or nothing at all), not a path list. Reading the
+    // PowerShell delete verbs (#125, #127): `Remove-Item -Path (Join-Path …)`,
+    // `Remove-Item $env:X`, `Get-ChildItem … | Remove-Item` and — inside a
+    // PowerShell string — the aliases `rm`/`del`/`erase`/`rd`/`rmdir` hand the
+    // verb a runtime expression (or nothing) instead of a path list. Reading the
     // tokenizer's fragments (`(Join-Path`, `x)`, `sub`) as in-workspace literal
-    // paths claims a check that never happened — and a fragment ending in `.git)`
+    // paths claims a check that never happened — a fragment ending in `.git)`
     // then reads as allowed, which is worse than saying "unverified".
-    if (POWERSHELL_DELETE_VERBS.has(spec.label)) {
-      const expr = spec.targets.find(isPowerShellExpression);
-      if (expr !== undefined) {
-        scan.unverified.push(`${spec.label}：操作数是 PowerShell 表达式（${expr}），删除目标未验证`);
-        return;
-      }
-      if (spec.targets.length === 0) {
-        scan.unverified.push(`${spec.label}：命令行上没有目标（管道/运行时产生），删除目标未验证`);
-        return;
-      }
+    const ps = spec.powerShell === true;
+    if (ps && spec.targets.length === 0) {
+      scan.unverified.push(`${spec.label}：命令行上没有目标（管道/运行时产生），删除目标未验证`);
+      return;
     }
     if (spec.targets.length === 0) return;
     for (const raw of spec.targets) {
-      const op = staticOperand(raw, cwd, state.home);
-      if (op.unresolved || !op.path) {
-        scan.unverified.push(`${spec.label}：${op.unresolved ?? `无法判定 ${raw}`}`);
+      // One expression operand is unverified ON ITS OWN (#127 review): the other
+      // operands are still literal and still judged, so
+      // `Remove-Item -Recurse (Join-Path 'sub' 'x'), node_modules` keeps judging
+      // `node_modules` instead of dropping the whole spec.
+      if (ps && isPowerShellExpression(raw)) {
+        scan.unverified.push(`${spec.label}：操作数是 PowerShell 表达式（${raw}），删除目标未验证`);
         continue;
       }
-      if (op.glob) scan.globs.push(raw);
-      // Only a NARROWED glob at the workspace root stays allowed (`rm -f *.log`,
-      // the #112 decision): it matches ordinary entries of the writable root.
-      // Everything else over the root is judged — `*`, `*/`, `*/*.log`,
-      // `[a-z]*`, `*modules`, and any glob that resolves to a guarded name.
-      if (op.glob && op.narrowed && isWorkspaceRootPath(op.path)) continue;
-      scan.targets.push({
-        verb: spec.label, raw, path: op.path, recursive: spec.recursive,
-        glob: op.glob, matchesAll: op.matchesAll,
-        ...(op.foreign ? { foreign: true } : {}),
-      });
+      // PowerShell's comma operator builds an array (`Remove-Item build,node_modules`
+      // deletes both paths). Only a PowerShell operand is split: in POSIX/cmd a
+      // comma is an ordinary file-name character.
+      const words = ps ? raw.split(",").filter((w) => w.trim()) : [raw];
+      for (const word of words) {
+        const op = staticOperand(word, cwd, state.home);
+        if (op.unresolved || !op.path) {
+          scan.unverified.push(`${spec.label}：${op.unresolved ?? `无法判定 ${word}`}`);
+          continue;
+        }
+        if (op.glob) scan.globs.push(word);
+        // Only a NARROWED glob at the workspace root stays allowed (`rm -f *.log`,
+        // the #112 decision): it matches ordinary entries of the writable root.
+        // Everything else over the root is judged — `*`, `*/`, `*/*.log`,
+        // `[a-z]*`, `*modules`, and any glob that resolves to a guarded name.
+        if (op.glob && op.narrowed && isWorkspaceRootPath(op.path)) continue;
+        scan.targets.push({
+          verb: spec.label, raw: word, path: op.path, recursive: spec.recursive,
+          glob: op.glob, matchesAll: op.matchesAll,
+          ...(op.foreign ? { foreign: true } : {}),
+        });
+      }
     }
   };
   analyzeString(command, startCwd, state);

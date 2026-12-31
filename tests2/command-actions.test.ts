@@ -128,6 +128,8 @@ test("#125 find -exec 删除：起始目录进抽取，classifier 仍只管递�
     ["find", join(ws, "node_modules"), false],
   ]);
   assert.deepEqual(scan("find build -exec rm {} +").targets.map((t) => t.path), [join(ws, "build")]);
+  assert.deepEqual(scan("find -L build -exec rm {} +").targets.map((t) => t.path), [join(ws, "build")], "#127：全局选项不是起始目录");
+  assert.deepEqual(scan("find node_modules -exec echo {} \\; -exec rm {} +").targets.map((t) => t.path), [join(ws, "node_modules")], "#127：第二个 -exec 才是删除子句");
   assert.deepEqual(scan("find . -exec rm {} +").targets.map((t) => t.path), [ws], "起始目录是工作区根时同样要判");
   // -exec 里不是删除动词的，一条删除目标都不该有
   assert.deepEqual(scan("find src -type f -exec grep -l todo {} \\;").targets, []);
