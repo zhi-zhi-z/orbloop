@@ -9,7 +9,8 @@ name: pr-body
 
 on:
   pull_request:
-    types: [opened, edited, reopened, ready_for_review, synchronize]
+    # `labeled` so adding/removing `pr-body-skip` takes effect immediately.
+    types: [opened, edited, reopened, ready_for_review, synchronize, labeled, unlabeled]
 
 permissions:
   contents: read
