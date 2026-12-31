@@ -203,6 +203,19 @@ const GIT_MAY_DELETE_SUBS = new Set([
  *  can never see a removed file). */
 const DELETE_VERBS = new Set(["rm", "unlink", "rmdir", "rimraf", "del", "erase", "rd", "remove-item", "ri", "shred"]);
 
+/** PowerShell delete verbs (#125). Their operand is routinely a sub-expression
+ *  (`-Path (Join-Path …)`), a variable (`$env:X`) or pipeline input rather than a
+ *  path list, so the delete scan reports them as unverified instead of reading
+ *  the tokenizer's fragments as in-workspace paths. Cmd's `del`/`rd` are NOT in
+ *  this set: `(x)` there is an ordinary file name. */
+const POWERSHELL_DELETE_VERBS = new Set(["remove-item", "ri"]);
+
+/** An operand the tokenizer split out of a PowerShell expression. */
+function isPowerShellExpression(raw: string): boolean {
+  const t = raw.trim();
+  return t.startsWith("(") || t.startsWith("@(") || t.includes(")") || t.includes("$") || t.includes("::");
+}
+
 function isFindDelete(args: string[]): boolean {
   if (args.includes("-delete")) return true;
   for (let i = 0; i < args.length; i++) {
@@ -586,21 +599,32 @@ function deleteSpecFor(verb: string, args: string[], allTokens: string[]): Delet
   } else if (v === "find") {
     const del = args.indexOf("-delete");
     const execIdx = args.findIndex((a) => a === "-exec" || a === "-execdir");
-    let execDelete = false;
+    let execSpec: DeleteSpec | null = null;
     if (execIdx >= 0) {
       const after = args.slice(execIdx + 1);
       const end = after.findIndex((a) => a === ";" || a === "+");
       const inner = skipPrefixes(end >= 0 ? after.slice(0, end) : after).rest;
       const innerHead = inner.length ? basenameLower(inner[0]) : "";
-      const innerSpec = deleteSpecFor(innerHead, inner.slice(1), inner);
-      execDelete = !!innerSpec?.recursive;
+      // ANY delete verb in -exec counts, recursive or not (#125): `find … -exec
+      // rm {} +` deletes through the inner command, so the start directory is a
+      // delete operand the gate has to judge. Reading only the recursive form
+      // left `find node_modules -exec rm {} +` with zero delete targets.
+      execSpec = deleteSpecFor(innerHead, inner.slice(1), inner);
     }
-    if (del < 0 && !execDelete) return null;
-    recursive = true;
+    if (del < 0 && !execSpec) return null;
+    // The classifier keeps its recursive-only remit (#125): `-delete` and
+    // `-exec rm -r` escalate, a non-recursive `-exec rm` does NOT — escalating it
+    // would add an approval to everyday cleanup (`find build -exec rm`) for no
+    // gain, because the static gate already judges the start directory.
+    recursive = del >= 0 || !!execSpec?.recursive;
     const exprStart = args.findIndex((a) => a.startsWith("-") || a === "!" || a === "(");
     targets = (exprStart < 0 ? args : args.slice(0, exprStart)).filter((a) => !a.startsWith("-"));
     if (targets.length === 0) targets = ["."];
-    if (execDelete) unresolvedOperands = true; // find -exec rm {} + targets are discovered at runtime
+    // The inner command's operands (`{}`, stdin) are runtime data: only the start
+    // directory is statically judgeable, so the spec stays "unresolved" for the
+    // risk table while the gate still gets the start directory (see the collector
+    // call in analyzeTokens).
+    if (execSpec) unresolvedOperands = true;
   } else {
     return null;
   }
@@ -812,9 +836,11 @@ function analyzeTokens(tokensIn: string[], cwd: string | null, state: AnalyzeSta
     // Recursive deletes and path risk.
     const spec = deleteSpecFor(head, args, rest);
     if (spec) {
-      // Runtime-produced targets (xargs, find -exec) stay on the gap ledger —
-      // one record per construct instead of a second ledger.
-      if (state.collectDelete && !opts.unresolvedOperands && !spec.unresolvedOperands) state.collectDelete(spec, cwd);
+      // Runtime-produced targets (xargs) stay on the gap ledger — one record per
+      // construct instead of a second ledger. `find -exec` is collected anyway:
+      // its start directory IS on the command line, only the inner operands are
+      // not (#125), and that directory is what judgeBashDeletePath() sees.
+      if (state.collectDelete && !opts.unresolvedOperands) state.collectDelete(spec, cwd);
       if (spec.recursive) analyzeDelete(opts.unresolvedOperands ? { ...spec, unresolvedOperands: true } : spec, cwd, state);
     }
     if (DELETE_VERBS.has(head.toLowerCase()) || (head.toLowerCase() === "find" && isFindDelete(args))) {
@@ -925,16 +951,36 @@ interface DeleteTargetScan {
  * consume this, so `rm -rf node_modules/*` is read one way only, and the gate
  * feeds `judgeBashDeletePath()` instead of re-deriving a second list.
  *
- * Operands produced at runtime (`xargs rm`, `find -exec rm`) are NOT reported
- * here: the gate's gap line is their single record, not a second ledger. Scripts
- * (`sh clean.sh`, `npm run clean`) and other commands that may delete from code
- * the command line does not show are out of scope for the same reason.
+ * `find … -exec <delete verb>` reports its START directory (#125) — that word is
+ * on the command line; only the inner operands (`{}`, stdin) are runtime data.
+ *
+ * Operands produced at runtime (`xargs rm`) are NOT reported here: the gate's gap
+ * line is their single record, not a second ledger. Scripts (`sh clean.sh`,
+ * `npm run clean`) and other commands that may delete from code the command line
+ * does not show are out of scope for the same reason.
  */
 export function scanDeleteTargets(command: string, ctx: ActionContext = {}): DeleteTargetScan {
   const scan: DeleteTargetScan = { targets: [], globs: [], unverified: [] };
   if (!command || !command.trim()) return scan;
   const { state, startCwd } = initialState(ctx);
   state.collectDelete = (spec: DeleteSpec, cwd: string | null): void => {
+    // PowerShell delete verbs (#125): `Remove-Item -Path (Join-Path …)`,
+    // `Remove-Item $env:X` and `Get-ChildItem … | Remove-Item` hand the verb a
+    // runtime expression (or nothing at all), not a path list. Reading the
+    // tokenizer's fragments (`(Join-Path`, `x)`, `sub`) as in-workspace literal
+    // paths claims a check that never happened — and a fragment ending in `.git)`
+    // then reads as allowed, which is worse than saying "unverified".
+    if (POWERSHELL_DELETE_VERBS.has(spec.label)) {
+      const expr = spec.targets.find(isPowerShellExpression);
+      if (expr !== undefined) {
+        scan.unverified.push(`${spec.label}：操作数是 PowerShell 表达式（${expr}），删除目标未验证`);
+        return;
+      }
+      if (spec.targets.length === 0) {
+        scan.unverified.push(`${spec.label}：命令行上没有目标（管道/运行时产生），删除目标未验证`);
+        return;
+      }
+    }
     if (spec.targets.length === 0) return;
     for (const raw of spec.targets) {
       const op = staticOperand(raw, cwd, state.home);

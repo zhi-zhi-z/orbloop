@@ -121,6 +121,31 @@ test("#112 delete-target scan: 通配符前缀 / git clean / 非递归删除都�
   assert.equal(unknown.unverified.length, 1);
 });
 
+test("#125 find -exec 删除：起始目录进抽取，classifier 仍只管递归删除", () => {
+  const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
+  // 非递归的内层 rm 也当删除：起始目录是命令行上唯一可判的事实。
+  assert.deepEqual(scan("find node_modules -exec rm {} +").targets.map((t) => [t.verb, t.path, t.recursive]), [
+    ["find", join(ws, "node_modules"), false],
+  ]);
+  assert.deepEqual(scan("find build -exec rm {} +").targets.map((t) => t.path), [join(ws, "build")]);
+  assert.deepEqual(scan("find . -exec rm {} +").targets.map((t) => t.path), [ws], "起始目录是工作区根时同样要判");
+  // -exec 里不是删除动词的，一条删除目标都不该有
+  assert.deepEqual(scan("find src -type f -exec grep -l todo {} \\;").targets, []);
+  assert.deepEqual(scan("find src -type f -exec cp {} /tmp \\;").targets, []);
+
+  // classifier 的职责没变：非递归 find -exec 不是 dangerous/caution（否则等于新增审批）
+  for (const cmd of ["find build -exec rm {} +", "find . -exec rm {} +", 'find . -name "*.tmp" -exec rm {} +']) {
+    const r = cls(cmd);
+    assert.equal(r.dangerous, undefined, `${cmd} 不许升级成 dangerous`);
+    assert.equal(r.caution, undefined, `${cmd} 不许升级成 caution`);
+    assert.notEqual(r.writeIntent, "none", `${cmd} 仍然是写意图（快照口径不变）`);
+  }
+  // 递归内层维持原判：危险判定来自 classifier，不是删除门
+  for (const cmd of ["find build -exec rm -rf {} +", "find . -exec rm -r {} +"]) {
+    assert.match(String(cls(cmd).dangerous || ""), /recursive delete \(find\)/, cmd);
+  }
+});
+
 test.after(() => {
   _resetSecurityPathsConfigForTest();
   try { rmSync(base, { recursive: true, force: true }); } catch {}
