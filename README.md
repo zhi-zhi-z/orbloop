@@ -239,7 +239,7 @@ orbloop send <session-id> <message>
 |---|---|
 | `orbloop:bash` | Execute shell commands (spawn, streaming, timeout, exit code) |
 
-> **bash 路径门保护命令行里写明的目标**：删除判定与 `orbloop:rm` 是同一份清单（系统路径、`.git/.orbloop/.claude/.env*`、`~/.ssh`、工作区根硬拒；`node_modules` 要 rm 工具单独确认一次），且 bash 侧没有第二条确认通道 —— 要么放行，要么拒绝并写明出口。`rm/unlink/rimraf`、`rd`/`del`/`erase`/`Remove-Item`（跨平台判，Windows 上没有 Git Bash 时同一行经 cmd.exe 执行）、`git clean -f`、`find -delete` 的起始目录、以及 `bash -c`/`sh -c`/`cmd /c`/`powershell -c` 的内层字符串都进这道门；通配符按**静态前缀**判（`node_modules/*`、`.env*`、`../x/*`、根下 `rm -rf *` 阻断；`dist/*`、根下 `rm -f *.log` 照旧放行）。不按前缀能判的仍然不判，也不声称覆盖 —— `xargs`、`find -exec`、变量/`$( )`、`npm run clean`/`sh script.sh` 里的删除只报缺口或提示（目标不可静态确定时输出第一行是 `[delete-gate: 本次删除未被验证 …]`），`> file` 覆盖按「写」处理（属写门，见 #112）。不要把这道门当成沙箱。
+> **bash 路径门保护命令行里写明的目标**：删除判定与 `orbloop:rm` 是同一份清单（系统路径、`.git/.orbloop/.claude/.env*`、`~/.ssh`、工作区根硬拒；`node_modules` 要 rm 工具单独确认一次），且 bash 侧没有第二条确认通道 —— 要么放行，要么拒绝并写明出口。`rm/unlink/shred/rimraf`、`rd`/`del`/`erase`/`Remove-Item`（跨平台判，Windows 上没有 Git Bash 时同一行经 cmd.exe 执行）、`git clean -f`、`find -delete` 的起始目录、以及 `bash -c`/`sh -c`/`cmd /c`/`powershell -c` 的内层字符串都进这道门；通配符按**静态前缀 + 段级匹配**判（`node_modules/*`、`.env*`、`../x/*`、根下 `rm -rf *`、`*/`、`*node_modules*`、`*modules`、`[a-z]*`、`packages/*/node_modules` 阻断；`dist/*`、根下 `rm -f *.log` 照旧放行 —— 只有「落在普通文件上」的收窄型通配符才按前缀放行）。不按前缀能判的仍然不判，也不声称覆盖 —— `xargs`、`find -exec`、变量/`$( )`、`npm run clean`/`sh script.sh` 里的删除只报缺口或提示（目标不可静态确定时输出第一行是 `[delete-gate: 本次删除未被验证 …]`），`> file` 覆盖按「写」处理（属写门，见 #112）。不要把这道门当成沙箱。
 
 ### Memory & Planning
 | Tool | Description |

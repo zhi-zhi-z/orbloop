@@ -25,6 +25,7 @@ import {
   isSystemWriteBlockedNormalized,
   PROTECTED_DELETE_SEGMENTS,
   PROTECTED_WRITE_SEGMENTS,
+  PROTECTED_WRITE_PREFIXES,
 } from "./paths.js";
 import { isSecretPath } from "./secrets.js";
 
@@ -200,7 +201,7 @@ const GIT_MAY_DELETE_SUBS = new Set([
 
 /** Deletion verbs: write intent + BEFORE/AFTER snapshot (mtime-only post-scan
  *  can never see a removed file). */
-const DELETE_VERBS = new Set(["rm", "unlink", "rmdir", "rimraf", "del", "erase", "rd", "remove-item", "ri"]);
+const DELETE_VERBS = new Set(["rm", "unlink", "rmdir", "rimraf", "del", "erase", "rd", "remove-item", "ri", "shred"]);
 
 function isFindDelete(args: string[]): boolean {
   if (args.includes("-delete")) return true;
@@ -336,16 +337,6 @@ function classifyResolvedPath(resolved: string, ctx: Required<Pick<ActionContext
 
 const WILDCARD = /[*?[\]]/;
 
-/** Literal head of a wildcard segment: `.env*` → `.env`, `*` → "". */
-function literalHead(segment: string): string {
-  let out = "";
-  for (const ch of segment) {
-    if (ch === "*" || ch === "?" || ch === "[") break;
-    out += ch;
-  }
-  return out;
-}
-
 /** A wildcard with no literal alphanumerics (`*`, `*.*`, `.*`) narrows nothing —
  *  it matches every entry of its directory. `*.log` / `build-*` do narrow. */
 function matchesEveryEntry(segment: string): boolean {
@@ -357,14 +348,50 @@ function matchesEveryEntry(segment: string): boolean {
  *  dependency segments `deleteVerdict()` refuses. */
 const GLOB_GUARDED_NAMES: readonly string[] = [...new Set([...PROTECTED_WRITE_SEGMENTS, ...PROTECTED_DELETE_SEGMENTS])];
 
-/** The guarded name a wildcard segment could match, by its literal head:
- *  `.env*` → `.env`, `node_modules*` → `node_modules`. A file glob such as
- *  `*.log` has no literal head and stays an ordinary glob. */
+/** One path segment as a regex: `*` → any run, `?` → one char, `[a-z]` → class.
+ *  Segments carry no `/`, so `*` can never cross a directory boundary. */
+function segmentGlobRegExp(glob: string): RegExp {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i];
+    if (ch === "*") { re += ".*"; continue; }
+    if (ch === "?") { re += "."; continue; }
+    if (ch === "[") {
+      const end = glob.indexOf("]", i + 1);
+      if (end > i + 1) {
+        re += `[${glob.slice(i + 1, end).replace(/^!/, "^")}]`;
+        i = end;
+        continue;
+      }
+    }
+    re += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`, "i");
+}
+
+/** The guarded name a path segment could resolve to. A wildcard is MATCHED
+ *  against the guarded names themselves — `*modules`, `*node_modules*` and
+ *  `[a-z]*` all resolve to `node_modules`, `.env*` to `.env` — instead of being
+ *  read by its literal head only (issue #112 review). A segment that matches
+ *  every entry (`*`, `.*`, `*.*`) says nothing about which name it lands on and
+ *  is left to the caller's directory rule. */
 function guardedNameFor(segment: string): string | null {
-  if (!WILDCARD.test(segment)) return null;
-  const head = literalHead(segment).toLowerCase();
-  if (!head) return null;
-  for (const name of GLOB_GUARDED_NAMES) if (name.startsWith(head) || head.startsWith(name)) return name;
+  if (!segment) return null;
+  if (!WILDCARD.test(segment)) {
+    // Literal segment: exactly a guarded name, or its protected prefix form
+    // (`.env.local`), the same two rules `deleteVerdict()` applies.
+    const lower = segment.toLowerCase();
+    if (GLOB_GUARDED_NAMES.includes(lower)) return lower;
+    for (const prefix of PROTECTED_WRITE_PREFIXES) {
+      if (!lower.startsWith(prefix)) continue;
+      const owner = GLOB_GUARDED_NAMES.find((name) => prefix.startsWith(name));
+      if (owner) return owner;
+    }
+    return null;
+  }
+  if (matchesEveryEntry(segment)) return null;
+  const re = segmentGlobRegExp(segment);
+  for (const name of GLOB_GUARDED_NAMES) if (re.test(name)) return name;
   return null;
 }
 
@@ -379,6 +406,10 @@ interface StaticOperand {
   glob: boolean;
   /** Glob matching every entry of its directory (`*`, `*.*`, `.*`). */
   matchesAll: boolean;
+  /** The glob narrows to ordinary entries: one segment, some literal text, and
+   *  no directory-level wildcard (`*.log` yes; a bare star, a trailing slash or
+   *  a wildcard directory segment no). */
+  narrowed: boolean;
   /** Why the operand cannot be judged statically. */
   unresolved?: string;
   /** Windows drive/UNC path seen from POSIX: never inside a POSIX workspace. */
@@ -388,31 +419,39 @@ interface StaticOperand {
 function staticOperand(raw: string, cwd: string | null, home: string): StaticOperand {
   const expanded = expandTarget(raw, home);
   if (expanded.unresolved || expanded.path === undefined) {
-    return { glob: false, matchesAll: false, unresolved: `目标在运行时才知道（展开/替换）：${raw}` };
+    return { glob: false, matchesAll: false, narrowed: false, unresolved: `目标在运行时才知道（展开/替换）：${raw}` };
   }
   const target = expanded.path;
   // Windows drive/UNC paths are absolute even when the analyzer runs on POSIX;
   // they can never be inside a POSIX workspace → outside (fail closed).
   if (process.platform !== "win32" && (/^[A-Za-z]:[\\/]/.test(target) || /^\\\\/.test(target))) {
-    return { path: target, glob: false, matchesAll: false, foreign: true };
+    return { path: target, glob: false, matchesAll: false, narrowed: false, foreign: true };
   }
   if (!WILDCARD.test(target)) {
-    if (isAbsolute(target)) return { path: target, glob: false, matchesAll: false };
-    if (!cwd) return { glob: false, matchesAll: false, unresolved: `相对路径没有基准目录：${raw}` };
-    return { path: resolve(cwd, target), glob: false, matchesAll: false };
+    if (isAbsolute(target)) return { path: target, glob: false, matchesAll: false, narrowed: false };
+    if (!cwd) return { glob: false, matchesAll: false, narrowed: false, unresolved: `相对路径没有基准目录：${raw}` };
+    return { path: resolve(cwd, target), glob: false, matchesAll: false, narrowed: false };
   }
-  // Globs: the judgeable part is the directory before the first wildcard segment.
+  // Globs: the judgeable part is the directory before the first wildcard segment;
+  // everything from there on is the pattern that has to be reasoned about.
   const parts = target.split(/[\\/]/);
   const idx = parts.findIndex((p) => WILDCARD.test(p));
-  if (idx < 0) return { glob: false, matchesAll: false, unresolved: `无法解析通配符：${raw}` };
+  if (idx < 0) return { glob: false, matchesAll: false, narrowed: false, unresolved: `无法解析通配符：${raw}` };
   const base = parts.slice(0, idx).join("/");
   const dir = base ? (isAbsolute(base) ? base : cwd ? resolve(cwd, base) : "") : (cwd ?? "");
-  if (!dir) return { glob: true, matchesAll: false, unresolved: `通配符没有基准目录：${raw}` };
-  const last = parts[parts.length - 1];
-  // `.env*` can only be judged as the name it may match — never as "some files".
-  const guarded = guardedNameFor(last);
-  if (guarded) return { path: resolve(dir, guarded), glob: true, matchesAll: false };
-  return { path: dir, glob: true, matchesAll: matchesEveryEntry(last) };
+  if (!dir) return { glob: true, matchesAll: false, narrowed: false, unresolved: `通配符没有基准目录：${raw}` };
+  const pattern = parts.slice(idx);
+  // Guarded names are looked for in EVERY pattern segment, not just the last one:
+  // `packages/*/node_modules` and `src/*/.env*` are as protected as `node_modules`.
+  for (const segment of pattern) {
+    const guarded = guardedNameFor(segment);
+    if (guarded) return { path: resolve(dir, guarded), glob: true, matchesAll: false, narrowed: false };
+  }
+  const matchesAll = pattern.length === 1 && matchesEveryEntry(pattern[0]);
+  // Narrowed = matches files, not a directory tree: one non-empty segment with
+  // literal text in it (`*.log`). `*/`, `*`, `*/*.log` stay directory-level.
+  const narrowed = pattern.length === 1 && pattern[0] !== "" && !matchesAll;
+  return { path: dir, glob: true, matchesAll, narrowed };
 }
 
 function riskTarget(raw: string, cwd: string | null, ctx: Required<Pick<ActionContext, "workspaceRoot" | "home">>): TargetRisk {
@@ -438,6 +477,12 @@ function deleteSpecFor(verb: string, args: string[], allTokens: string[]): Delet
   if (v === "rm" || v === "unlink") {
     recursive = hasFlag(args, (t) => t === "--recursive" || /^-[^-]*[rR]/.test(t));
     targets = nonFlags(args);
+  } else if (v === "shred") {
+    // No -r: shred overwrites files (it cannot recurse into a directory). The
+    // gate used to carry this verb in its own list; it lives here now so there
+    // is only one delete ledger.
+    recursive = hasFlag(args, (t) => t === "--recursive" || /^-[^-]*[rR]/.test(t));
+    targets = nonFlags(args, 0, { skipValues: new Set(["-n", "-s", "--iterations", "--size"]) });
   } else if (v === "rimraf") {
     recursive = true;
     targets = nonFlags(args);
@@ -781,7 +826,7 @@ function isWorkspaceRootPath(path: string): boolean {
 }
 
 /** One delete operand, as the static gate can read it. */
-export interface DeleteTarget {
+interface DeleteTarget {
   /** The deleting command as written (`rm`, `rd`, `del`, `remove-item`, `find`,
    *  `git clean` …) — used in the refusal. */
   verb: string;
@@ -798,8 +843,11 @@ export interface DeleteTarget {
   foreign?: boolean;
 }
 
-export interface DeleteTargetScan {
+interface DeleteTargetScan {
   targets: DeleteTarget[];
+  /** Delete operands written as wildcards — the matched FILES are still not on
+   *  the command line, so the gate keeps its glob gap for every one of them. */
+  globs: string[];
   /** Deletions the static gate could not judge — the `[delete-gate]` line. */
   unverified: string[];
 }
@@ -817,7 +865,7 @@ export interface DeleteTargetScan {
  * the command line does not show are out of scope for the same reason.
  */
 export function scanDeleteTargets(command: string, ctx: ActionContext = {}): DeleteTargetScan {
-  const scan: DeleteTargetScan = { targets: [], unverified: [] };
+  const scan: DeleteTargetScan = { targets: [], globs: [], unverified: [] };
   if (!command || !command.trim()) return scan;
   const { state, startCwd } = initialState(ctx);
   state.collectDelete = (spec: DeleteSpec, cwd: string | null): void => {
@@ -828,10 +876,12 @@ export function scanDeleteTargets(command: string, ctx: ActionContext = {}): Del
         scan.unverified.push(`${spec.label}：${op.unresolved ?? `无法判定 ${raw}`}`);
         continue;
       }
-      // `rm -f *.log` at the workspace root stays ALLOWED (decision on #112): the
-      // glob narrows the match set to ordinary entries of the writable root, so
-      // there is no root deletion to refuse. `rm -rf *` still names the root.
-      if (op.glob && !op.matchesAll && isWorkspaceRootPath(op.path)) continue;
+      if (op.glob) scan.globs.push(raw);
+      // Only a NARROWED glob at the workspace root stays allowed (`rm -f *.log`,
+      // the #112 decision): it matches ordinary entries of the writable root.
+      // Everything else over the root is judged — `*`, `*/`, `*/*.log`,
+      // `[a-z]*`, `*modules`, and any glob that resolves to a guarded name.
+      if (op.glob && op.narrowed && isWorkspaceRootPath(op.path)) continue;
       scan.targets.push({
         verb: spec.label, raw, path: op.path, recursive: spec.recursive,
         glob: op.glob, matchesAll: op.matchesAll,

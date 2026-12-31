@@ -34,11 +34,20 @@
 //
 // DELETE targets are not re-derived here (issue #112): `scanDeleteTargets()` in
 // security/command-actions.ts extracts every delete operand — `rm`/`unlink`/
-// `rimraf`, `rd`/`del`/`erase`/`Remove-Item` (judged on every platform: without
-// Git Bash the same command line runs through cmd.exe), `git clean`, `find
-// -delete` start dirs, and the inner string of `bash -c` / `sh -c` / `cmd /c` /
-// `powershell -c` — and reduces each wildcard to the prefix a static gate can
-// judge (`node_modules/*` → `node_modules`, `*` → its cwd, `.env*` → `.env`).
+// `shred`/`rimraf`, `rd`/`del`/`erase`/`Remove-Item` (judged on every platform:
+// without Git Bash the same command line runs through cmd.exe), `git clean`,
+// `find -delete` start dirs, and the inner string of `bash -c` / `sh -c` /
+// `cmd /c` / `powershell -c`. There is no second delete list in this file.
+//
+// Wildcards are read by that same extraction, over EVERY pattern segment:
+//  - a segment that can land on a guarded name is judged as that name
+//    (`*modules`, `*node_modules*`, `[a-z]*` → `node_modules`; `.env*` → `.env`),
+//    including when the guarded name is a literal later segment
+//    (`packages/*/node_modules`);
+//  - only a NARROWED glob — one non-empty segment with literal text (`*.log`) —
+//    is allowed over the workspace root; a bare star (`*`), a wildcard-only
+//    directory segment (`*/*.log`) or a trailing slash (`*/`) is judged, so it
+//    cannot wipe the root's entries behind a "matched some files" reading.
 // This file only feeds those paths to `judgeBashDeletePath()`, so both entry
 // points read `rm -rf node_modules/*` the same way. A delete operand that cannot
 // be judged at all (`rm -rf "$DIR"`) prints `[delete-gate: 本次删除未被验证 …]` on
@@ -118,7 +127,6 @@ const READ_PROGRAMS = new Set([
   "md5sum", "sha1sum", "sha256sum", "file", "diff", "cmp", "sort", "uniq", "cut", "column",
 ]);
 const WRITE_PROGRAMS = new Set(["touch", "mkdir", "truncate", "tee"]);
-const DELETE_PROGRAMS = new Set(["rm", "rmdir", "unlink", "shred"]);
 
 /** Flags whose following token is a value, not a target (`grep -e PATTERN file`). */
 const GREP_VALUE_FLAGS = new Set(["-e", "-f", "-m", "-A", "-B", "-C", "-g", "-t"]);
@@ -309,6 +317,10 @@ export function analyzeBashPaths(command: string, cwd: string): BashPathAnalysis
   // this gate only has to hand each one to judgeBashDeletePath(). xargs /
   // find -exec operands are deliberately absent: their gap line is the record.
   const deletes = scanDeleteTargets(command, { cwd });
+  // The prefix is judged; the MATCHED FILES still are not on the command line, so
+  // every glob delete operand keeps a gap line — including the narrowed ones the
+  // extraction lets through and the ones it skips at the workspace root.
+  if (deletes.globs.length > 0) gaps.add(GAP_GLOB);
   for (const t of deletes.targets) {
     if (!t.path) continue;
     pushAbs("delete", t.foreign ? t.path : resolve(t.path), t.raw);
@@ -412,10 +424,10 @@ function scanProgram(segment: string, push: PushTarget, gap: (message: string) =
     return;
   }
 
-  if (DELETE_PROGRAMS.has(program)) {
-    for (const f of operands(args)) push("delete", f);
-    return;
-  }
+  // No delete branch here: `rm`/`rmdir`/`unlink`/`shred`/`rd`/`del`/`erase`/
+  // `Remove-Item`/`git clean`/`find -delete` come from scanDeleteTargets() above,
+  // which owns the wildcard reading too. Keeping a second list here is exactly
+  // how the two readings drift apart (issue #112 review).
 
   if (WRITE_PROGRAMS.has(program)) {
     for (const f of operands(args, new Set(["-m", "--mode", "-s", "--size"]))) push("write", f);
@@ -528,6 +540,6 @@ export function formatBashPathGap(gaps: string[]): string {
  * FIRST line of the tool output: the gap line at the end of a long output is read
  * as ordinary chatter, and "a delete nobody checked" must not look like coverage.
  */
-export function formatDeleteGateNotice(reasons: string[]): string {
+function formatDeleteGateNotice(reasons: string[]): string {
   return `[delete-gate: 本次删除未被验证 — 删除门没有判过目标：${reasons.join("；")}（拒绝/放行都只针对命令行上写明的目标）]`;
 }

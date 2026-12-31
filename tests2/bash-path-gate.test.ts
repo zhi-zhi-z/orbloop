@@ -383,6 +383,41 @@ test("#112 通配符前缀：受保护前缀与 `*` 阻断，dist/* 与 *.log �
   const log = await run("rm -f *.log");
   assert.equal(log.success, true, `根下 rm -f *.log 必须放行：${log.error || ""}`);
   assert.equal(existsSync(join(ws, "old.log")), false);
+  // 放行不等于宣称覆盖：通配符的 gap 行仍然在
+  assert.ok(analyzeBashPaths("rm -f *.log", ws).gaps.some((g) => /通配符/.test(g)), "收窄型通配符也要留 gap");
+});
+
+test("#112 通配符不是只看最后一段：`*/`、前导/尾随 `*`、字符类都不能靠「匹配到一些文件」放行", async () => {
+  mkdirSync(join(ws, "node_modules", "pkg"), { recursive: true });
+  writeFileSync(join(ws, "node_modules", "pkg", "index.js"), "x\n", "utf-8");
+  // 这些 token 的最后一个路径段都不是「收窄到普通文件」，且都能落到受保护目标上
+  const cases = [
+    "rm -rf */",
+    "rm -rf *node_modules*",
+    "rm -rf *modules",
+    "rm -rf *node_modules",
+    "rm -rf [a-z]*",
+    "rm -rf */*.log",
+    "git clean -fdx '*modules'",
+  ];
+  for (const cmd of cases) {
+    const r = await run(cmd);
+    assert.equal(r.success, false, `${cmd} 必须被拒（不能按「匹配出来的是普通文件」放行）`);
+    assert.equal(existsSync(join(ws, "node_modules", "pkg", "index.js")), true, `${cmd} 被拒时不许落盘`);
+  }
+  // 受保护名不在最后一段也算：`packages/*/node_modules`
+  const nested = await run("rm -rf packages/*/node_modules");
+  assert.equal(nested.success, false, "通配符段之后的 node_modules 同样是受保护目标");
+  // 子目录里的目录级通配符仍是日常清理
+  const sub = judgeBashCommand("rm -rf dist/*/", ws);
+  assert.equal(sub.deny, undefined, "dist/*/ 这类子目录下的目录级通配符照旧放行");
+});
+
+test("#112 shred 与 rm 走同一份抽取（gate 不再留第二份删除清单）", async () => {
+  const r = await run("shred .env");
+  assert.equal(r.success, false, "shred 也是删除：受保护文件同样不许");
+  assert.match(String(r.error || ""), /protected workspace metadata \(\.env\)/);
+  assert.equal(judgeBashCommand("shred -n 3 note.tmp", ws).deny, undefined, "普通文件照旧");
 });
 
 test("#112 Windows 动词无条件判：rd /s、del /s、erase /s、Remove-Item -Recurse 同一结论", async () => {

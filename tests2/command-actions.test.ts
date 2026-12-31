@@ -102,6 +102,10 @@ test("#112 delete-target scan: 通配符前缀 / git clean / 非递归删除都�
     [join(ws, "node_modules"), true, true],
   ]);
   assert.deepEqual(scan("rm -rf *").targets.map((t) => [t.path, t.matchesAll]), [[ws, true]], "放开型通配符指向工作区根");
+  assert.deepEqual(scan("rm -rf */").targets.map((t) => t.path), [ws], "目录级通配符同样指向根，不能跳过");
+  assert.deepEqual(scan("rm -rf *modules").targets.map((t) => t.path), [join(ws, "node_modules")], "前导 * 能落到受保护名");
+  assert.deepEqual(scan("rm -rf [a-z]*").targets.map((t) => t.path), [join(ws, "node_modules")], "字符类也能落到受保护名");
+  assert.deepEqual(scan("rm -rf packages/*/node_modules").targets.map((t) => t.path), [join(ws, "packages", "node_modules")], "受保护名不在最后一段也算");
   assert.deepEqual(scan("rm -f *.log").targets, [], "根下收窄型通配符没有要判的删除目标");
   assert.deepEqual(scan("rm -rf dist/*").targets.map((t) => [t.path, t.matchesAll]), [[join(ws, "dist"), true]]);
   assert.deepEqual(scan("rm -rf .env*").targets.map((t) => t.path), [join(ws, ".env")], "按可能匹配的受保护名判");
