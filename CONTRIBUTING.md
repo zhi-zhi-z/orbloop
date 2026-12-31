@@ -56,10 +56,12 @@ npm run test:soak
 ## 提交 PR
 
 1. 从最新 `main` 开分支；保持变更聚焦，尽量一 PR 一件事。
-2. 填写 `.github/PULL_REQUEST_TEMPLATE.md`，列出实际跑过的命令和结果。
+2. 正文必须有一节写实际跑过的命令与结果（没跑写原因），其余按需；模板见 `.github/PULL_REQUEST_TEMPLATE.md`，CI 只校验这一节的形状。
 3. 不要提交：`.env`/`.env.*`、`.orbloop/sessions/`、`.claude/`、`.trae/`、`node_modules/`、`coverage/`、个人路径/截图中的密钥、真实 transcript。`.gitignore` 只是第一道防线，提交前请自行检查 `git diff --cached`。
 4. 安全问题不要走私开 Issue/PR；按 [SECURITY.md](SECURITY.md) 通过 GitHub Security Advisories 私下报告。普通 bug 请用 Issue 表单。
 5. 提交即表示你同意以仓库的 [MIT License](LICENSE) 发布你的贡献。
+
+> squash 合并时，`Fixes #N` / `Refs #…` 要写在**提交正文的尾注**里，issue 才会自动关闭；只写在 PR 正文里不会触发。
 
 ## 需要帮助
 

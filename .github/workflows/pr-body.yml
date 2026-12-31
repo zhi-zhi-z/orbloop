@@ -1,0 +1,76 @@
+name: pr-body
+
+# Shape-only check on the PR body: a non-empty `## Verification` section that
+# contains at least one command or link. Wording, length and the other sections
+# stay free text (see .github/PULL_REQUEST_TEMPLATE.md).
+#
+# Fork PRs must never see red: a violation there is only a ::warning plus one
+# reminder comment. The `pr-body-skip` label is the maintainer escape hatch.
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, ready_for_review, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pr-body-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-body:
+    # Drafts are skipped; `edited` / `ready_for_review` re-run this job.
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Skip when labelled pr-body-skip
+        if: ${{ contains(github.event.pull_request.labels.*.name, 'pr-body-skip') }}
+        run: |
+          {
+            echo "## PR 正文形状检查：已跳过"
+            echo ""
+            echo "标签 \`pr-body-skip\` 命中，本次不校验正文形状。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check PR body shape
+        id: pr-body
+        if: ${{ !contains(github.event.pull_request.labels.*.name, 'pr-body-skip') }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_BASE_REPO: ${{ github.repository }}
+        run: node scripts/check-pr-body.mjs
+
+      # Same-repo violations already failed the step above. Fork violations exit
+      # 0 with fork_reminder=true, so external contributors only get this nudge.
+      - name: Leave one reminder on fork PRs
+        if: ${{ steps.pr-body.outputs.fork_reminder == 'true' }}
+        # A fork run's token is read-only; a rejected comment must not go red.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          marker='<!-- pr-body-check -->'
+          if gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments[].body' | grep -qF "$marker"; then
+            echo "Reminder comment already present; not repeating it."
+            exit 0
+          fi
+          {
+            echo "$marker"
+            echo
+            echo "感谢贡献。这条只是提醒，不会因此让 CI 变红。"
+            echo
+            echo "PR 正文需要一节 \`## Verification\`（也接受 \`## 验证\` / \`## 测试\`），写出实际跑过的命令和结果；没跑的写原因。其余小节按需，见 \`.github/PULL_REQUEST_TEMPLATE.md\`。"
+          } > pr-body-reminder.md
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file pr-body-reminder.md
