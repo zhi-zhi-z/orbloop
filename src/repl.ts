@@ -702,6 +702,70 @@ function resetDraftLine(): void {
 }
 
 /**
+ * Is the working directory inside a git work tree?
+ *
+ * Asked BEFORE any auto-commit command runs: a directory that is not a
+ * repository is the normal shape of a trial run (orbloop started in a scratch
+ * folder), not a failure, so this probe reports nothing either way. git's stderr
+ * is piped into the thrown error instead of the console — otherwise
+ * "fatal: not a git repository" would reach the terminal on its own.
+ */
+function inGitWorkTree(): boolean {
+  try {
+    return execSync("git rev-parse --is-inside-work-tree", { encoding: "utf-8", timeout: 3000, stdio: ["ignore", "pipe", "pipe"] }).trim() === "true";
+  } catch {
+    return false; // not a repo (or no git) — nothing to commit, nothing to say
+  }
+}
+
+/**
+ * Track turn progress in git: commit the working tree with a one-line summary.
+ *
+ * The repo is checked first and a non-repo directory is skipped in silence.
+ * The old code ran `git add -A` in any directory and reported the failure
+ * afterwards, so a trial folder got a `[orbloop:error] repl: Command failed:
+ * git add -A` line after every turn (right below `Saved`) — #113. Real failures
+ * inside a real repository still surface: they are rare and actionable.
+ */
+function autoCommitTurnProgress(input: string): void {
+  if (!inGitWorkTree()) return;
+  try {
+    const nullDev = process.platform === "win32" ? "2>nul" : "2>/dev/null";
+    const status = execSync(`git status --porcelain ${nullDev}`, { encoding: "utf-8", timeout: 5000, shell: true as any }).trim();
+    if (!status) return; // clean tree — nothing to record
+    const summary = input.slice(0, 60).replace(/"/g, "'");
+    // add/commit retry on index.lock — two instances committing in the same
+    // instant otherwise silently drops one of the commits.
+    gitExecRetry(`git add -A ${nullDev}`);
+    // Capture staged diff for the commit report (commit would clear it)
+    let statText = "", diffText = "";
+    try {
+      statText = execSync(`git diff --cached --stat ${nullDev}`, { encoding: "utf-8", timeout: 5000, shell: true as any }).trim();
+      diffText = execSync(`git diff --cached ${nullDev}`, { encoding: "utf-8", timeout: 5000, shell: true as any }).trim();
+    } catch  (e){ /* empty diff */  reportError("repl", e); }
+    gitExecRetry(`git commit -m "[orbloop] ${summary}" ${nullDev}`);
+    ln(systemLine(`git: committed [orbloop] ${summary}`, "success"));
+    // Change report: file list + colored +/- sample lines
+    const statLines = statText.split("\n").filter(l => /^\S.*\|\s+\d+/.test(l));
+    for (const sl of statLines.slice(0, 6)) {
+      const f = sl.split("|")[0]?.trim() || sl;
+      const n = sl.match(/\|\s+(\d+)/)?.[1] || "";
+      ln(`  ${A.D}· ${f}${A.R} ${A.w}${n}${A.R}`);
+    }
+    const diffLines = diffText.split("\n");
+    const colored: string[] = [];
+    for (const l of diffLines) {
+      if (l.startsWith("+") && !l.startsWith("+++")) colored.push(`    ${A.g}+ ${l.slice(1).slice(0, 90)}${A.R}`);
+      else if (l.startsWith("-") && !l.startsWith("---")) colored.push(`    ${A.r}- ${l.slice(1).slice(0, 90)}${A.R}`);
+      if (colored.length >= 10) break;
+    }
+    for (const cl of colored) ln(cl);
+    const totalChanged = diffLines.filter(l => l.startsWith("+") && !l.startsWith("+++") || l.startsWith("-") && !l.startsWith("---")).length;
+    if (totalChanged > colored.length) ln(`  ${A.D}… ${totalChanged - colored.length} more changed lines${A.R}`);
+  } catch  (e){ /* a real repo failure: worth one line */  reportError("repl", e); }
+}
+
+/**
  * One accepted (non-slash) user line → one user turn.
  *
  * Module-level rather than inline in runRepl so the parked branch is reachable
@@ -742,42 +806,7 @@ async function runUserTurn(input: string): Promise<void> {
   if (loopResult && loopResult.length > 100) {
     runtimeState.services.memoryExtractor?.extract({taskDescription:input,userInput:input,workerResult:loopResult,agentId:"coordinator",sessionId: runtimeState.sessionId});
     runtimeState.services.memoryStorage?.flushToDisk();
-    // Auto git commit to track project progress
-    try {
-      const nullDev = process.platform === "win32" ? "2>nul" : "2>/dev/null";
-      const status = execSync(`git status --porcelain ${nullDev} || echo ''`, { encoding: "utf-8", timeout: 5000, shell: true as any }).trim();
-      if (status && !status.includes("fatal:")) {
-        const summary = input.slice(0, 60).replace(/"/g, "'");
-        // add/commit retry on index.lock — two instances committing in the same
-        // instant otherwise silently drops one of the commits.
-        gitExecRetry(`git add -A ${nullDev}`);
-        // Capture staged diff for the commit report (commit would clear it)
-        let statText = "", diffText = "";
-        try {
-          statText = execSync(`git diff --cached --stat ${nullDev}`, { encoding: "utf-8", timeout: 5000, shell: true as any }).trim();
-          diffText = execSync(`git diff --cached ${nullDev}`, { encoding: "utf-8", timeout: 5000, shell: true as any }).trim();
-        } catch  (e){ /* empty diff */  reportError("repl", e); }
-        gitExecRetry(`git commit -m "[orbloop] ${summary}" ${nullDev}`);
-        ln(systemLine(`git: committed [orbloop] ${summary}`, "success"));
-        // Change report: file list + colored +/- sample lines
-        const statLines = statText.split("\n").filter(l => /^\S.*\|\s+\d+/.test(l));
-        for (const sl of statLines.slice(0, 6)) {
-          const f = sl.split("|")[0]?.trim() || sl;
-          const n = sl.match(/\|\s+(\d+)/)?.[1] || "";
-          ln(`  ${A.D}· ${f}${A.R} ${A.w}${n}${A.R}`);
-        }
-        const diffLines = diffText.split("\n");
-        const colored: string[] = [];
-        for (const l of diffLines) {
-          if (l.startsWith("+") && !l.startsWith("+++")) colored.push(`    ${A.g}+ ${l.slice(1).slice(0, 90)}${A.R}`);
-          else if (l.startsWith("-") && !l.startsWith("---")) colored.push(`    ${A.r}- ${l.slice(1).slice(0, 90)}${A.R}`);
-          if (colored.length >= 10) break;
-        }
-        for (const cl of colored) ln(cl);
-        const totalChanged = diffLines.filter(l => l.startsWith("+") && !l.startsWith("+++") || l.startsWith("-") && !l.startsWith("---")).length;
-        if (totalChanged > colored.length) ln(`  ${A.D}… ${totalChanged - colored.length} more changed lines${A.R}`);
-      }
-    } catch  (e){ /* not a git repo */  reportError("repl", e); }
+    autoCommitTurnProgress(input);
   }
   turnClose.save(); // Auto-save after each completed task
   // Keep a durable record of what we just did — others answer "对方刚才干了什么" from this.
@@ -2478,6 +2507,9 @@ if (process.env.ORBLOOP_TEST === "1") {
     // The REPL's per-line path, plus the turn-closing calls it uses, so a test
     // can count them (a parked message must close nothing).
     runUserTurn(input: string) { return runUserTurn(input); },
+    // Issue #113: drive the turn's auto-commit directly — a non-repo directory
+    // must commit nothing and print nothing; a repo keeps committing.
+    autoCommitTurnProgress(input: string) { return autoCommitTurnProgress(input); },
     setTurnClose(hooks: { save(): void; status(state: string): void; prompt(): void } | null) {
       turnClose = hooks ?? defaultTurnClose;
     },
