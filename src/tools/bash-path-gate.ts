@@ -16,9 +16,13 @@
 //     outside the workspace?" followed immediately by "denied anyway" — and the
 //     user lost track of which question belonged to which layer. This gate calls
 //     the pure judgments only (judgeWritePath/judgeReadPath/judgeDeletePath). A
-//     target outside the workspace is REFUSED with the reason spelled out; the
-//     single bash approval stays the only prompt, and it never pretends to be an
-//     out-of-workspace write authorization.
+//     target outside the workspace that the command line names literally is
+//     REFUSED with the reason spelled out; the single bash approval stays the
+//     only prompt, and it never pretends to be an out-of-workspace write
+//     authorization. Everything the command computes at run time — variables,
+//     `$( )`, globs, `xargs`, scripts — is NOT refused here: it falls under rule
+//     2 instead. "All out-of-workspace writes are refused" is not this gate.
+//
 //  2. NO COVERAGE CLAIMS. A command whose targets are written literally is gated
 //     silently — no "checked N targets" chatter. Only when the command contains
 //     something that cannot be judged statically (inline code, command
@@ -473,8 +477,9 @@ function kindLabel(kind: BashTargetKind): string {
  * Judge an analysis with the SAME pure verdicts the file tools use. A verdict of
  * "needs approval" becomes a refusal here: bash's approval layer already fired
  * for the command as a whole, and an out-of-workspace write or a protected
- * delete must be authorized by the tool that owns that question (write/edit/rm),
- * not by a command prompt.
+ * delete NAMED in the command line must be authorized by the tool that owns that
+ * question (write/edit/rm), not by a command prompt. Targets the command only
+ * computes at run time never reach this verdict — they are in `analysis.gaps`.
  */
 export function judgeBashPaths(analysis: BashPathAnalysis): BashPathVerdict {
   const scope = getSelectedWorkspace() ?? getWorkspaceRoot();
