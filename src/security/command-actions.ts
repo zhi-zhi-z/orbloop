@@ -94,6 +94,11 @@ function splitTopLevel(command: string): { segments: string[]; hasSubshell: bool
 
 interface Tokenized {
   tokens: string[];
+  /** Per token, per character of that token: true when the character came from
+   *  inside a quoted span. The tokenizer drops the quotes themselves, so this is
+   *  the only record of "quoted vs bare" left for the PowerShell comma split
+   *  (#127) — `'logs,node_modules'` is ONE path, `logs,node_modules` is two. */
+  quoted: boolean[][];
   redirects: string[];
   hasSubshell: boolean;
 }
@@ -103,43 +108,52 @@ interface Tokenized {
  *  quotes) and extracts > / >> redirection targets. */
 function tokenizeSegment(segment: string): Tokenized {
   const tokens: string[] = [];
+  const quoted: boolean[][] = [];
   const redirects: string[] = [];
   let cur = "";
+  let curQuoted: boolean[] = [];
   let quote: "'" | '"' | null = null;
   let hasSubshell = false;
   let expectRedirect: string | null = null; // "write" | "read"
-  const flush = () => { if (cur) { tokens.push(cur); cur = ""; } };
+  const add = (text: string, isQuoted: boolean) => {
+    cur += text;
+    for (let k = 0; k < text.length; k++) curQuoted.push(isQuoted);
+  };
+  const flush = () => {
+    if (cur) { tokens.push(cur); quoted.push(curQuoted); cur = ""; curQuoted = []; }
+  };
   const finishRedirect = () => {
     if (!expectRedirect) return;
     if (cur && !(expectRedirect === "write" && cur.startsWith("&"))) {
       if (expectRedirect === "write") redirects.push(cur);
     }
     cur = "";
+    curQuoted = [];
     expectRedirect = null;
   };
   for (let i = 0; i < segment.length; i++) {
     const ch = segment[i];
     const next = segment[i + 1];
-    if (quote === "'") { if (ch === "'") quote = null; else cur += ch; continue; }
+    if (quote === "'") { if (ch === "'") quote = null; else add(ch, true); continue; }
     if (quote === '"') {
-      if (ch === "\\" && (next === '"' || next === "\\" || next === "$" || next === "`")) { cur += next; i++; continue; }
+      if (ch === "\\" && (next === '"' || next === "\\" || next === "$" || next === "`")) { add(next, true); i++; continue; }
       if (ch === '"') { quote = null; continue; }
       if (ch === "`") hasSubshell = true;
       if (ch === "$" && next === "(") hasSubshell = true;
-      cur += ch;
+      add(ch, true);
       continue;
     }
     if (ch === "'" || ch === '"') { quote = ch; continue; }
     if (ch === "\\") {
-      if (next === " " || next === "\t" || next === '"' || next === "'" || next === "\\") { cur += next; i++; }
-      else cur += ch;
+      if (next === " " || next === "\t" || next === '"' || next === "'" || next === "\\") { add(next, false); i++; }
+      else add(ch, false);
       continue;
     }
-    if (ch === "`") { hasSubshell = true; cur += ch; continue; }
-    if (ch === "$" && next === "(") { hasSubshell = true; cur += ch; continue; }
+    if (ch === "`") { hasSubshell = true; add(ch, false); continue; }
+    if (ch === "$" && next === "(") { hasSubshell = true; add(ch, false); continue; }
     if (ch === ">" || ch === "<") {
       // fd prefix like 2> or &> belongs to the redirection, not the command.
-      if (/^\d+$/.test(cur)) cur = "";
+      if (/^\d+$/.test(cur)) { cur = ""; curQuoted = []; }
       flush();
       let op = ch;
       if (next === ch) { op += next; i++; }
@@ -151,11 +165,11 @@ function tokenizeSegment(segment: string): Tokenized {
       if (expectRedirect) { if (cur) finishRedirect(); } else flush();
       continue;
     }
-    if (expectRedirect) { cur += ch; continue; }
-    cur += ch;
+    if (expectRedirect) { add(ch, false); continue; }
+    add(ch, false);
   }
   if (expectRedirect) finishRedirect(); else flush();
-  return { tokens, redirects, hasSubshell };
+  return { tokens, quoted, redirects, hasSubshell };
 }
 
 const READ_ONLY_VERBS = new Set([
@@ -219,6 +233,48 @@ const POWERSHELL_DELETE_ALIASES = new Set(["remove-item", "ri", "rm", "del", "er
 function isPowerShellExpression(raw: string): boolean {
   const t = raw.trim();
   return t.startsWith("(") || t.startsWith("@(") || t.includes(")") || t.includes("$") || t.includes("::");
+}
+
+/**
+ * The words one PowerShell operand stands for (#127). PowerShell's `,` operator
+ * builds an array, so `build,node_modules` is two paths — but a comma INSIDE a
+ * quoted span is part of the value (`'logs,node_modules'` is ONE path), and so is
+ * a comma inside parentheses (`(Join-Path 'sub' 'x'),node_modules` splits only at
+ * the top level). The tokenizer already removed the quotes, where those two forms
+ * collapse into the same string, so the split reads its per-character quoted
+ * flags (`mask`) instead.
+ *
+ * Fail-closed by construction: a word whose quoting is not recoverable (written
+ * both quoted and bare, or produced by a form the tokenizer did not emit, e.g.
+ * `-Path:a,b`) is split on every comma — the pre-#127 reading, so it can only
+ * refuse more, never allow quietly; an operand whose commas are swallowed by a
+ * parenthesis left open returns null and the caller reports it as unverified.
+ */
+function powerShellWords(raw: string, masks?: ReadonlyMap<string, boolean[] | null>): string[] | null {
+  const mask = masks?.get(raw);
+  if (!mask) return raw.split(",").filter((w) => w.trim());
+  const words: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let hidden = false;
+  for (let i = 0; i < raw.length; i++) {
+    if (mask[i]) continue; // inside a quoted span: the comma is a file-name character
+    const ch = raw[i];
+    if (ch === "(") { depth++; continue; }
+    if (ch === ")") { if (depth > 0) depth--; continue; }
+    if (ch !== ",") continue;
+    if (depth > 0) { hidden = true; continue; } // `(Join-Path …)` keeps its own commas
+    const word = raw.slice(start, i).trim();
+    if (word) words.push(word);
+    start = i + 1;
+  }
+  // A `(` the tokenizer left open (it splits expressions on spaces) is reported
+  // as an unverified piece by the caller — unless its commas were swallowed with
+  // it, in which case the pieces themselves are unknown.
+  if (depth !== 0 && hidden) return null;
+  const last = raw.slice(start).trim();
+  if (last) words.push(last);
+  return words;
 }
 
 /** Every `-exec`/`-execdir` clause of a find command, as its inner argv. GNU find
@@ -757,6 +813,11 @@ interface AnalyzeState {
   /** Inside a `powershell`/`pwsh -Command` string: `rm`/`del`/`erase`/`rd`/`rmdir`
    *  are `Remove-Item` aliases there (#127 review). */
   powerShell: boolean;
+  /** The CURRENT segment's tokens → which characters were quoted (see
+   *  `Tokenized.quoted`), null when the same word appears with different
+   *  quoting. Kept only while `collectDelete` is installed (#127): the delete
+   *  scan is the one reader that has to tell `'a,b'` from `a,b`. */
+  quoteMasks?: ReadonlyMap<string, boolean[] | null>;
   /** Optional collector for the bash delete gate (#112): the same walk that
    *  classifies risk also hands back every delete operand it saw. */
   collectDelete?: (spec: DeleteSpec, cwd: string | null) => void;
@@ -903,6 +964,20 @@ function analyzeTokens(tokensIn: string[], cwd: string | null, state: AnalyzeSta
   }
 }
 
+/** One segment's quoting map for the delete scan (#127): token text → which of
+ *  its characters were quoted. Only tokens that hold a comma can ever need it;
+ *  a word written twice with different quoting becomes null ("do not know"),
+ *  which the splitter reads the fail-closed way. */
+function quoteMasksOf(t: Tokenized): ReadonlyMap<string, boolean[] | null> {
+  const masks = new Map<string, boolean[] | null>();
+  for (let i = 0; i < t.tokens.length; i++) {
+    const text = t.tokens[i];
+    if (!text.includes(",")) continue;
+    masks.set(text, masks.has(text) ? null : (t.quoted[i] ?? []));
+  }
+  return masks;
+}
+
 function analyzeString(command: string, cwd: string | null, state: AnalyzeState): void {
   if (!command || state.depth > 6) return;
   const split = splitTopLevel(command);
@@ -917,6 +992,8 @@ function analyzeString(command: string, cwd: string | null, state: AnalyzeState)
       if (state.intent !== "write") bumpIntent(state, "write");
       if (t.redirects.some((r) => /[$*?[\]`~%]/.test(r))) state.unknownOutput = true;
     }
+    // Only the delete scan needs to tell a quoted comma from an array comma.
+    if (state.collectDelete) state.quoteMasks = quoteMasksOf(t);
     cur = analyzeTokens(t.tokens, cur, state);
   }
 }
@@ -1032,8 +1109,15 @@ export function scanDeleteTargets(command: string, ctx: ActionContext = {}): Del
       // builds an array, and `(Join-Path 'sub' 'x'),node_modules` tokenizes into
       // ONE word — judging that whole word as an expression dropped the
       // `node_modules` riding along in it. Only a PowerShell operand is split: in
-      // POSIX/cmd a comma is an ordinary file-name character.
-      const words = ps ? raw.split(",").filter((w) => w.trim()) : [raw];
+      // POSIX/cmd a comma is an ordinary file-name character. The split is also
+      // quote-aware (#127 follow-up): `Remove-Item 'logs,node_modules'` is ONE
+      // path, so a comma inside a quoted span (or inside parentheses) is not a
+      // separator — see `powerShellWords()`.
+      const words = ps ? powerShellWords(raw, state.quoteMasks) : [raw];
+      if (!words) {
+        scan.unverified.push(`${spec.label}：操作数 ${raw} 的括号不配对，删除目标未验证`);
+        continue;
+      }
       for (const word of words) {
         // One expression operand is unverified ON ITS OWN: the other operands are
         // still literal and still judged, so `… (Join-Path 'sub' 'x'), node_modules`

@@ -148,6 +148,32 @@ test("#125 find -exec 删除：起始目录进抽取，classifier 仍只管递�
   }
 });
 
+test("#127 逗号拆分认引号：引号里是一个路径，引号外的顶层逗号才拆", () => {
+  const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
+  // 引号内的逗号是文件名字符：`'logs,node_modules'` 是一个目标，不再被拆开误拒
+  const quoted = scan(`powershell -Command "Remove-Item -Recurse -Force 'logs,node_modules'"`);
+  assert.deepEqual(quoted.targets.map((t) => [t.verb, t.raw, t.path]), [
+    ["remove-item", "logs,node_modules", join(ws, "logs,node_modules")],
+  ], "引号里是一个含逗号的字面路径");
+  assert.deepEqual(quoted.unverified, [], "引号边界可读，不算未验证");
+  assert.equal(cls(`powershell -Command "Remove-Item -Recurse -Force 'logs,node_modules'"`).dangerous, undefined);
+  // 外层双引号（`\"…\"`）与 PowerShell 别名同判
+  for (const cmd of [
+    `powershell -Command "Remove-Item -Recurse -Force \\"logs,node_modules\\""`,
+    `powershell -Command "rm -Recurse -Force 'logs,node_modules'"`,
+  ]) {
+    assert.deepEqual(scan(cmd).targets.map((t) => t.raw), ["logs,node_modules"], cmd);
+  }
+  // 引号外的顶层逗号仍是数组分隔符；引号里的那段原样留给路径判定
+  assert.deepEqual(scan(`powershell -Command "Remove-Item -Recurse -Force 'logs,node_modules',build"`).targets.map((t) => t.raw), ["logs,node_modules", "build"]);
+  assert.deepEqual(scan(`powershell -Command "Remove-Item -Recurse -Force build,node_modules"`).targets.map((t) => t.raw), ["build", "node_modules"], "无空格数组照旧拆");
+  assert.deepEqual(scan(`powershell -Command "Remove-Item -Recurse -Force 'logs',node_modules"`).targets.map((t) => t.raw), ["logs", "node_modules"], "引号只护住自己那段");
+  assert.deepEqual(scan(`powershell -Command "Remove-Item -Recurse -Force node_modules,'logs,node_modules'"`).targets.map((t) => t.raw), ["node_modules", "logs,node_modules"]);
+  // 同一个词既带引号又裸写：引号边界复现不出来，按 fail-closed 照拆
+  const ambiguous = scan(`powershell -Command "Remove-Item -Recurse -Force 'logs,node_modules' logs,node_modules"`);
+  assert.ok(ambiguous.targets.some((t) => t.raw === "node_modules"), "拿不准时宁可照拆，不许静默放行");
+});
+
 test.after(() => {
   _resetSecurityPathsConfigForTest();
   try { rmSync(base, { recursive: true, force: true }); } catch {}

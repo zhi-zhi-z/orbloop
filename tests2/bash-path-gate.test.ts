@@ -712,3 +712,33 @@ test("#127 无空格逗号：先拆数组再判表达式，粘在同一 token �
   assert.ok(revTargets.some((t) => t.path === join(ws, "node_modules")), "写明的 node_modules 要判");
   assert.ok(revTargets.every((t) => !/[()]/.test(t.token)), `表达式碎片不许当已判目标：${JSON.stringify(revTargets.map((t) => t.token))}`);
 });
+
+test("#127 引号里的逗号不是数组分隔符：含逗号的字面路径放行，引号外照拆", () => {
+  for (const cmd of [
+    'powershell -Command "Remove-Item -Recurse -Force \'logs,node_modules\'"',
+    'powershell -Command "Remove-Item -Recurse -Force \\"logs,node_modules\\""',
+    'powershell -Command "rm -Recurse -Force \'logs,node_modules\'"',
+    'powershell -Command "Remove-Item -Recurse -Force \'logs,node_modules\',build"',
+  ]) {
+    const v = judgeBashCommand(cmd, ws);
+    assert.equal(v.deny, undefined, `${cmd} 引号内是一个路径，不该拒：${v.deny}`);
+    assert.equal(v.deleteGate, undefined, `${cmd} 引号边界可读，不该报未验证`);
+  }
+  const quoted = analyzeBashPaths('powershell -Command "Remove-Item -Recurse -Force \'logs,node_modules\'"', ws);
+  assert.deepEqual(quoted.targets.filter((t) => t.kind === "delete").map((t) => t.path), [join(ws, "logs,node_modules")], "整个引号段就是一个目标");
+  const mixed = analyzeBashPaths('powershell -Command "Remove-Item -Recurse -Force \'logs,node_modules\',build"', ws);
+  assert.deepEqual(mixed.targets.filter((t) => t.kind === "delete").map((t) => t.path).sort(), [join(ws, "build"), join(ws, "logs,node_modules")].sort(), "引号外的那一个逗号才是数组");
+  // 引号外的 node_modules 依旧拒：引号只护住自己那段
+  for (const cmd of [
+    'powershell -Command "Remove-Item -Recurse -Force \'logs\',node_modules"',
+    'powershell -Command "Remove-Item -Recurse -Force \'logs,node_modules\',node_modules"',
+  ]) {
+    const v = judgeBashCommand(cmd, ws);
+    assert.ok(v.deny, `${cmd} 的 node_modules 在引号外，仍要拒`);
+    assert.match(v.deny!, /受保护删除目标（node_modules）/, cmd);
+  }
+  // 括号不配对时读不出边界：报未验证，不当成字面路径静默放行
+  const broken = analyzeBashPaths('powershell -Command "Remove-Item -Recurse -Force \'a,b\',(Join-Path \'sub\' \'x\'"', ws);
+  assert.ok(broken.unverifiedDeletes.length > 0, "括号不配对要留未验证行");
+  assert.ok(broken.targets.filter((t) => t.kind === "delete").every((t) => !t.path.endsWith("a,b,(Join-Path")), "碎片不许当已判目标");
+});
