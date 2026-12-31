@@ -565,8 +565,11 @@ subdirectories (dist/, build/, tmp/) are still yours to delete.`,
       // as a denial anyway. Out-of-workspace targets are refused here instead.
       const pathGate = judgeBashCommand(cmd, cwd);
       const pathGap = pathGate.gaps.length > 0 ? formatBashPathGap(pathGate.gaps) : "";
+      // A delete the gate could not verify goes on the FIRST line (#112): at the
+      // end of a long output it reads as ordinary chatter, not as "unverified".
+      const deleteGate = pathGate.deleteGate ?? "";
       if (pathGate.deny) {
-        return { success: false, output: "", error: pathGap ? `${pathGate.deny}\n${pathGap}` : pathGate.deny };
+        return { success: false, output: "", error: [deleteGate, pathGate.deny, pathGap].filter(Boolean).join("\n") };
       }
 
       return new Promise((resolve) => {
@@ -758,7 +761,8 @@ subdirectories (dist/, build/, tmp/) are still yours to delete.`,
           if (pathGap) parts.push(pathGap);
 
           const description = desc !== cmd.slice(0, 60) ? `[${desc}]\n` : "";
-          const fullOutput = description + parts.join("\n");
+          const body = description + parts.join("\n");
+          const fullOutput = deleteGate ? `${deleteGate}\n${body}` : body;
           const success = !timedOut && !killedByUser && verdict.kind !== "failure" && !crash;
           // Always include full output (stdout + stderr) so the LLM can diagnose failures
           resolve({

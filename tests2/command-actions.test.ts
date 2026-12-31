@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { analyzeCommandActions, commandWriteIntent, commandSnapshotMode } from "../src/security/command-actions.js";
+import { analyzeCommandActions, commandWriteIntent, commandSnapshotMode, scanDeleteTargets } from "../src/security/command-actions.js";
 import { BashSandbox } from "../src/virtualization/bash-sandbox.js";
 import { commandMayWrite } from "../src/session/file-index.js";
 import { _resetSecurityPathsConfigForTest, setSecurityPathsConfig } from "../src/security/paths.js";
@@ -94,6 +94,27 @@ test("snapshot mode: known outputs skip scan, opaque writers post-only, mtime-pr
   assert.equal(commandSnapshotMode("unzip a.zip"), "before-after");
   assert.equal(commandSnapshotMode("cp -p *.txt dir"), "before-after");
   assert.equal(commandSnapshotMode("echo $(date) > out"), "before-after");
+});
+
+test("#112 delete-target scan: 通配符前缀 / git clean / 非递归删除都抽得到", () => {
+  const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
+  assert.deepEqual(scan("rm -rf node_modules/*").targets.map((t) => [t.path, t.glob, t.matchesAll]), [
+    [join(ws, "node_modules"), true, true],
+  ]);
+  assert.deepEqual(scan("rm -rf *").targets.map((t) => [t.path, t.matchesAll]), [[ws, true]], "放开型通配符指向工作区根");
+  assert.deepEqual(scan("rm -f *.log").targets, [], "根下收窄型通配符没有要判的删除目标");
+  assert.deepEqual(scan("rm -rf dist/*").targets.map((t) => [t.path, t.matchesAll]), [[join(ws, "dist"), true]]);
+  assert.deepEqual(scan("rm -rf .env*").targets.map((t) => t.path), [join(ws, ".env")], "按可能匹配的受保护名判");
+  assert.deepEqual(scan("git clean -fdx").targets.map((t) => [t.verb, t.path, t.recursive]), [["git clean", ws, true]]);
+  assert.deepEqual(scan("git clean -nd").targets, [], "dry-run 不算删除");
+  assert.deepEqual(scan("git clean -fd src").targets.map((t) => t.path), [join(ws, "src")]);
+  // 非递归删除同样是删除（风险表不升级，删除门要判）
+  assert.deepEqual(scan("rm .env").targets.map((t) => [t.path, t.recursive]), [[join(ws, ".env"), false]]);
+  assert.equal(cls("rm .env").dangerous, undefined);
+  // 运行时才产生的目标只报「未验证」，不进目标清单
+  const unknown = scan('rm -rf "$UNKNOWN/x"');
+  assert.deepEqual(unknown.targets, []);
+  assert.equal(unknown.unverified.length, 1);
 });
 
 test.after(() => {

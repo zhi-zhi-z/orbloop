@@ -348,3 +348,97 @@ test("拒绝时也带缺口行：门没覆盖到的部分不会被说成全查�
   assert.equal(only.deny, undefined);
   assert.deepEqual(only.gaps, []);
 });
+
+// ---------------------------------------------------------------------------
+// Issue #112 — 删除门补口：通配符前缀 / Windows 动词 / 内层字符串 / git clean
+//
+// 口径（用户拍板）：bash 侧不新增确认通道，一律 deny + 出口；通配符按静态前缀
+// 判 —— 根下收窄型（`*.log`）放行，放开型（`*`）与受保护前缀阻断。
+// ---------------------------------------------------------------------------
+
+test("#112 通配符前缀：受保护前缀与 `*` 阻断，dist/* 与 *.log 放行", async () => {
+  mkdirSync(join(ws, "node_modules", "pkg"), { recursive: true });
+  writeFileSync(join(ws, "node_modules", "pkg", "index.js"), "x\n", "utf-8");
+  const nm = await run("rm -rf node_modules/*");
+  assert.equal(nm.success, false, "node_modules/* 不能绕过 node_modules 的受保护判定");
+  assert.match(String(nm.error || ""), /受保护删除目标（node_modules）/);
+  assert.equal(existsSync(join(ws, "node_modules", "pkg", "index.js")), true, "被拒时一个字节都不许删");
+
+  const all = await run("rm -rf *");
+  assert.equal(all.success, false, "根下 rm -rf * 等价于清空工作区根，必须阻断");
+  assert.match(String(all.error || ""), /工作区根/);
+
+  const env = await run("rm -rf .env*");
+  assert.equal(env.success, false, ".env* 按它可能匹配的 .env 判");
+  assert.match(String(env.error || ""), /protected workspace metadata \(\.env\)/);
+
+  // 不误伤：收窄型通配符照旧执行
+  mkdirSync(join(ws, "dist"), { recursive: true });
+  writeFileSync(join(ws, "dist", "bundle.js"), "x\n", "utf-8");
+  const dist = await run("rm -rf dist/*");
+  assert.equal(dist.success, true, `dist/* 必须放行：${dist.error || ""}`);
+  assert.equal(existsSync(join(ws, "dist", "bundle.js")), false);
+
+  writeFileSync(join(ws, "old.log"), "x\n", "utf-8");
+  const log = await run("rm -f *.log");
+  assert.equal(log.success, true, `根下 rm -f *.log 必须放行：${log.error || ""}`);
+  assert.equal(existsSync(join(ws, "old.log")), false);
+});
+
+test("#112 Windows 动词无条件判：rd /s、del /s、erase /s、Remove-Item -Recurse 同一结论", async () => {
+  mkdirSync(join(ws, "node_modules", "pkg"), { recursive: true });
+  const cases = [
+    "cmd /c rd /s /q node_modules",
+    "cmd /c del /s /q node_modules",
+    "erase /s /q node_modules",
+    "rd /s /q node_modules",
+    'powershell -Command "Remove-Item -Recurse -Force .\\node_modules"',
+  ];
+  for (const cmd of cases) {
+    const r = await run(cmd);
+    assert.equal(r.success, false, `${cmd} 必须被拒（判法不按平台开关）`);
+    assert.match(String(r.error || ""), /受保护删除目标（node_modules）/, `${cmd} → ${r.error}`);
+    assert.equal(existsSync(join(ws, "node_modules", "pkg")), true, `${cmd} 被拒时不许落盘`);
+  }
+  assert.equal(judgeBashCommand("del /s /q dist", ws).deny, undefined, "工作区内普通目录照旧放行");
+});
+
+test("#112 内层字符串：bash -c / sh -c 里的删除目标同样进删除门", async () => {
+  const r = await run("bash -c 'rm -rf node_modules'");
+  assert.equal(r.success, false, "内层 rm -rf node_modules 不能被当成一行缺口放过去");
+  assert.match(String(r.error || ""), /受保护删除目标（node_modules）/);
+  const sh = await run('sh -c "rm -rf node_modules"');
+  assert.equal(sh.success, false);
+  assert.equal(existsSync(join(ws, "node_modules")), true, "内层命令一个字都没跑");
+
+  const ok = await run("bash -c 'echo inner-ok'");
+  assert.equal(ok.success, true, String(ok.error || ""));
+  assert.match(ok.output, /inner-ok/);
+});
+
+test("#112 git clean：-f 无 pathspec 按实际 cwd 判，-n 与 pathspec 分别处理", async () => {
+  const atRoot = await run("git clean -fdx");
+  assert.equal(atRoot.success, false, "根上 git clean -fdx 等于清掉全部未跟踪文件");
+  assert.match(String(atRoot.error || ""), /工作区根/);
+  assert.equal(judgeBashCommand("git clean -nd", ws).deny, undefined, "-n 是 dry-run，不算删除");
+  assert.ok(judgeBashCommand("git clean -fd node_modules", ws).deny, "带 pathspec 时按 pathspec 判");
+  assert.ok(judgeBashCommand("git -C ../external-repo clean -f", ws).deny, "-C 指的目录才是 clean 的目标");
+});
+
+test("#112 目标不可静态确定时，[delete-gate] 提示钉在输出第一行", async () => {
+  const r = await run('rm -rf "$NO_SUCH_DIR"');
+  const lines = String(r.output || "").split("\n");
+  assert.match(lines[0], /^\[delete-gate: 本次删除未被验证/, `第一行必须是删除门的未验证提示，实际：${JSON.stringify(lines[0])}`);
+  // 已验证的删除不出现这一行（提示只在「没判过」时出现）
+  const ok = await run("rm -f nothing-here.tmp");
+  assert.equal(ok.success, true, String(ok.error || ""));
+  assert.doesNotMatch(String(ok.output || ""), /\[delete-gate/);
+});
+
+test("#112 xargs / find -exec 只保留 gap 行，不新增删除门提示（不记两本账）", () => {
+  for (const cmd of ["echo a | xargs rm", 'find . -name "*.tmp" -exec rm {} +']) {
+    const a = analyzeBashPaths(cmd, ws);
+    assert.deepEqual(a.unverifiedDeletes, [], cmd);
+    assert.equal(a.gaps.length, 1, `${cmd} 只留一条 gap`);
+  }
+});

@@ -31,11 +31,24 @@
 // `find … -delete`, plus the literal file operands of `cat`/`head`/`tail`/`grep`/
 // `rg`/… . Quoted text is stripped before the redirect scan, so
 // `git commit -m "a > b"` is not read as a write.
+//
+// DELETE targets are not re-derived here (issue #112): `scanDeleteTargets()` in
+// security/command-actions.ts extracts every delete operand — `rm`/`unlink`/
+// `rimraf`, `rd`/`del`/`erase`/`Remove-Item` (judged on every platform: without
+// Git Bash the same command line runs through cmd.exe), `git clean`, `find
+// -delete` start dirs, and the inner string of `bash -c` / `sh -c` / `cmd /c` /
+// `powershell -c` — and reduces each wildcard to the prefix a static gate can
+// judge (`node_modules/*` → `node_modules`, `*` → its cwd, `.env*` → `.env`).
+// This file only feeds those paths to `judgeBashDeletePath()`, so both entry
+// points read `rm -rf node_modules/*` the same way. A delete operand that cannot
+// be judged at all (`rm -rf "$DIR"`) prints `[delete-gate: 本次删除未被验证 …]` on
+// the FIRST line of the tool output — not as a quiet gap line at the end.
 // =============================================================================
 
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { parseStatements } from "./exit-semantics.js";
+import { scanDeleteTargets } from "../security/command-actions.js";
 import {
   getSelectedWorkspace,
   getWorkspaceRoot,
@@ -57,6 +70,9 @@ interface BashPathTarget {
 export interface BashPathAnalysis {  targets: BashPathTarget[];
   /** One entry per construct whose paths could NOT be judged statically. */
   gaps: string[];
+  /** One entry per DELETE whose target stays statically unknown (issue #112):
+   *  the gate cannot say what is deleted, so it says that instead of nothing. */
+  unverifiedDeletes: string[];
 }
 
 export interface BashPathVerdict {
@@ -64,6 +80,9 @@ export interface BashPathVerdict {
   deny?: string;
   /** Constructs the gate could not see into (empty for a fully static command). */
   gaps: string[];
+  /** `[delete-gate: …]` line for a delete the gate could not verify — belongs on
+   *  the FIRST line of the tool output, not at the end with the gap line. */
+  deleteGate?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -260,6 +279,13 @@ export function analyzeBashPaths(command: string, cwd: string): BashPathAnalysis
   const gaps = new Set<string>();
   const seen = new Set<string>();
 
+  const pushAbs = (kind: BashTargetKind, abs: string, token: string): void => {
+    const key = `${kind}\u0000${abs}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    targets.push({ kind, path: abs, token });
+  };
+
   const push = (kind: BashTargetKind, token: string, flags: { glob?: boolean; expand?: boolean } = {}): void => {
     const tok = token.trim();
     if (!tok || tok.startsWith("-")) return;
@@ -271,15 +297,22 @@ export function analyzeBashPaths(command: string, cwd: string): BashPathAnalysis
     if (isDeviceTarget(tok)) return;
     const host = toHostPath(tok);
     const abs = isAbsolute(host) ? resolve(host) : resolve(cwd, host);
-    const key = `${kind}\u0000${abs}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    targets.push({ kind, path: abs, token: tok });
+    pushAbs(kind, abs, tok);
   };
 
   const pushToken = (kind: BashTargetKind, token: ShellToken): void => {
     push(kind, token.text, { glob: token.glob, expand: token.expand });
   };
+
+  // Deletes come from the SHARED extraction (#112) — the same operands
+  // `analyzeCommandActions` reads, wildcards reduced to their static prefix — so
+  // this gate only has to hand each one to judgeBashDeletePath(). xargs /
+  // find -exec operands are deliberately absent: their gap line is the record.
+  const deletes = scanDeleteTargets(command, { cwd });
+  for (const t of deletes.targets) {
+    if (!t.path) continue;
+    pushAbs("delete", t.foreign ? t.path : resolve(t.path), t.raw);
+  }
 
   // Command substitution runs code wherever it appears — even inside double quotes.
   const withoutSingleQuotes = stripSingleQuoted(command);
@@ -292,7 +325,7 @@ export function analyzeBashPaths(command: string, cwd: string): BashPathAnalysis
       scanProgram(segment, pushToken, (gap) => gaps.add(gap));
     }
   }
-  return { targets, gaps: [...gaps] };
+  return { targets, gaps: [...gaps], unverifiedDeletes: deletes.unverified };
 }
 
 /** Remove `'…'` spans (single quotes are literal in a shell: no `$( )` inside),
@@ -426,6 +459,10 @@ function kindLabel(kind: BashTargetKind): string {
  */
 export function judgeBashPaths(analysis: BashPathAnalysis): BashPathVerdict {
   const scope = getSelectedWorkspace() ?? getWorkspaceRoot();
+  const tail = {
+    gaps: analysis.gaps,
+    ...(analysis.unverifiedDeletes.length > 0 ? { deleteGate: formatDeleteGateNotice(analysis.unverifiedDeletes) } : {}),
+  };
   for (const target of analysis.targets) {
     if (target.kind === "delete") {
       const del = judgeBashDeletePath(target.path);
@@ -433,7 +470,7 @@ export function judgeBashPaths(analysis: BashPathAnalysis): BashPathVerdict {
       if (del.kind === "deny") {
         return {
           deny: `${del.reason}\n[bash path gate: 命令里写明的删除目标被拒绝（"${target.token}"），整条命令没有执行]`,
-          gaps: analysis.gaps,
+          ...tail,
         };
       }
       if (del.via === "protected") {
@@ -445,14 +482,14 @@ export function judgeBashPaths(analysis: BashPathAnalysis): BashPathVerdict {
             + `${del.reason}\n`
             + `出口：${del.exit ?? "请用户自己确认后执行"}\n`
             + `bash 这一层只有「是否执行这条命令」的审批，不构成删除授权 —— 所以这里既不弹第二个窗也不放行，整条命令没有执行。`,
-          gaps: analysis.gaps,
+          ...tail,
         };
       }
       return {
         deny: `[bash path gate] 命令要删除工作区外的路径，已拒绝：${target.path}\n`
           + `（命令里写的是 "${target.token}"，工作区是 ${scope}）\n`
           + `bash 这一层只有「是否执行这条命令」的审批，不构成越界删除授权 —— 所以这里既不二次弹窗也不放行。越界删除请用 rm 工具（它有自己的越界授权通道）。`,
-        gaps: analysis.gaps,
+        ...tail,
       };
     }
     const verdict = target.kind === "read" ? judgeReadPath(target.path) : judgeWritePath(target.path);
@@ -460,7 +497,7 @@ export function judgeBashPaths(analysis: BashPathAnalysis): BashPathVerdict {
     if (verdict.kind === "deny") {
       return {
         deny: `${verdict.reason}\n[bash path gate: 命令里写明的${kindLabel(target.kind)}目标被拒绝（"${target.token}"），整条命令没有执行]`,
-        gaps: analysis.gaps,
+        ...tail,
       };
     }
     const hint = target.kind === "read"
@@ -470,10 +507,10 @@ export function judgeBashPaths(analysis: BashPathAnalysis): BashPathVerdict {
       deny: `[bash path gate] 命令要${kindLabel(target.kind)}工作区外的路径，已拒绝：${target.path}\n`
         + `（命令里写的是 "${target.token}"，工作区是 ${scope}）\n`
         + `bash 这一层只有「是否执行这条命令」的审批，不构成越界${kindLabel(target.kind)}授权 —— 所以这里既不二次弹窗也不放行。${hint}。`,
-      gaps: analysis.gaps,
+      ...tail,
     };
   }
-  return { gaps: analysis.gaps };
+  return tail;
 }
 
 /** Analyze + judge in one call (what the bash tool runs before spawning). */
@@ -484,4 +521,13 @@ export function judgeBashCommand(command: string, cwd: string): BashPathVerdict 
 /** The single gap line printed when a command's paths could not all be judged. */
 export function formatBashPathGap(gaps: string[]): string {
   return `[bash path gate: 本条命令的动态部分未做路径检查 — ${gaps.join("；")}]`;
+}
+
+/**
+ * The line for a DELETE the gate could not verify (issue #112). It belongs on the
+ * FIRST line of the tool output: the gap line at the end of a long output is read
+ * as ordinary chatter, and "a delete nobody checked" must not look like coverage.
+ */
+export function formatDeleteGateNotice(reasons: string[]): string {
+  return `[delete-gate: 本次删除未被验证 — 删除门没有判过目标：${reasons.join("；")}（拒绝/放行都只针对命令行上写明的目标）]`;
 }
