@@ -702,19 +702,35 @@ function resetDraftLine(): void {
 }
 
 /**
+ * Does this directory clearly say it is not a git repository?
+ *
+ * Only this answer is swallowed. Anything else (git not on PATH, dubious
+ * ownership, the 3s timeout, a corrupt .git) may well mean a real repository
+ * whose commits just stopped, so it is reported once instead of vanishing — a
+ * stripped PATH is exactly what GitIntegration's shell-harness exists for
+ * (src/project/git.ts), and silence there would hide the same failure.
+ */
+function notARepoFailure(err: unknown): boolean {
+  const said = String((err as { stderr?: unknown } | null)?.stderr ?? "");
+  return /not a git repository|not a git work tree/i.test(said);
+}
+
+/**
  * Is the working directory inside a git work tree?
  *
  * Asked BEFORE any auto-commit command runs: a directory that is not a
  * repository is the normal shape of a trial run (orbloop started in a scratch
- * folder), not a failure, so this probe reports nothing either way. git's stderr
- * is piped into the thrown error instead of the console — otherwise
- * "fatal: not a git repository" would reach the terminal on its own.
+ * folder), not a failure, so that answer reports nothing. git's stderr is piped
+ * into the thrown error instead of the console — otherwise "fatal: not a git
+ * repository" would reach the terminal on its own.
  */
 function inGitWorkTree(): boolean {
   try {
     return execSync("git rev-parse --is-inside-work-tree", { encoding: "utf-8", timeout: 3000, stdio: ["ignore", "pipe", "pipe"] }).trim() === "true";
-  } catch {
-    return false; // not a repo (or no git) — nothing to commit, nothing to say
+  } catch (e) {
+    // A plain non-repo directory: nothing to commit, nothing to say.
+    if (!notARepoFailure(e)) reportError("repl", e); // probe failed for another reason — say it once
+    return false;
   }
 }
 

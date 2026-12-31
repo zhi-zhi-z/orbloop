@@ -9,16 +9,20 @@
 //     no commit line, no recorded failure — the repository is probed first;
 //   * a real repository keeps committing exactly as before, with the same
 //     `git: committed [orbloop] <summary>` system line, and stays silent when
-//     the tree is already clean.
+//     the tree is already clean;
+//   * the probe only swallows "not a git repository": when a repository is
+//     there but git cannot answer (stripped PATH, dubious ownership), one
+//     report still reaches the terminal — otherwise commits would stop and
+//     nobody would ever hear about it.
 // =============================================================================
 process.env.ORBLOOP_TEST = "1";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 
 const HOME = mkdtempSync(join(tmpdir(), "ouro-autocommit-"));
 process.env.ORBLOOP_DATA_HOME = HOME;
@@ -110,5 +114,34 @@ test("#113 a git repository still commits the turn's changes, and stays quiet wh
     assert.deepEqual(clean.reports, []);
   } finally {
     cleanupTempDir(dir, "auto-commit repo");
+  }
+});
+
+test("#113 a probe failure that is NOT 'not a repo' still reports once", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ouro-auto-commit-owned-"));
+  const shim = mkdtempSync(join(tmpdir(), "ouro-git-shim-"));
+  const savedPath = process.env.PATH;
+  const fatal = "fatal: detected dubious ownership in repository at 'C:/work/proj'";
+  try {
+    writeFileSync(join(dir, "notes.txt"), "a real repo git refuses to inspect\n", "utf-8");
+    // A stand-in for the cases that are NOT "no repository": here git exists and
+    // answers, but refuses the repository (ownership/safe.directory). Silence
+    // would mean "auto-commit stopped" with no trace at all.
+    const gitPath = join(shim, process.platform === "win32" ? "git.cmd" : "git");
+    writeFileSync(gitPath, process.platform === "win32"
+      ? `@echo off\r\n1>&2 echo ${fatal}\r\nexit /b 128\r\n`
+      : `#!/bin/sh\nprintf '%s\\n' "${fatal}" >&2\nexit 128\n`, "utf-8");
+    if (process.platform !== "win32") chmodSync(gitPath, 0o755);
+    process.env.PATH = `${shim}${delimiter}${savedPath ?? ""}`;
+
+    const r = runAutoCommit(dir, "触发了被拒绝的仓库");
+    assert.match(stripAnsi(r.err), /\[orbloop:error\] repl: /, "a repository we cannot read is worth one line");
+    assert.match(stripAnsi(r.err), /dubious ownership/, "the line carries git's reason, not just 'Command failed'");
+    assert.equal(r.out, "", "nothing was committed, so no commit line");
+    assert.equal(r.reports.length, 1, "recorded exactly once (reportError dedupes the rest)");
+  } finally {
+    if (savedPath === undefined) delete process.env.PATH; else process.env.PATH = savedPath;
+    cleanupTempDir(shim, "auto-commit git shim");
+    cleanupTempDir(dir, "auto-commit refused repo");
   }
 });
