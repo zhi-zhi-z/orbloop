@@ -49,7 +49,9 @@
 // (`-maxdepth 1`) and is a plain conjunction — `<start>/<pattern>`, so
 // `find . -maxdepth 1 -name '.env*' -delete` is read as `rm -f ./.env*` (denied:
 // guarded name) and `find . -maxdepth 1 -name '*.tmp' -delete` as `rm -f
-// ./*.tmp` (allowed: narrowed glob, the same answer `rm` gets). Without
+// ./*.tmp` — allowed for `rm`, but口径 C makes it needs-approval here: `-name`
+// matches dot-files, so `*.tmp` can delete `.env.tmp`, while bash's `*` cannot.
+// Without
 // `-maxdepth 1` the pattern is NOT a one-level wildcard — `-name` matches a
 // basename at ANY depth — so the delete is judged at the start directory, which
 // is what it reaches (`find . -name '*.tmp' -delete` → root → refused).

@@ -440,7 +440,8 @@ const FIND_PATH_PREDICATES = new Set(["-path", "-ipath", "-wholename", "-iwholen
  *
  *  - `scoped`: the LAST `-maxdepth` is 1 and there is no structure →
  *    `<start>/<pattern>` IS the delete set (`find . -maxdepth 1 -name '*.tmp'
- *    -delete` ↔ `rm -f ./*.tmp`).
+ *    -delete` ↔ `rm -f ./*.tmp`, except that口径 C marks a wildcard able to reach
+ *    `.env.*` as needs-approval — see `envDotNameFor()`).
  *  - `wide`: plain conjunction that can reach any depth — the pattern is a filter
  *    over the whole subtree, and `-delete` walks `node_modules`, `.git`,
  *    `.orbloop` with it.
@@ -483,7 +484,9 @@ function isDynamicFindPattern(pattern: string): boolean {
  *  `<start>/<pattern>` is used ONLY when the expression confines the match to the
  *  start directory's own entries (`-maxdepth 1`) and is a plain conjunction (see
  *  `findSelection()`); then `find . -maxdepth 1 -name '*.tmp' -delete` acts on
- *  `./*.tmp` — the same word `rm -f ./*.tmp` is handed, guarded names included.
+ *  `./*.tmp` — the same word `rm -f ./*.tmp` is handed, guarded names included
+ *  (口径 C adds one twist: a wildcard that can reach `.env.*` is needs-approval
+ *  even though bash's `rm -f *.tmp` stays allowed).
  *
  *  Everywhere else the start directory is the word that describes what the delete
  *  reaches, so the gate reads it the way it did before the pattern reading existed
@@ -1411,7 +1414,9 @@ interface DeleteTargetScan {
  * `-name`/`-iname` pattern is written AND the expression confines the match to the
  * start directory's own entries (`-maxdepth 1`, plain conjunction) — then
  * `find . -maxdepth 1 -name '*.tmp' -delete` names `rm -f ./*.tmp`, guarded names
- * included. Otherwise it reports the START directory, which is what the delete
+ * included (口径 C: a wildcard that can reach `.env.*` is flagged for
+ * needs-approval on top of that word — `rm`'s `*` does not match dot-files, find's
+ * `-name` does). Otherwise it reports the START directory, which is what the delete
  * reaches: `-name` matches a basename at any depth, so `find . -name '*.tmp'
  * -delete` without `-maxdepth 1` walks `node_modules`/`.git`/`.orbloop` and is
  * judged at the root (#125 review). Only the inner operands of `-exec` (`{}`,
