@@ -78,12 +78,14 @@ import { isAbsolute, resolve } from "node:path";
 import { parseStatements } from "./exit-semantics.js";
 import { readFindDelete, scanDeleteTargets } from "../security/command-actions.js";
 import {
+  envWildcardDeleteVerdict,
   getSelectedWorkspace,
   getWorkspaceRoot,
   judgeBashDeletePath,
   judgeReadPath,
   judgeWritePath,
 } from "../security/paths.js";
+import type { BashDeleteVerdict } from "../security/paths.js";
 
 type BashTargetKind = "read" | "write" | "delete";
 
@@ -96,6 +98,13 @@ interface BashPathTarget {
   /** The deleting command as written (`rm`, `git clean` …): the refusal's exit
    *  has to be one THIS command line can follow, not a generic suggestion. */
   command?: string;
+  /** 口径 C: the `.env.<x>` name this wildcard can delete (`*.tmp` → `.env.tmp`).
+   *  Judged AFTER the hard denials below, so a root/guarded refusal keeps its own
+   *  wording and this only fires on targets that would otherwise be allowed. */
+  envWildcard?: string;
+  /** `path` is the wildcard's static prefix, nothing to judge on its own (the
+   *  narrowed glob at the workspace root). */
+  prefixOnly?: boolean;
 }
 
 export interface BashPathAnalysis {  targets: BashPathTarget[];
@@ -320,11 +329,23 @@ export function analyzeBashPaths(command: string, cwd: string): BashPathAnalysis
   const gaps = new Set<string>();
   const seen = new Set<string>();
 
-  const pushAbs = (kind: BashTargetKind, abs: string, token: string, command?: string): void => {
-    const key = `${kind}\u0000${abs}`;
+  const pushAbs = (
+    kind: BashTargetKind,
+    abs: string,
+    token: string,
+    command?: string,
+    env?: { name: string; prefixOnly: boolean },
+  ): void => {
+    // The `.env.` flag is part of the key: the same prefix can be named by an
+    // ordinary delete and by a wildcard that reaches dot-files.
+    const key = `${kind}\u0000${abs}${env ? "\u0000env" : ""}`;
     if (seen.has(key)) return;
     seen.add(key);
-    targets.push({ kind, path: abs, token, ...(command ? { command } : {}) });
+    targets.push({
+      kind, path: abs, token,
+      ...(command ? { command } : {}),
+      ...(env ? { envWildcard: env.name, ...(env.prefixOnly ? { prefixOnly: true } : {}) } : {}),
+    });
   };
 
   const push = (kind: BashTargetKind, token: string, flags: { glob?: boolean; expand?: boolean } = {}): void => {
@@ -362,7 +383,13 @@ export function analyzeBashPaths(command: string, cwd: string): BashPathAnalysis
   if (deletes.globs.length > 0) gaps.add(GAP_GLOB);
   for (const t of deletes.targets) {
     if (!t.path) continue;
-    pushAbs("delete", t.foreign ? t.path : resolve(t.path), t.raw, t.verb);
+    pushAbs(
+      "delete",
+      t.foreign ? t.path : resolve(t.path),
+      t.raw,
+      t.verb,
+      t.envWildcard ? { name: t.envWildcard, prefixOnly: t.prefixOnly === true } : undefined,
+    );
   }
 
   // Command substitution runs code wherever it appears — even inside double quotes.
@@ -513,6 +540,46 @@ function kindLabel(kind: BashTargetKind): string {
   return kind === "read" ? "读" : kind === "delete" ? "删除" : "写";
 }
 
+/** The refusal for a delete the shared list hard-denies (root, `.env`, `.git`,
+ *  system paths, `~/.ssh` …). Kept next to the loop so both the ordinary pass and
+ *  the `.env.` wildcard pass say the same thing. */
+function deleteDenyText(target: BashPathTarget, reason: string): string {
+  return `${reason}\n[bash path gate: 命令里写明的删除目标被拒绝（"${target.token}"），整条命令没有执行]`;
+}
+
+/** The refusal for a delete that only another tool can authorize (node_modules,
+ *  or a target outside the workspace) — bash's command approval is not a delete
+ *  authorization. */
+function deleteNeedsApprovalText(
+  target: BashPathTarget,
+  del: Extract<BashDeleteVerdict, { kind: "needs-approval" }>,
+  scope: string,
+): string {
+  if (del.via === "protected") {
+    // Same list as the rm tool (issue #76): node_modules is not silently
+    // deletable here, and the refusal names the exit.
+    return `[bash path gate] 命令要删除需要单独确认的目标，已拒绝：${target.path}\n`
+      + `（命令里写的是 "${target.token}"）\n`
+      + `${del.reason}\n`
+      + `出口：${del.exit ?? "请用户自己确认后执行"}\n`
+      + `bash 这一层只有「是否执行这条命令」的审批，不构成删除授权 —— 所以这里既不弹第二个窗也不放行，整条命令没有执行。`;
+  }
+  return `[bash path gate] 命令要删除工作区外的路径，已拒绝：${target.path}\n`
+    + `（命令里写的是 "${target.token}"，工作区是 ${scope}）\n`
+    + `bash 这一层只有「是否执行这条命令」的审批，不构成越界删除授权 —— 所以这里既不二次弹窗也不放行。越界删除请用 rm 工具（它有自己的越界授权通道）。`;
+}
+
+/** 口径 C: the refusal for a delete WILDCARD that can land on `.env.<x>`. It is a
+ *  needs-approval verdict, so it names what was hit and how to narrow the pattern
+ *  instead of reusing the literal-name wording. */
+function envWildcardDenyText(target: BashPathTarget, verdict: { reason: string; exit: string }): string {
+  return `[bash path gate] 删除目标是通配符，会落到受保护的 .env.* 上，需要单独确认，已拒绝：${target.path}\n`
+    + `（命令里写的是 "${target.token}"）\n`
+    + `${verdict.reason}\n`
+    + `出口：${verdict.exit}\n`
+    + `bash 这一层只有「是否执行这条命令」的审批，不构成删除授权 —— 所以这里既不弹第二个窗也不放行，整条命令没有执行。`;
+}
+
 /**
  * Judge an analysis with the SAME pure verdicts the file tools use. A verdict of
  * "needs approval" becomes a refusal here: bash's approval layer already fired
@@ -527,34 +594,17 @@ export function judgeBashPaths(analysis: BashPathAnalysis): BashPathVerdict {
     gaps: analysis.gaps,
     ...(analysis.unverifiedDeletes.length > 0 ? { deleteGate: formatDeleteGateNotice(analysis.unverifiedDeletes) } : {}),
   };
+  // 口径 C targets are judged LAST: a wildcard that can hit `.env.*` must not
+  // replace the wording of a hard denial the same command also earns (the root,
+  // a guarded name), and a `find . -name '*.tmp' -delete` keeps its root refusal.
+  const envWildcards: BashPathTarget[] = [];
   for (const target of analysis.targets) {
     if (target.kind === "delete") {
+      if (target.envWildcard) { envWildcards.push(target); continue; }
       const del = judgeBashDeletePath(target.path, target.command);
       if (del.kind === "allow") continue;
-      if (del.kind === "deny") {
-        return {
-          deny: `${del.reason}\n[bash path gate: 命令里写明的删除目标被拒绝（"${target.token}"），整条命令没有执行]`,
-          ...tail,
-        };
-      }
-      if (del.via === "protected") {
-        // Same list as the rm tool (issue #76): node_modules / the workspace root
-        // are not silently deletable here, and the refusal names the exit.
-        return {
-          deny: `[bash path gate] 命令要删除需要单独确认的目标，已拒绝：${target.path}\n`
-            + `（命令里写的是 "${target.token}"）\n`
-            + `${del.reason}\n`
-            + `出口：${del.exit ?? "请用户自己确认后执行"}\n`
-            + `bash 这一层只有「是否执行这条命令」的审批，不构成删除授权 —— 所以这里既不弹第二个窗也不放行，整条命令没有执行。`,
-          ...tail,
-        };
-      }
-      return {
-        deny: `[bash path gate] 命令要删除工作区外的路径，已拒绝：${target.path}\n`
-          + `（命令里写的是 "${target.token}"，工作区是 ${scope}）\n`
-          + `bash 这一层只有「是否执行这条命令」的审批，不构成越界删除授权 —— 所以这里既不二次弹窗也不放行。越界删除请用 rm 工具（它有自己的越界授权通道）。`,
-        ...tail,
-      };
+      if (del.kind === "deny") return { deny: deleteDenyText(target, del.reason), ...tail };
+      return { deny: deleteNeedsApprovalText(target, del, scope), ...tail };
     }
     const verdict = target.kind === "read" ? judgeReadPath(target.path) : judgeWritePath(target.path);
     if (verdict.kind === "allow") continue;
@@ -571,6 +621,19 @@ export function judgeBashPaths(analysis: BashPathAnalysis): BashPathVerdict {
       deny: `[bash path gate] 命令要${kindLabel(target.kind)}工作区外的路径，已拒绝：${target.path}\n`
         + `（命令里写的是 "${target.token}"，工作区是 ${scope}）\n`
         + `bash 这一层只有「是否执行这条命令」的审批，不构成越界${kindLabel(target.kind)}授权 —— 所以这里既不二次弹窗也不放行。${hint}。`,
+      ...tail,
+    };
+  }
+  for (const target of envWildcards) {
+    if (!target.prefixOnly) {
+      // The static prefix still gets its say — `find build … -name '*.tmp'` is
+      // judged at `build` first, so node_modules/outside keeps its own wording.
+      const del = judgeBashDeletePath(target.path, target.command);
+      if (del.kind === "deny") return { deny: deleteDenyText(target, del.reason), ...tail };
+      if (del.kind === "needs-approval") return { deny: deleteNeedsApprovalText(target, del, scope), ...tail };
+    }
+    return {
+      deny: envWildcardDenyText(target, envWildcardDeleteVerdict(target.envWildcard!, target.token)),
       ...tail,
     };
   }

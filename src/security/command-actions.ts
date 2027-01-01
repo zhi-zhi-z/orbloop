@@ -667,6 +667,67 @@ const GLOB_PREFIX_GUARDED_NAMES: readonly string[] = PROTECTED_WRITE_PREFIXES.fl
     "example", "sample", "template", "vault", "secret", "secrets", "backup"].map((suffix) => prefix + suffix),
 );
 
+/** Readable witnesses for the `.env.` wildcard reading below (`*.tmp` →
+ *  `.env.tmp`). They are examples, never the whole check: the literal runs of the
+ *  pattern follow them, so an exotic `*.zzz` still lands on `.env.zzz` instead of
+ *  slipping through as "no known suffix". */
+const ENV_DOT_NAME_EXAMPLES: readonly string[] = [
+  ".env.local", ".env.tmp", ".env.bak", ".env.old", ".env.test", ".env.production", ".env.env", ".env.0",
+];
+
+/** A glob segment filled with a concrete name (`report-?.txt` → `report-x.txt`),
+ *  so the `.env.` candidates below have something to test beyond the examples. */
+function globFill(segment: string): string {
+  let out = "";
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (ch === "*") continue;
+    if (ch === "?") { out += "x"; continue; }
+    if (ch === "[") {
+      const end = segment.indexOf("]", i + 1);
+      if (end > i + 1) {
+        const body = segment.slice(i + 1, end);
+        const pick = body.replace(/^!/, "").split("")[0] ?? "x";
+        out += pick;
+        i = end;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/**
+ * The `.env.<something>` name this WILDCARD segment can delete, or null (PR #130
+ * review, 口径 C). `deleteVerdict()` protects every segment starting with `.env.`,
+ * but the guarded-name list in `guardedNameFor()` is a finite set of suffixes —
+ * `*.bak` matches none of them and still deletes `.env.bak` where these commands
+ * look at dot-files at all.
+ *
+ * Dot-files are exactly the question this answers, so the caller decides which
+ * commands qualify (`find -name`, PowerShell, cmd — bash's `*` never matches a
+ * leading dot). The examples come first so the refusal can name `.env.tmp`; the
+ * literal runs of the pattern after them keep this from being a suffix list.
+ * Fail closed: a name that matches is enough, no filesystem access.
+ */
+function envDotNameFor(segment: string): string | null {
+  if (!segment || !WILDCARD.test(segment)) return null;
+  const re = segmentGlobRegExp(segment);
+  const candidates = [...ENV_DOT_NAME_EXAMPLES];
+  for (const run of segment.split(/[*?[\]]/)) {
+    if (!run) continue;
+    candidates.push(".env" + run, ".env." + run);
+  }
+  const filled = globFill(segment);
+  candidates.push(".env" + filled, ".env." + filled);
+  for (const name of candidates) {
+    if (!name.startsWith(".env.") || name === ".env.") continue;
+    if (re.test(name)) return name;
+  }
+  return null;
+}
+
 /** The guarded name a LITERAL segment resolves to: exactly a guarded name, or a
  *  name under a protected prefix (`.env.local` → `.env`) — the same two rules
  *  `deleteVerdict()` applies. Shared by the literal branch of `guardedNameFor()`
@@ -754,6 +815,9 @@ interface StaticOperand {
   unresolved?: string;
   /** Windows drive/UNC path seen from POSIX: never inside a POSIX workspace. */
   foreign?: boolean;
+  /** The `.env.<x>` name this wildcard can delete (`*.tmp` → `.env.tmp`), when no
+   *  guarded-name rule caught it (口径 C: needs-approval, not a hard refusal). */
+  envDotName?: string;
 }
 
 function staticOperand(raw: string, cwd: string | null, home: string): StaticOperand {
@@ -791,7 +855,10 @@ function staticOperand(raw: string, cwd: string | null, home: string): StaticOpe
   // Narrowed = matches files, not a directory tree: one non-empty segment with
   // literal text in it (`*.log`). `*/`, `*`, `*/*.log` stay directory-level.
   const narrowed = pattern.length === 1 && pattern[0] !== "" && !matchesAll;
-  return { path: dir, glob: true, matchesAll, narrowed };
+  // 口径 C: a wildcard that can land on `.env.<x>` needs one confirmation instead
+  // of a silent allow — the guarded-name list above only knows named suffixes.
+  const envDotName = envDotNameFor(pattern[pattern.length - 1]);
+  return { path: dir, glob: true, matchesAll, narrowed, ...(envDotName ? { envDotName } : {}) };
 }
 
 function riskTarget(raw: string, cwd: string | null, ctx: Required<Pick<ActionContext, "workspaceRoot" | "home">>): TargetRisk {
@@ -858,6 +925,18 @@ interface DeleteSpec {
   label: string;
   /** Operands are PowerShell's: expressions/arrays rather than a plain path list. */
   powerShell?: boolean;
+}
+
+/** Whether this delete verb's wildcards reach dot-files (口径 C). `find -name`
+ *  matches them, and so do the Windows-side verbs — PowerShell's `-Path` wildcard
+ *  and cmd's `del`/`erase`/`rd`/`rmdir` both list `.env.bak` for `*.bak`. POSIX
+ *  `rm`/`shred`/`rimraf` do not: bash's `*` never matches a leading dot, which is
+ *  exactly why `rm -f *.tmp` may stay allowed while `find … -name '*.tmp' -delete`
+ *  needs one confirmation. */
+function envDotNameMatchesDotFiles(spec: DeleteSpec): boolean {
+  if (spec.label === "find") return true;
+  if (spec.powerShell === true) return true;
+  return spec.label === "del" || spec.label === "erase" || spec.label === "rd" || spec.label === "rmdir";
 }
 
 function deleteSpecFor(
@@ -1301,6 +1380,13 @@ interface DeleteTarget {
   matchesAll: boolean;
   /** Windows drive/UNC path seen from POSIX (never inside the workspace). */
   foreign?: boolean;
+  /** 口径 C: this wildcard can delete the named `.env.<x>` file (`*.tmp` →
+   *  `.env.tmp`). The gate turns it into needs-approval; only commands whose `*`
+   *  matches dot-files get it (`find -name`, PowerShell, cmd — never bash `rm`). */
+  envWildcard?: string;
+  /** `path` is the wildcard's static prefix and nothing more (the narrowed glob
+   *  at the workspace root, which is not judged as a delete target on its own). */
+  prefixOnly?: boolean;
 }
 
 interface DeleteTargetScan {
@@ -1386,15 +1472,28 @@ export function scanDeleteTargets(command: string, ctx: ActionContext = {}): Del
         // find gap line, and two lines for one construct read as two unchecked
         // things (#125 step 2).
         if (op.glob && spec.label !== "find") scan.globs.push(word);
+        // 口径 C: a wildcard that can land on `.env.<x>` is not silently allowed —
+        // but only where the command's `*` matches dot-files at all.
+        const envWildcard = envDotNameMatchesDotFiles(spec) ? op.envDotName : undefined;
         // Only a NARROWED glob at the workspace root stays allowed (`rm -f *.log`,
         // the #112 decision): it matches ordinary entries of the writable root.
         // Everything else over the root is judged — `*`, `*/`, `*/*.log`,
         // `[a-z]*`, `*modules`, and any glob that resolves to a guarded name.
-        if (op.glob && op.narrowed && isWorkspaceRootPath(op.path)) continue;
+        if (op.glob && op.narrowed && isWorkspaceRootPath(op.path)) {
+          // …unless it can hit `.env.<x>`: the root is only the wildcard's static
+          // prefix here, so the gate is handed the verdict without a path judgment.
+          if (!envWildcard) continue;
+          scan.targets.push({
+            verb: spec.label, raw: word, path: op.path, recursive: spec.recursive,
+            glob: true, matchesAll: false, envWildcard, prefixOnly: true,
+          });
+          continue;
+        }
         scan.targets.push({
           verb: spec.label, raw: word, path: op.path, recursive: spec.recursive,
           glob: op.glob, matchesAll: op.matchesAll,
           ...(op.foreign ? { foreign: true } : {}),
+          ...(envWildcard ? { envWildcard } : {}),
         });
       }
     }
