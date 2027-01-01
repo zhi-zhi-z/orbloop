@@ -121,7 +121,7 @@ test("#112 delete-target scan: 通配符前缀 / git clean / 非递归删除都�
   assert.equal(unknown.unverified.length, 1);
 });
 
-test("#125 find -exec 删除：起始目录进抽取，classifier 仍只管递归删除", () => {
+test("#125 find -exec 删除：操作数进抽取，classifier 仍只管递归删除", () => {
   const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
   // 非递归的内层 rm 也当删除：起始目录是命令行上唯一可判的事实。
   assert.deepEqual(scan("find node_modules -exec rm {} +").targets.map((t) => [t.verb, t.path, t.recursive]), [
@@ -146,6 +146,30 @@ test("#125 find -exec 删除：起始目录进抽取，classifier 仍只管递�
   for (const cmd of ["find build -exec rm -rf {} +", "find . -exec rm -r {} +"]) {
     assert.match(String(cls(cmd).dangerous || ""), /recursive delete \(find\)/, cmd);
   }
+});
+
+test("#125 第二步 find 的 -name/-iname 按 <起始目录>/<模式> 当操作数（与 rm 同一读法）", () => {
+  const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
+  assert.deepEqual(scan('find . -name "*.tmp" -delete').targets, [], "根下收窄型模式与 rm -f *.tmp 同结论");
+  assert.deepEqual(scan('find . -name "*.tmp" -exec rm {} +').targets, []);
+  assert.deepEqual(scan('find . -name ".env*" -delete').targets.map((t) => [t.verb, t.raw, t.path, t.glob]), [
+    ["find", "./.env*", join(ws, ".env"), true],
+  ], "模式当操作数，落在受保护名上就抽得到");
+  assert.deepEqual(scan("find . -name node_modules -delete").targets.map((t) => [t.raw, t.path, t.glob]), [
+    ["./node_modules", join(ws, "node_modules"), false],
+  ]);
+  assert.deepEqual(scan('find . -iname ".ENV*" -delete').targets.map((t) => t.path), [join(ws, ".env")], "-iname 大小写不敏感");
+  assert.deepEqual(scan('find src -name "*.tmp" -delete').targets.map((t) => [t.path, t.glob, t.matchesAll]), [
+    [join(ws, "src"), true, false],
+  ], "模式的前缀是起始目录，不是根");
+  assert.deepEqual(scan('find . -name "*" -delete').targets.map((t) => [t.path, t.matchesAll]), [[ws, true]], "放开型模式仍指向根");
+  assert.deepEqual(scan("find ./ ./ -name '.env*' -delete").targets.length, 1, "同一个起始目录/模式只留一个操作数");
+  assert.deepEqual(scan("find . -delete").targets.map((t) => t.path), [ws], "没写模式时仍是起始目录");
+  assert.deepEqual(scan('find . -name "*.tmp" -delete').globs, [], "一个构造一条缺口，通配符不再重复记一笔");
+  const dyn = scan('find . -name "$PAT" -delete');
+  assert.deepEqual(dyn.targets, [], "读不出的模式不猜");
+  assert.equal(dyn.unverified.length, 1);
+  assert.match(dyn.unverified[0], /运行时/);
 });
 
 test("#127 逗号拆分认引号：引号里是一个路径，引号外的顶层逗号才拆", () => {

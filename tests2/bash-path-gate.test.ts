@@ -190,13 +190,13 @@ test("工作区根与 node_modules 的删除被拒，且给出可执行出口（
   assert.equal(existsSync(join(ws, "dist")), false);
 });
 
-test("find 的起始目录也走同一份清单：`find . -delete` 按工作区根拒绝，子目录照旧", async () => {
+test("find 的起始目录也走同一份清单：不带模式的 `find . -delete` 按工作区根拒绝，子目录照旧", async () => {
   writeFileSync(join(ws, "stale.tmp"), "x\n", "utf-8");
-  const atRoot = await run('find . -maxdepth 1 -name "*.tmp" -delete');
-  assert.equal(atRoot.success, false, "起始目录是工作区根 → 拒绝（子目录起始才是日常清理）");
+  const atRoot = await run("find . -maxdepth 1 -delete");
+  assert.equal(atRoot.success, false, "没有 -name/-iname 时起始目录就是操作数（根 → 拒绝）");
   assert.match(String(atRoot.error || ""), /工作区根/);
   assert.equal(existsSync(join(ws, "stale.tmp")), true, "被拒时一个文件都不许删");
-  const verdict = judgeBashCommand('find . -maxdepth 1 -name "*.tmp" -delete', ws);
+  const verdict = judgeBashCommand("find . -maxdepth 1 -delete", ws);
   assert.ok(verdict.gaps.some((g) => /find -delete/.test(g)), "拒绝也不谎称匹配集看全了");
   assert.equal(judgeBashCommand('find build -name "*.tmp" -delete', ws).deny, undefined, "子目录起始仍然放行");
 });
@@ -510,27 +510,27 @@ test("#112 xargs 只保留 gap 行，不新增删除门提示（不记两本账�
 });
 
 // ---------------------------------------------------------------------------
-// Issue #125 — 非递归 `find -exec <删除动词>` 的起始目录进删除门
+// Issue #125 — 非递归 `find -exec <删除动词>` 进删除门
 //
 // 口径（用户拍板）：`find … -exec rm {} +` 无论 `rm` 带不带 `-r` 都当删除，按
-// `find` 的起始目录喂 judgeBashDeletePath()；classifier 仍只管递归删除，非递归形态
-// 不升级成 dangerous/caution（升级等于新增一次审批）。内层 `-name` 条件第一步不读，
-// 所以根下 `find . -name '*.tmp' -exec rm` 会被根规则拒 —— 已知的短期代价，第二步
-// 修平（见 PR 的 Notes for reviewers）。
+// `find` 的操作数喂 judgeBashDeletePath()；classifier 仍只管递归删除，非递归形态
+// 不升级成 dangerous/caution（升级等于新增一次审批）。第一步只判起始目录（所以根下
+// `find . -name '*.tmp' -exec rm` 曾被根规则误拒）；第二步（#125 派发的第二步）把
+// `-name`/`-iname` 模式当操作数，按 `<起始目录>/<模式>` 复用 rm 的通配符读法。
 // ---------------------------------------------------------------------------
 
-test("#125 find -exec 删除按起始目录判：node_modules / 工作区根 / 受保护元数据 deny", () => {
+test("#125 find -exec 删除按操作数判：node_modules / 工作区根 / 受保护元数据 deny", () => {
   const cases: Array<[string, RegExp]> = [
     ["find node_modules -exec rm {} +", /受保护删除目标（node_modules）/],
     ["find node_modules -execdir rm {} +", /受保护删除目标（node_modules）/],
     ['find node_modules -name "*.js" -exec rm {} +', /受保护删除目标（node_modules）/],
     ["find . -exec rm {} +", /工作区根/],
-    ['find . -name "*.tmp" -exec rm {} +', /工作区根/], // 起始目录是根：第一步的保守代价
+    ['find . -name "*" -exec rm {} +', /工作区根/], // 模式匹配目录里的每一条 → 仍是整棵树
     ["find .git -exec rm {} +", /protected workspace metadata \(\.git\)/],
   ];
   for (const [cmd, expected] of cases) {
     const v = judgeBashCommand(cmd, ws);
-    assert.ok(v.deny, `${cmd} 必须被拒（起始目录就是删除目标）`);
+    assert.ok(v.deny, `${cmd} 必须被拒（删除动作落在受保护目标/根上）`);
     assert.match(v.deny, expected, `${cmd} → ${v.deny}`);
   }
 });
@@ -548,6 +548,83 @@ test("#125 起始目录是普通子目录时照旧放行，非删除的 -exec �
   const grep = 'find src -type f -exec grep -l todo {} \\;';
   assert.equal(judgeBashCommand(grep, ws).deny, undefined);
   assert.deepEqual(analyzeBashPaths(grep, ws).unverifiedDeletes, [], "grep 不是删除动词，不该出 [delete-gate]");
+});
+
+// #125 第二步：`-name`/`-iname` 的模式就是操作数，按 `<起始目录>/<模式>` 复用 rm
+// 那套通配符读法 —— 受保护名 deny，根下收窄型清理与 `rm -f *.tmp` 同结论放行。
+test("#125 第二步 -name/-iname 命中受保护名就 deny（.env* / node_modules / .git / 通配符落点）", () => {
+  const cases: Array<[string, RegExp]> = [
+    ['find . -name ".env*" -delete', /protected workspace metadata \(\.env\)/],
+    ['find . -name ".env*" -exec rm {} +', /protected workspace metadata \(\.env\)/],
+    ['find . -iname ".ENV*" -delete', /protected workspace metadata \(\.env\)/],
+    ['find . -iname ".env.local" -exec rm {} +', /protected workspace metadata \(\.env/],
+    ['find . -name ".git" -delete', /protected workspace metadata \(\.git\)/],
+    ['find . -name ".git*" -exec rm {} +', /protected workspace metadata \(\.git\)/],
+    ['find . -name ".orbloop" -exec rm {} +', /protected workspace metadata \(\.orbloop\)/],
+    ["find . -name node_modules -delete", /受保护删除目标（node_modules）/],
+    ['find src -name node_modules -exec rm {} +', /受保护删除目标（node_modules）/],
+    ['find . -name "*modules" -delete', /受保护删除目标（node_modules）/],
+    ['find . -name "*" -delete', /工作区根/],
+  ];
+  for (const [cmd, expected] of cases) {
+    const v = judgeBashCommand(cmd, ws);
+    assert.ok(v.deny, `${cmd} 必须被拒（模式能落到受保护目标）`);
+    assert.match(v.deny, expected, `${cmd} → ${v.deny}`);
+  }
+});
+
+test("#125 第二步 根下收窄型模式改为放行（与 rm 同结论），其它口径不回退", () => {
+  const allowed = [
+    'find . -maxdepth 1 -name "*.tmp" -delete',
+    'find . -name "*.tmp" -exec rm {} +',
+    'find . -iname "*.TMP" -delete',
+    'find . -name "*.log" -exec rm {} +',
+    'find build -name "*.tmp" -delete',
+    'find dist -name "*.tmp" -exec rm {} +',
+    'find -L -O2 build -name "*.tmp" -exec rm {} +',
+  ];
+  for (const cmd of allowed) {
+    assert.equal(judgeBashCommand(cmd, ws).deny, undefined, `${cmd} 与 rm 的同一读法应放行`);
+  }
+  // 没写模式时仍是起始目录；-O2 / 多 -exec 的行为都不回退
+  assert.ok(judgeBashCommand("find . -delete", ws).deny, "不带 -name 的根删除照旧拒");
+  assert.equal(judgeBashCommand("find build -exec rm {} +", ws).deny, undefined, "#127 的 -L/-H/-P/-D/-O 口径不变");
+  assert.equal(judgeBashCommand("find -D tree build -exec rm {} +", ws).deny, undefined);
+  assert.equal(judgeBashCommand("find build -exec echo {} \\; -exec rm {} +", ws).deny, undefined, "每个 -exec 都算，但都不碰受保护目标");
+  assert.ok(judgeBashCommand('find . -name ".env*" -exec echo {} \\; -exec rm {} +', ws).deny, "删除子句在第二个时模式照样判");
+  // 一个构造只留一条缺口：模式那部分由 find 自己那条承担，不再重复记通配符
+  const gaps = analyzeBashPaths('find . -maxdepth 1 -name "*.tmp" -delete', ws).gaps;
+  assert.equal(gaps.length, 1, `一条构造一条缺口：${JSON.stringify(gaps)}`);
+  assert.match(gaps[0], /find -delete/);
+  assert.match(gaps[0], /模式已按起始目录判过/, "不能再说「没有可判的模式」");
+});
+
+test("#125 第二步 根级收窄清理真的删得掉（真跑一次）", async () => {
+  writeFileSync(join(ws, "scoped.tmp"), "x\n", "utf-8");
+  const r = await run('find . -maxdepth 1 -name "*.tmp" -delete');
+  assert.equal(r.success, true, String(r.error || ""));
+  assert.equal(existsSync(join(ws, "scoped.tmp")), false, "放行就要真的按模式删掉");
+});
+
+test("#125 第二步 被拒的 `-name '.env*'` 一个文件都不许删（真跑一次）", async () => {
+  writeFileSync(join(ws, ".env"), "TOKEN=abc\n", "utf-8");
+  const r = await run('find . -name ".env*" -delete');
+  assert.equal(r.success, false, `find . -name '.env*' -delete 必须被拒：${r.output}`);
+  assert.match(String(r.error || ""), /protected workspace metadata \(\.env\)/);
+  assert.equal(existsSync(join(ws, ".env")), true, "被拒的命令不许删掉受保护文件");
+});
+
+test("#125 第二步 动态模式维持「未验证 + 执行」，不做 fail-closed", () => {
+  const a = analyzeBashPaths('find . -name "$PAT" -delete', ws);
+  assert.deepEqual(a.targets, [], "读不出的模式没有可判目标");
+  assert.equal(a.unverifiedDeletes.length, 1, "要记成一条未验证");
+  const v = judgeBashCommand('find . -name "$PAT" -delete', ws);
+  assert.equal(v.deny, undefined, `动态目标不能靠猜：${v.deny}`);
+  assert.match(String(v.deleteGate), /本次删除未被验证/);
+  // 起始目录本身是变量也一样（#125 第一步的口径不变）
+  const dir = judgeBashCommand("find $DIR -exec rm {} +", ws);
+  assert.equal(dir.deny, undefined);
+  assert.ok(dir.deleteGate);
 });
 
 test("#125 被拒的 find -exec 一个文件都不许删（真跑一次，确认没有落盘）", async () => {

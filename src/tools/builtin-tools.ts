@@ -528,7 +528,11 @@ PATH RULES: literal write/delete targets named in the command are checked with t
 same rules the file tools use. Refused: system paths, .git/.orbloop/.claude/.env*,
 ~/.ssh, out-of-workspace targets, and \`rm -rf node_modules\` / deleting the workspace
 root (use the rm tool for those — it asks for one separate confirmation). Ordinary
-subdirectories (dist/, build/, tmp/) are still yours to delete. Only the paths the
+subdirectories (dist/, build/, tmp/) are still yours to delete. A \`find\` delete is
+judged on what it acts on: its start directory, or — when \`-name\`/\`-iname\` is
+written — \`<start>/<pattern>\`, so \`find . -name '.env*' -delete\` is refused like
+\`rm -f ./.env*\` while \`find . -name '*.tmp' -delete\` is allowed like
+\`rm -f ./*.tmp\`. Only the paths the
 command NAMES count: variables, \`$( )\`, globs and xargs are never refused for their
 paths — they get one "not checked" line. Scripts are never parsed: \`npm run clean\` or
 \`sh script.sh\` deletes whatever the script says and gets no line at all. This is a

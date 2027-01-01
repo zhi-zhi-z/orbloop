@@ -315,6 +315,48 @@ function findStartDirs(args: string[]): string[] {
   return starts.length > 0 ? starts : ["."];
 }
 
+/** The `-name`/`-iname` patterns of a find command. Both are read the same way:
+ *  the gate matches a pattern case-insensitively (the reading `rm` gets), so
+ *  `-iname .ENV*` and `-name .env*` land on the same guarded name (#125 step 2).
+ *  Other conditions (`-path`, `-regex`, `-size`, …) are not patterns over a
+ *  file name and stay unread. */
+function findNamePatterns(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] !== "-name" && args[i] !== "-iname") continue;
+    if (i + 1 < args.length) out.push(args[++i]);
+  }
+  return out;
+}
+
+/** The words a `find` delete acts on (#125 step 2).
+ *
+ *  `find <start> -name <pattern> -delete` deletes `<start>/<pattern>` — the same
+ *  word `rm -f <start>/<pattern>` would be handed. Composing it here means
+ *  `staticOperand()` reads both spellings one way: a pattern that can land on a
+ *  guarded name (`.env*`, `node_modules`, `.git`) is denied, a narrowed pattern
+ *  at the workspace root (`*.tmp`, the `rm -f *.tmp` form) is allowed, and a
+ *  pattern nobody can read statically (`-name "$PAT"`) is reported as an
+ *  unverified delete instead of pretending the start directory was the target.
+ *
+ *  Without any `-name`/`-iname` the start directory itself stays the operand:
+ *  `find . -delete` and `find . -exec rm {} +` delete everything under it.
+ */
+function findDeleteTargets(args: string[]): string[] {
+  const starts = findStartDirs(args);
+  const patterns = findNamePatterns(args);
+  if (patterns.length === 0) return starts;
+  const out: string[] = [];
+  for (const start of starts) {
+    const base = start.replace(/[\\/]+$/, "");
+    for (const pattern of patterns) {
+      const composed = `${base}/${pattern}`;
+      if (!out.includes(composed)) out.push(composed);
+    }
+  }
+  return out;
+}
+
 const INTERPRETERS = new Set(["python", "python3", "python2", "py", "node", "nodejs", "deno", "bun", "ruby", "perl", "php", "tsx", "ts-node", "Rscript", "julia"]);
 
 const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh"]);
@@ -694,8 +736,8 @@ function deleteSpecFor(
     const del = args.indexOf("-delete");
     // EVERY `-exec`/`-execdir` clause counts, not just the first (#127 review):
     // `find node_modules -exec echo {} \; -exec rm {} +` deletes through the
-    // second clause. ANY delete verb counts, recursive or not (#125): the start
-    // directory is the operand the gate then judges.
+    // second clause. ANY delete verb counts, recursive or not (#125): the words
+    // the gate then judges are `findDeleteTargets()`.
     const execSpecs = findExecClauses(args)
       .map((inner) => deleteSpecFor(inner.length ? basenameLower(inner[0]) : "", inner.slice(1), inner))
       .filter((spec): spec is DeleteSpec => spec !== null);
@@ -703,13 +745,13 @@ function deleteSpecFor(
     // The classifier keeps its recursive-only remit (#125): `-delete` and
     // `-exec rm -r` escalate, a non-recursive `-exec rm` does NOT — escalating it
     // would add an approval to everyday cleanup (`find build -exec rm`) for no
-    // gain, because the static gate already judges the start directory.
+    // gain, because the static gate already judges what the clause acts on.
     recursive = del >= 0 || execSpecs.some((spec) => spec.recursive);
-    targets = findStartDirs(args);
-    // The inner command's operands (`{}`, stdin) are runtime data: only the start
-    // directory is statically judgeable, so the spec stays "unresolved" for the
-    // risk table while the gate still gets the start directory (see the collector
-    // call in analyzeTokens).
+    targets = findDeleteTargets(args);
+    // The inner command's operands (`{}`, stdin) are runtime data: only the
+    // start directory and the `-name`/`-iname` pattern are on the command line,
+    // so the spec stays "unresolved" for the risk table while the gate still
+    // gets those words (see the collector call in analyzeTokens).
     if (execSpecs.length > 0) unresolvedOperands = true;
   } else {
     return null;
@@ -948,8 +990,9 @@ function analyzeTokens(tokensIn: string[], cwd: string | null, state: AnalyzeSta
     if (spec) {
       // Runtime-produced targets (xargs) stay on the gap ledger — one record per
       // construct instead of a second ledger. `find -exec` is collected anyway:
-      // its start directory IS on the command line, only the inner operands are
-      // not (#125), and that directory is what judgeBashDeletePath() sees.
+      // its start directory and `-name`/`-iname` pattern ARE on the command line,
+      // only the inner operands are not (#125), and those are the words
+      // judgeBashDeletePath() sees.
       if (state.collectDelete && !opts.unresolvedOperands) state.collectDelete(spec, cwd);
       if (spec.recursive) analyzeDelete(opts.unresolvedOperands ? { ...spec, unresolvedOperands: true } : spec, cwd, state);
     }
@@ -1049,7 +1092,9 @@ interface DeleteTarget {
   /** The deleting command as written (`rm`, `rd`, `del`, `remove-item`, `find`,
    *  `git clean` …) — used in the refusal. */
   verb: string;
-  /** The operand as written on the command line (used in the refusal). */
+  /** The operand as written on the command line (used in the refusal). For a
+   *  `find` delete it is the word the clause acts on: `<start>/<pattern>` when a
+   *  `-name`/`-iname` is written, else the start directory. */
   raw: string;
   /** Absolute path the deletion resolves to; for a glob, its static prefix. */
   path?: string;
@@ -1065,7 +1110,9 @@ interface DeleteTarget {
 interface DeleteTargetScan {
   targets: DeleteTarget[];
   /** Delete operands written as wildcards — the matched FILES are still not on
-   *  the command line, so the gate keeps its glob gap for every one of them. */
+   *  the command line, so the gate keeps its glob gap for every one of them.
+   *  A `find` pattern is NOT listed: that construct already prints its own gap
+   *  line saying the matched files are not on the command line (#125 step 2). */
   globs: string[];
   /** Deletions the static gate could not judge — the `[delete-gate]` line. */
   unverified: string[];
@@ -1078,8 +1125,11 @@ interface DeleteTargetScan {
  * consume this, so `rm -rf node_modules/*` is read one way only, and the gate
  * feeds `judgeBashDeletePath()` instead of re-deriving a second list.
  *
- * `find … -exec <delete verb>` reports its START directory (#125) — that word is
- * on the command line; only the inner operands (`{}`, stdin) are runtime data.
+ * `find` reports the words its delete acts on (#125): with a `-name`/`-iname`
+ * pattern that is `<start>/<pattern>` — `find . -name '*.tmp' -delete` reads as
+ * `rm -f ./*.tmp`, guarded names included — and without one it is the START
+ * directory, which is all a bare `find . -delete` names. Only the inner operands
+ * of `-exec` (`{}`, stdin) are runtime data.
  *
  * Operands produced at runtime (`xargs rm`) are NOT reported here: the gate's gap
  * line is their single record, not a second ledger. Scripts (`sh clean.sh`,
@@ -1131,7 +1181,11 @@ export function scanDeleteTargets(command: string, ctx: ActionContext = {}): Del
           scan.unverified.push(`${spec.label}：${op.unresolved ?? `无法判定 ${word}`}`);
           continue;
         }
-        if (op.glob) scan.globs.push(word);
+        // A `find` pattern reaches here as a composed glob (`./.env*`); its
+        // "matched files are not on the command line" is already said by the
+        // find gap line, and two lines for one construct read as two unchecked
+        // things (#125 step 2).
+        if (op.glob && spec.label !== "find") scan.globs.push(word);
         // Only a NARROWED glob at the workspace root stays allowed (`rm -f *.log`,
         // the #112 decision): it matches ordinary entries of the writable root.
         // Everything else over the root is judged — `*`, `*/`, `*/*.log`,

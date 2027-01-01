@@ -40,9 +40,14 @@
 // security/command-actions.ts extracts every delete operand — `rm`/`unlink`/
 // `shred`/`rimraf`, `rd`/`del`/`erase`/`Remove-Item` (judged on every platform:
 // without Git Bash the same command line runs through cmd.exe), `git clean`,
-// `find -delete` start dirs, `find -exec <delete verb>` start dirs (recursive or
-// not — #125), and the inner string of `bash -c` / `sh -c` /
-// `cmd /c` / `powershell -c`. There is no second delete list in this file.
+// `find -delete` and `find -exec <delete verb>` (recursive or not — #125), and the
+// inner string of `bash -c` / `sh -c` / `cmd /c` / `powershell -c`. There is no
+// second delete list in this file.
+//
+// What a `find` delete is judged on (#125): its start directory, or — when a
+// `-name`/`-iname` is written — `<start>/<pattern>`, so `find . -name '.env*'`
+// is read as `rm -f ./.env*` (denied: guarded name) and `find . -name '*.tmp'` as
+// `rm -f ./*.tmp` (allowed: narrowed glob, the same answer `rm` gets).
 //
 // Wildcards are read by that same extraction, over EVERY pattern segment:
 //  - a segment that can land on a guarded name is judged as that name
@@ -115,12 +120,15 @@ const GAP_VARIABLE = "变量展开：目标路径要到运行时才知道";
 const GAP_GLOB = "通配符：匹配出来的文件不在命令行上";
 const GAP_XARGS = "xargs：参数在运行时才产生，目标未验证";
 const GAP_SED_IN_PLACE = "sed -i：替换脚本里的 w 命令会写命令行上没有的文件（文件参数本身已检查）";
-const GAP_FIND_DELETE = "find -delete：按条件删除，匹配出来的文件不在命令行上（起始目录本身已检查）";
+const GAP_FIND_DELETE = "find -delete：没有可静态判定的 `-name`/`-iname` 模式，按条件删除的匹配集不在命令行上（起始目录本身已检查）";
+// #125 step 2: the pattern IS judged (as `<start>/<pattern>`, the `rm -f` word),
+// so this line may only claim what is left — the files the other conditions
+// (`-type`, `-mtime`, `-path`, …) and the non-matching entries decide.
+const GAP_FIND_DELETE_PATTERN = "find -delete：`-name`/`-iname` 模式已按起始目录判过，其它条件与匹配出来的文件不在命令行上";
 // #125: the old wording ("被执行的那条命令不在检查范围") read as "the start
 // directory was checked, so this find is covered". It has to say what was NOT
-// checked — the inner delete targets — and that the delete gate stopped at the
-// start directory.
-const GAP_FIND_EXEC = "find -exec：内层命令不在检查范围，内层删除目标未验证（删除门只判了起始目录）";
+// checked — the inner delete targets — and where the delete gate stopped.
+const GAP_FIND_EXEC = "find -exec：内层命令不在检查范围，内层删除目标未验证（删除门只判了起始目录与 `-name`/`-iname` 模式）";
 const GAP_CD = "cd/pushd：后续相对路径的基准目录会变，按本条命令的 cwd 判定可能不准";
 const GAP_SCRIPT = "source/eval：脚本里的路径不在命令行上";
 
@@ -331,13 +339,16 @@ export function analyzeBashPaths(command: string, cwd: string): BashPathAnalysis
   // Deletes come from the SHARED extraction (#112) — the same operands
   // `analyzeCommandActions` reads, wildcards reduced to their static prefix — so
   // this gate only has to hand each one to judgeBashDeletePath(). xargs operands
-  // are deliberately absent: their gap line is the record. `find -exec <delete
-  // verb>` contributes its START directory (#125); what the inner command deletes
-  // stays on the gap line.
+  // are deliberately absent: their gap line is the record. `find -delete` /
+  // `find -exec <delete verb>` contributes its start directory — or its
+  // `-name`/`-iname` pattern as `<start>/<pattern>` (#125 step 2); what the inner
+  // command deletes stays on the gap line.
   const deletes = scanDeleteTargets(command, { cwd });
   // The prefix is judged; the MATCHED FILES still are not on the command line, so
   // every glob delete operand keeps a gap line — including the narrowed ones the
-  // extraction lets through and the ones it skips at the workspace root.
+  // extraction lets through and the ones it skips at the workspace root. `find`
+  // patterns are not counted twice: its own gap line already says the matched
+  // files are not on the command line.
   if (deletes.globs.length > 0) gaps.add(GAP_GLOB);
   for (const t of deletes.targets) {
     if (!t.path) continue;
@@ -424,8 +435,13 @@ function scanProgram(segment: string, push: PushTarget, gap: (message: string) =
     }
     const expr = args.slice(j).map((t) => t.text);
     const deletes = expr.includes("-delete");
-    for (const s of starts) push(deletes ? "delete" : "read", s);
-    if (deletes) gap(GAP_FIND_DELETE);
+    // With `-delete` the operands are NOT the start dirs — `scanDeleteTargets()`
+    // hands over `<start>/<pattern>` for a `-name`/`-iname` (#125 step 2), and
+    // judging the directory as well would refuse `find . -name '*.tmp' -delete`
+    // for a root it no longer points at. Without `-delete` the start dirs are
+    // the read targets this branch owns.
+    if (!deletes) for (const s of starts) push("read", s);
+    if (deletes) gap(expr.some((t) => t === "-name" || t === "-iname") ? GAP_FIND_DELETE_PATTERN : GAP_FIND_DELETE);
     if (expr.some((t) => t === "-exec" || t === "-execdir" || t === "-ok" || t === "-okdir")) gap(GAP_FIND_EXEC);
     return;
   }
