@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { analyzeCommandActions, commandWriteIntent, commandSnapshotMode, scanDeleteTargets } from "../src/security/command-actions.js";
+import { analyzeCommandActions, commandWriteIntent, commandSnapshotMode, readFindDelete, scanDeleteTargets } from "../src/security/command-actions.js";
 import { BashSandbox } from "../src/virtualization/bash-sandbox.js";
 import { commandMayWrite } from "../src/session/file-index.js";
 import { _resetSecurityPathsConfigForTest, setSecurityPathsConfig } from "../src/security/paths.js";
@@ -121,7 +121,7 @@ test("#112 delete-target scan: 通配符前缀 / git clean / 非递归删除都�
   assert.equal(unknown.unverified.length, 1);
 });
 
-test("#125 find -exec 删除：起始目录进抽取，classifier 仍只管递归删除", () => {
+test("#125 find -exec 删除：操作数进抽取，classifier 仍只管递归删除", () => {
   const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
   // 非递归的内层 rm 也当删除：起始目录是命令行上唯一可判的事实。
   assert.deepEqual(scan("find node_modules -exec rm {} +").targets.map((t) => [t.verb, t.path, t.recursive]), [
@@ -146,6 +146,160 @@ test("#125 find -exec 删除：起始目录进抽取，classifier 仍只管递�
   for (const cmd of ["find build -exec rm -rf {} +", "find . -exec rm -r {} +"]) {
     assert.match(String(cls(cmd).dangerous || ""), /recursive delete \(find\)/, cmd);
   }
+});
+
+test("#125 第二步 find 的 -name/-iname 只在 -maxdepth 1 + 纯合取时按 <起始目录>/<模式> 当操作数", () => {
+  const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
+  // scoped：表达式把选择范围限制为起始目录的直接子项，模式就是那个词。
+  // 口径 C：`*.tmp` 能命中 `.env.tmp` → 仍抽出来，但带上 envWildcard（需确认）
+  assert.deepEqual(scan('find . -maxdepth 1 -name "*.tmp" -delete').targets.map((t) => [t.raw, t.envWildcard, t.prefixOnly]), [
+    ["./*.tmp", ".env.tmp", true],
+  ], "根下收窄型模式不再是静默放行：能落到 .env.* 的转需确认");
+  assert.deepEqual(scan('find . -maxdepth 1 -name "*.tmp" -exec rm {} +').targets.map((t) => t.envWildcard), [".env.tmp"]);
+  assert.deepEqual(scan('find . -maxdepth 1 -name "report-*" -delete').targets, [], "碰不到 .env. 的收窄型模式仍没有要判的操作数");
+  assert.deepEqual(scan('find . -maxdepth 1 -iname ".ENV*" -delete').targets.map((t) => t.path), [join(ws, ".env")], "-iname 大小写不敏感");
+  assert.deepEqual(scan('find . -maxdepth 1 -name "*" -delete').targets.map((t) => [t.path, t.matchesAll]), [[ws, true]], "放开型模式仍指向根");
+  assert.deepEqual(scan("find ./ ./ -maxdepth 1 -name '.env*' -delete").targets.map((t) => t.raw), ["./.env*"], "同一个起始目录/模式只留一个操作数");
+  assert.deepEqual(scan('find . -maxdepth 1 -name "*.tmp" -delete').globs, [], "一个构造一条缺口，通配符不再重复记一笔");
+  // 模式能落到受保护名上时照样抽得到（评审保留项）
+  assert.deepEqual(scan('find . -name ".env*" -delete').targets.map((t) => [t.verb, t.raw, t.path, t.glob]), [
+    ["find", "./.env*", join(ws, ".env"), true],
+    ["find", ".", ws, false],
+  ], "没有 -maxdepth 1：模式仍先判（精确拒绝），起始目录一起判");
+  assert.deepEqual(scan("find . -name node_modules -delete").targets.map((t) => t.raw), ["./node_modules", "."]);
+  // 模式读法不成立 → 起始目录也进操作数（`-name` 匹配任意深度）
+  assert.deepEqual(scan('find src -name "*.tmp" -delete').targets.map((t) => [t.raw, t.path, t.glob, t.matchesAll]), [
+    ["src/*.tmp", join(ws, "src"), true, false],
+    ["src", join(ws, "src"), false, false],
+  ], "子目录起始：模式 + 起始目录都判");
+  for (const cmd of ["find . ! -name '*.keep' -delete", "find . -name '*.tmp' -o -delete", "find . -name '*.tmp' -path './node_modules/*' -delete"]) {
+    // 表达式不纯 → 退回判起始目录；口径 C 下能落到 `.env.*` 的模式也会一起抽出来
+    assert.ok(scan(cmd).targets.map((t) => t.raw).includes("."), `${cmd} 要判起始目录`);
+  }
+  assert.deepEqual(scan("find . -delete").targets.map((t) => t.path), [ws], "没写模式时仍是起始目录");
+  // `-exec` 内层的 `-name` 不是 find 的谓词：整棵树都被删，只剩起始目录可判
+  assert.deepEqual(scan("find . -exec echo -name '*.tmp' \\; -delete").targets.map((t) => t.raw), ["."]);
+  assert.deepEqual(scan("find . -delete -exec echo -name '*.tmp' \\;").targets.map((t) => t.raw), ["."]);
+  const dyn = scan('find . -name "$PAT" -delete');
+  assert.deepEqual(dyn.targets, [], "读不出的模式不猜");
+  assert.equal(dyn.unverified.length, 1);
+  assert.match(dyn.unverified[0], /运行时/);
+});
+
+// PR #130 评审第二轮：① `-maxdepth` 取最后一个生效值（GNU find 的口径），先前
+// 「出现过 1 就永远 scoped」让 `-maxdepth 1 -maxdepth 3` 被当成一级通配符；
+// ② `.env.*` / `*.local` / `[.]env.local` / `?env.local` 落在 `deleteVerdict()`
+// 保护的 `.env.` 前缀上，却一个都匹配不到裸的 `.env` —— 根因在 `guardedNameFor()`
+// 这个共享读法（与 #112 同根），find 与 rm 一起收口。
+test("#130 评审 重复 -maxdepth 与 `.env.` 前缀通配符：读法同 rm、同起始目录", () => {
+  const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
+  // ① 最后一个 -maxdepth 不是 1 → 退回判起始目录（模式那条不算 scoped 的词）；
+  //    口径 C 下能落到 `.env.*` 的模式也会跟着抽出来（宽范围读法本来就有它）
+  assert.deepEqual(scan("find . -maxdepth 1 -maxdepth 3 -name '*.yaml' -delete").targets.map((t) => [t.raw, t.path]), [
+    ["./*.yaml", ws],
+    [".", ws],
+  ], "生效值 3：按起始目录判（模式按口径 C 也抽出来）");
+  assert.deepEqual(scan("find . -maxdepth 1 -name '*.yaml' -delete -maxdepth 5").targets.map((t) => t.raw), ["./*.yaml", "."]);
+  assert.deepEqual(scan("find . -maxdepth 1 -maxdepth 3 -name '*.yaml' -delete").globs, [], "find 的缺口由自己那条承担");
+  // 最后一个就是 1 → 仍是 scoped，但 `*.tmp` 能命中 `.env.tmp` → 需确认
+  assert.deepEqual(scan("find . -maxdepth 3 -maxdepth 1 -name '*.tmp' -delete").targets.map((t) => [t.raw, t.envWildcard]), [
+    ["./*.tmp", ".env.tmp"],
+  ]);
+  assert.deepEqual(scan("find . -maxdepth 01 -name '*.yaml' -delete").targets.map((t) => t.raw), ["./*.yaml", "."],
+    "-maxdepth 01 不是那个词：不放宽");
+
+  // ② `.env.` 前缀保护从模式侧也可见：按可能落到的受保护名判
+  assert.deepEqual(scan('find . -maxdepth 1 -name ".env.*" -delete').targets.map((t) => [t.verb, t.raw, t.path]), [
+    ["find", "./.env.*", join(ws, ".env")],
+  ]);
+  assert.deepEqual(scan('find . -maxdepth 1 -name "*.local" -delete').targets.map((t) => t.path), [join(ws, ".env.local")]);
+  assert.deepEqual(scan('find . -maxdepth 1 -name "[.]env.local" -delete').targets.map((t) => t.path), [join(ws, ".env.local")]);
+  assert.deepEqual(scan('find . -maxdepth 1 -name "?env.local" -delete').targets.map((t) => t.path), [join(ws, ".env.local")]);
+  assert.deepEqual(scan('find . -maxdepth 1 -iname "*.PRODUCTION" -delete').targets.map((t) => t.path), [join(ws, ".env.production")]);
+  assert.deepEqual(scan("rm -f ./.env.*").targets.map((t) => [t.verb, t.raw, t.path, t.glob]), [
+    ["rm", "./.env.*", join(ws, ".env"), true],
+  ], "与 find 同一条读法：rm 也是受保护目标");
+  // 普通清理不受影响（bash 的 `*` 不匹配点文件）
+  assert.deepEqual(scan("rm -f *.log").targets, []);
+  assert.deepEqual(scan("rm -f *.tmp").targets, [], "bash 的 `*` 不匹配点开头文件：仍没有要判的目标");
+  assert.deepEqual(scan("rm -rf build/*").targets.map((t) => [t.path, t.matchesAll]), [[join(ws, "build"), true]]);
+  // 口径 C：能落到 `.env.` 的 find 通配符抽成 envWildcard（需确认），`report-*` 不算
+  assert.deepEqual(scan('find . -maxdepth 1 -name "*.tmp" -delete').targets.map((t) => [t.raw, t.envWildcard, t.prefixOnly]), [
+    ["./*.tmp", ".env.tmp", true],
+  ]);
+  assert.deepEqual(scan('find . -maxdepth 1 -name "*.bak" -delete').targets.map((t) => t.envWildcard), [".env.bak"]);
+  assert.deepEqual(scan('find . -maxdepth 1 -name "*.old" -delete').targets.map((t) => t.envWildcard), [".env.old"]);
+  assert.deepEqual(scan('find . -maxdepth 1 -name "report-*" -delete').targets, [], "`report-*` 碰不到 .env.*");
+  assert.deepEqual(scan('powershell -Command "Remove-Item -Force *.bak"').targets.map((t) => [t.verb, t.envWildcard]), [
+    ["remove-item", ".env.bak"],
+  ], "PowerShell 通配符同样匹配点文件");
+});
+
+// PR #130 评审第三轮：`findExpressionWords()` 现在认「带一个参数的谓词」。`-name
+// '-exec'` 是模式值（GNU find 允许，匹配名为 `-exec` 的文件），不是 exec 操作符；
+// 旧读法把后半截表达式当内层 argv 吞掉，`scanDeleteTargets` 于是返回 targets: []。
+test("#130 评审 模式值为 -exec/-execdir/-ok/-okdir 时删除目标照旧抽取", () => {
+  const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
+  const cases: Array<[string, string]> = [
+    ["find . -maxdepth 1 -name '-exec' -o -name '.env*' -delete", "./-exec"],
+    ["find . -maxdepth 1 -iname '-execdir' -o -name '.env*' -delete", "./-execdir"],
+    ["find . -maxdepth 1 -name '-ok' -o -name '.env*' -delete", "./-ok"],
+    ["find . -maxdepth 1 -name '-okdir' -o -name '.env*' -delete", "./-okdir"],
+  ];
+  for (const [cmd, raw] of cases) {
+    const t = scan(cmd).targets;
+    assert.ok(t.some((x) => x.raw === raw), `${cmd} → ${JSON.stringify(t.map((x) => x.raw))}`);
+    assert.ok(t.some((x) => x.path === join(ws, ".env")), `${cmd} 的 .env* 模式要抽出来`);
+  }
+  // `-delete` 本身也被认出来：scoped 读法下模式 `./-exec` 就是那个词
+  assert.deepEqual(scan("find . -maxdepth 1 -name '-exec' -delete").targets.map((t) => [t.verb, t.raw]), [
+    ["find", "./-exec"],
+  ]);
+  // 反向确认：`-o` 另一支的通配符不会被吞；表达式不纯 → 退回判起始目录
+  // （口径 C 之下 `*.tmp` 自己也是要判的词，所以它排在最前）
+  assert.deepEqual(scan("find . -maxdepth 1 -name '-ok' -o -name '*.tmp' -delete").targets.map((t) => [t.raw, t.envWildcard]),
+    [["./-ok", undefined], ["./*.tmp", ".env.tmp"], [".", undefined]]);
+  // `-exec` 处在操作符位置时口径不变：子句内容是内层命令的
+  assert.deepEqual(scan("find build -exec rm {} +").targets.map((t) => t.raw), ["build"]);
+});
+
+// PR #130 评审第四轮：同一张元数表的另一半 —— `-fprint`/`-fprint0`/`-fls` 的参数是
+// 「写到哪个文件」，`-fprintf` 是两个（FILE、FORMAT）。文件名写 `-exec` 完全合法
+// （find 会写一个叫 `-exec` 的文件），旧表没有它们，后面的 `-delete` 又被当内层 argv
+// 吞掉：门侧 targets: []，而 `find . -maxdepth 1 -fprint -exec -delete` 真跑会删掉
+// `.env` 与 `a.txt`。
+test("#130 评审 find 的文件输出动作先吃文件名，`-fprint -exec -delete` 不再吞掉 -delete", () => {
+  const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
+  // 与门里一致：readFindDelete() 吃的是起始目录之后的表达式词
+  const read = (cmd: string) => readFindDelete(cmd.split(" ").slice(2));
+  for (const cmd of [
+    "find . -maxdepth 1 -fprint -exec -delete",
+    "find . -fprint -exec -delete",
+    "find . -maxdepth 1 -fprint0 -exec -delete",
+    "find . -maxdepth 1 -fls -exec -delete",
+    "find . -fprintf out -exec -delete",
+  ]) {
+    assert.equal(read(cmd).deletes, true, `${cmd} 的 -delete 要被识别`);
+    assert.equal(read(cmd).exec, false, `${cmd} 里没有操作符位置的 -exec`);
+    assert.ok(scan(cmd).targets.length > 0, `${cmd} 要有要判的目标`);
+  }
+  // `-fprintf` 一次吃两个词：FILE、FORMAT；两个位置上的 `-exec` 都是数据
+  assert.equal(read("find . -maxdepth 1 -fprintf -exec out -delete").deletes, true, "FILE 位是 -exec，FORMAT 是 out");
+  assert.equal(read("find . -maxdepth 1 -fprintf out -exec").deletes, false, "FORMAT 位的 -exec 不是操作符");
+  assert.equal(read("find . -maxdepth 1 -fprintf -exec").exec, false, "FILE 位的 -exec 也不是");
+  // 模式 + 文件输出动作：模式照旧读得到（`-fls` 不把模式带走），`-delete` 仍在
+  assert.deepEqual(scan("find . -maxdepth 1 -name '*.tmp' -fls -exec -delete").targets.map((t) => [t.raw, t.envWildcard]), [
+    ["./*.tmp", ".env.tmp"],
+  ]);
+  assert.deepEqual(scan("find . -maxdepth 1 -name '*.tmp' -fprint out -delete").targets.map((t) => [t.raw, t.envWildcard]), [
+    ["./*.tmp", ".env.tmp"],
+  ]);
+  // 值就是 `-delete` 时那是文件名，find 不删 —— 门侧也不该凭空多一个删除
+  assert.equal(read("find . -maxdepth 1 -fprint -delete").deletes, false);
+  // `-newerXY` 的参照词（文件型 Y）同理，`-maxdepth` 的值也不再当操作符
+  assert.equal(read("find . -maxdepth 1 -neweram -exec -delete").deletes, true);
+  assert.equal(read("find . -maxdepth 1 -neweram -exec -delete").exec, false);
+  assert.equal(read("find . -maxdepth 1 -fprintf out -delete").deletes, false, "FORMAT 位是 -delete：那是格式串");
 });
 
 test("#127 逗号拆分认引号：引号里是一个路径，引号外的顶层逗号才拆", () => {

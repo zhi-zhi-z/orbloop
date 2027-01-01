@@ -355,6 +355,26 @@ export function judgeBashDeletePath(path: string, command?: string): BashDeleteV
   return { kind: "needs-approval", reason: outsideWorkspaceVerdict(path).reason, via: "outside" };
 }
 
+/**
+ * 口径 C: what a delete WILDCARD that can match a `.env.<x>` name deserves.
+ *
+ * `deleteVerdict()` refuses every literal segment starting with `.env.`, but a
+ * wildcard is a maybe: `*.tmp` also deletes ordinary `notes.tmp`. Commands whose
+ * `*` matches dot-files (`find -name`, PowerShell, cmd) can therefore reach
+ * `.env.tmp` — a name that is refused when written literally — so the verdict is
+ * one explicit confirmation, not a hard refusal, and not the silent allow a
+ * finite suffix list (`GLOB_PREFIX_GUARDED_NAMES`) used to give it.
+ *
+ * `name` is the example the pattern can land on (`*.tmp` → `.env.tmp`).
+ */
+export function envWildcardDeleteVerdict(name: string, raw: string): { kind: "needs-approval"; reason: string; exit: string } {
+  return {
+    kind: "needs-approval",
+    reason: `这条通配符会命中 .env.*（如 ${name}）—— .env.* 单独写是硬拒的，通配符不能把它变成不用确认的删除（${raw}）`,
+    exit: "要清普通文件就把通配符收窄到不会落到 .env.*（如 report-*），或逐个写具体文件名；受保护的 .env.* 请用户自己创建/清理",
+  };
+}
+
 /** Cross-platform test hook (unit tests). */
 export function _resetSecurityPathsConfigForTest(): void {
   config = {};

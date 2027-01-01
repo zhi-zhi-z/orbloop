@@ -40,9 +40,21 @@
 // security/command-actions.ts extracts every delete operand — `rm`/`unlink`/
 // `shred`/`rimraf`, `rd`/`del`/`erase`/`Remove-Item` (judged on every platform:
 // without Git Bash the same command line runs through cmd.exe), `git clean`,
-// `find -delete` start dirs, `find -exec <delete verb>` start dirs (recursive or
-// not — #125), and the inner string of `bash -c` / `sh -c` /
-// `cmd /c` / `powershell -c`. There is no second delete list in this file.
+// `find -delete` and `find -exec <delete verb>` (recursive or not — #125), and the
+// inner string of `bash -c` / `sh -c` / `cmd /c` / `powershell -c`. There is no
+// second delete list in this file.
+//
+// What a `find` delete is judged on (#125): its start directory, or — only when
+// the expression confines the match to that directory's own entries
+// (`-maxdepth 1`) and is a plain conjunction — `<start>/<pattern>`, so
+// `find . -maxdepth 1 -name '.env*' -delete` is read as `rm -f ./.env*` (denied:
+// guarded name) and `find . -maxdepth 1 -name '*.tmp' -delete` as `rm -f
+// ./*.tmp` — allowed for `rm`, but口径 C makes it needs-approval here: `-name`
+// matches dot-files, so `*.tmp` can delete `.env.tmp`, while bash's `*` cannot.
+// Without
+// `-maxdepth 1` the pattern is NOT a one-level wildcard — `-name` matches a
+// basename at ANY depth — so the delete is judged at the start directory, which
+// is what it reaches (`find . -name '*.tmp' -delete` → root → refused).
 //
 // Wildcards are read by that same extraction, over EVERY pattern segment:
 //  - a segment that can land on a guarded name is judged as that name
@@ -66,14 +78,16 @@
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { parseStatements } from "./exit-semantics.js";
-import { scanDeleteTargets } from "../security/command-actions.js";
+import { readFindDelete, scanDeleteTargets } from "../security/command-actions.js";
 import {
+  envWildcardDeleteVerdict,
   getSelectedWorkspace,
   getWorkspaceRoot,
   judgeBashDeletePath,
   judgeReadPath,
   judgeWritePath,
 } from "../security/paths.js";
+import type { BashDeleteVerdict } from "../security/paths.js";
 
 type BashTargetKind = "read" | "write" | "delete";
 
@@ -86,6 +100,13 @@ interface BashPathTarget {
   /** The deleting command as written (`rm`, `git clean` …): the refusal's exit
    *  has to be one THIS command line can follow, not a generic suggestion. */
   command?: string;
+  /** 口径 C: the `.env.<x>` name this wildcard can delete (`*.tmp` → `.env.tmp`).
+   *  Judged AFTER the hard denials below, so a root/guarded refusal keeps its own
+   *  wording and this only fires on targets that would otherwise be allowed. */
+  envWildcard?: string;
+  /** `path` is the wildcard's static prefix, nothing to judge on its own (the
+   *  narrowed glob at the workspace root). */
+  prefixOnly?: boolean;
 }
 
 export interface BashPathAnalysis {  targets: BashPathTarget[];
@@ -115,12 +136,19 @@ const GAP_VARIABLE = "变量展开：目标路径要到运行时才知道";
 const GAP_GLOB = "通配符：匹配出来的文件不在命令行上";
 const GAP_XARGS = "xargs：参数在运行时才产生，目标未验证";
 const GAP_SED_IN_PLACE = "sed -i：替换脚本里的 w 命令会写命令行上没有的文件（文件参数本身已检查）";
-const GAP_FIND_DELETE = "find -delete：按条件删除，匹配出来的文件不在命令行上（起始目录本身已检查）";
+const GAP_FIND_DELETE = "find -delete：按条件删除的匹配集不在命令行上（删除门只判了起始目录 —— `-name` 匹配任意深度，没有 `-maxdepth 1` 或表达式不是纯合取时它不是一级通配符）";
+// #125 review: the pattern is judged as `<start>/<pattern>` ONLY under
+// `-maxdepth 1`, so this line may claim just that — the start directory's own
+// entries. `-delete` does remove a matched DIRECTORY, but under `-maxdepth 1`
+// find never visits the children (depth 2), so a non-empty one is refused with
+// `Directory not empty` and its contents survive; the recursive case is the wide
+// read below, without `-maxdepth`. The old wording ("仍会连内容一起删") claimed
+// the recursion belongs to this scenario — it does not (#130 review).
+const GAP_FIND_DELETE_PATTERN = "find -delete：`-name`/`-iname` 模式已按起始目录的直接子项判过，其它条件与匹配出来的文件不在命令行上；`-maxdepth 1` 下命中的目录只有空的才会被删（子项在 depth 2 不被访问，find 报 `Directory not empty`），真正递归的是没有 `-maxdepth` 的宽范围删除";
 // #125: the old wording ("被执行的那条命令不在检查范围") read as "the start
 // directory was checked, so this find is covered". It has to say what was NOT
-// checked — the inner delete targets — and that the delete gate stopped at the
-// start directory.
-const GAP_FIND_EXEC = "find -exec：内层命令不在检查范围，内层删除目标未验证（删除门只判了起始目录）";
+// checked — the inner delete targets — and where the delete gate stopped.
+const GAP_FIND_EXEC = "find -exec：内层命令不在检查范围，内层删除目标未验证（删除门只判了起始目录与 `-maxdepth 1` 下的 `-name`/`-iname` 模式）";
 const GAP_CD = "cd/pushd：后续相对路径的基准目录会变，按本条命令的 cwd 判定可能不准";
 const GAP_SCRIPT = "source/eval：脚本里的路径不在命令行上";
 
@@ -303,11 +331,23 @@ export function analyzeBashPaths(command: string, cwd: string): BashPathAnalysis
   const gaps = new Set<string>();
   const seen = new Set<string>();
 
-  const pushAbs = (kind: BashTargetKind, abs: string, token: string, command?: string): void => {
-    const key = `${kind}\u0000${abs}`;
+  const pushAbs = (
+    kind: BashTargetKind,
+    abs: string,
+    token: string,
+    command?: string,
+    env?: { name: string; prefixOnly: boolean },
+  ): void => {
+    // The `.env.` flag is part of the key: the same prefix can be named by an
+    // ordinary delete and by a wildcard that reaches dot-files.
+    const key = `${kind}\u0000${abs}${env ? "\u0000env" : ""}`;
     if (seen.has(key)) return;
     seen.add(key);
-    targets.push({ kind, path: abs, token, ...(command ? { command } : {}) });
+    targets.push({
+      kind, path: abs, token,
+      ...(command ? { command } : {}),
+      ...(env ? { envWildcard: env.name, ...(env.prefixOnly ? { prefixOnly: true } : {}) } : {}),
+    });
   };
 
   const push = (kind: BashTargetKind, token: string, flags: { glob?: boolean; expand?: boolean } = {}): void => {
@@ -331,17 +371,27 @@ export function analyzeBashPaths(command: string, cwd: string): BashPathAnalysis
   // Deletes come from the SHARED extraction (#112) — the same operands
   // `analyzeCommandActions` reads, wildcards reduced to their static prefix — so
   // this gate only has to hand each one to judgeBashDeletePath(). xargs operands
-  // are deliberately absent: their gap line is the record. `find -exec <delete
-  // verb>` contributes its START directory (#125); what the inner command deletes
-  // stays on the gap line.
+  // are deliberately absent: their gap line is the record. `find -delete` /
+  // `find -exec <delete verb>` contributes its start directory — or, under
+  // `-maxdepth 1` and a plain conjunction, its `-name`/`-iname` pattern as
+  // `<start>/<pattern>` (#125); what the inner command deletes stays on the gap
+  // line.
   const deletes = scanDeleteTargets(command, { cwd });
   // The prefix is judged; the MATCHED FILES still are not on the command line, so
   // every glob delete operand keeps a gap line — including the narrowed ones the
-  // extraction lets through and the ones it skips at the workspace root.
+  // extraction lets through and the ones it skips at the workspace root. `find`
+  // patterns are not counted twice: its own gap line already says the matched
+  // files are not on the command line.
   if (deletes.globs.length > 0) gaps.add(GAP_GLOB);
   for (const t of deletes.targets) {
     if (!t.path) continue;
-    pushAbs("delete", t.foreign ? t.path : resolve(t.path), t.raw, t.verb);
+    pushAbs(
+      "delete",
+      t.foreign ? t.path : resolve(t.path),
+      t.raw,
+      t.verb,
+      t.envWildcard ? { name: t.envWildcard, prefixOnly: t.prefixOnly === true } : undefined,
+    );
   }
 
   // Command substitution runs code wherever it appears — even inside double quotes.
@@ -423,10 +473,22 @@ function scanProgram(segment: string, push: PushTarget, gap: (message: string) =
       starts.push(args[j]);
     }
     const expr = args.slice(j).map((t) => t.text);
-    const deletes = expr.includes("-delete");
-    for (const s of starts) push(deletes ? "delete" : "read", s);
-    if (deletes) gap(GAP_FIND_DELETE);
-    if (expr.some((t) => t === "-exec" || t === "-execdir" || t === "-ok" || t === "-okdir")) gap(GAP_FIND_EXEC);
+    // `readFindDelete()` is the same reading `scanDeleteTargets()` uses (#125):
+    // `-delete` counts only as find's own predicate, and the pattern names the
+    // delete set only under `-maxdepth 1` + a plain conjunction.
+    const reading = readFindDelete(expr);
+    // With a delete the operands are NOT the start dirs — `scanDeleteTargets()`
+    // hands over `<start>/<pattern>` for a scoped pattern and the start dir
+    // otherwise, and judging the directory as well would refuse a root the
+    // scoped read no longer points at. Without a delete the start dirs are the
+    // read targets this branch owns.
+    if (!reading.deletes) for (const s of starts) push("read", s);
+    if (reading.deletes) gap(reading.byPattern ? GAP_FIND_DELETE_PATTERN : GAP_FIND_DELETE);
+    // Only a clause in OPERATOR position gets the `-exec` gap: `-name '-exec'` is
+    // a pattern naming a file called `-exec`, and claiming an unchecked inner
+    // command there sent the reader looking for a clause that does not exist
+    // (#130 review, third round).
+    if (reading.exec) gap(GAP_FIND_EXEC);
     return;
   }
 
@@ -480,6 +542,46 @@ function kindLabel(kind: BashTargetKind): string {
   return kind === "read" ? "读" : kind === "delete" ? "删除" : "写";
 }
 
+/** The refusal for a delete the shared list hard-denies (root, `.env`, `.git`,
+ *  system paths, `~/.ssh` …). Kept next to the loop so both the ordinary pass and
+ *  the `.env.` wildcard pass say the same thing. */
+function deleteDenyText(target: BashPathTarget, reason: string): string {
+  return `${reason}\n[bash path gate: 命令里写明的删除目标被拒绝（"${target.token}"），整条命令没有执行]`;
+}
+
+/** The refusal for a delete that only another tool can authorize (node_modules,
+ *  or a target outside the workspace) — bash's command approval is not a delete
+ *  authorization. */
+function deleteNeedsApprovalText(
+  target: BashPathTarget,
+  del: Extract<BashDeleteVerdict, { kind: "needs-approval" }>,
+  scope: string,
+): string {
+  if (del.via === "protected") {
+    // Same list as the rm tool (issue #76): node_modules is not silently
+    // deletable here, and the refusal names the exit.
+    return `[bash path gate] 命令要删除需要单独确认的目标，已拒绝：${target.path}\n`
+      + `（命令里写的是 "${target.token}"）\n`
+      + `${del.reason}\n`
+      + `出口：${del.exit ?? "请用户自己确认后执行"}\n`
+      + `bash 这一层只有「是否执行这条命令」的审批，不构成删除授权 —— 所以这里既不弹第二个窗也不放行，整条命令没有执行。`;
+  }
+  return `[bash path gate] 命令要删除工作区外的路径，已拒绝：${target.path}\n`
+    + `（命令里写的是 "${target.token}"，工作区是 ${scope}）\n`
+    + `bash 这一层只有「是否执行这条命令」的审批，不构成越界删除授权 —— 所以这里既不二次弹窗也不放行。越界删除请用 rm 工具（它有自己的越界授权通道）。`;
+}
+
+/** 口径 C: the refusal for a delete WILDCARD that can land on `.env.<x>`. It is a
+ *  needs-approval verdict, so it names what was hit and how to narrow the pattern
+ *  instead of reusing the literal-name wording. */
+function envWildcardDenyText(target: BashPathTarget, verdict: { reason: string; exit: string }): string {
+  return `[bash path gate] 删除目标是通配符，会落到受保护的 .env.* 上，需要单独确认，已拒绝：${target.path}\n`
+    + `（命令里写的是 "${target.token}"）\n`
+    + `${verdict.reason}\n`
+    + `出口：${verdict.exit}\n`
+    + `bash 这一层只有「是否执行这条命令」的审批，不构成删除授权 —— 所以这里既不弹第二个窗也不放行，整条命令没有执行。`;
+}
+
 /**
  * Judge an analysis with the SAME pure verdicts the file tools use. A verdict of
  * "needs approval" becomes a refusal here: bash's approval layer already fired
@@ -494,34 +596,17 @@ export function judgeBashPaths(analysis: BashPathAnalysis): BashPathVerdict {
     gaps: analysis.gaps,
     ...(analysis.unverifiedDeletes.length > 0 ? { deleteGate: formatDeleteGateNotice(analysis.unverifiedDeletes) } : {}),
   };
+  // 口径 C targets are judged LAST: a wildcard that can hit `.env.*` must not
+  // replace the wording of a hard denial the same command also earns (the root,
+  // a guarded name), and a `find . -name '*.tmp' -delete` keeps its root refusal.
+  const envWildcards: BashPathTarget[] = [];
   for (const target of analysis.targets) {
     if (target.kind === "delete") {
+      if (target.envWildcard) { envWildcards.push(target); continue; }
       const del = judgeBashDeletePath(target.path, target.command);
       if (del.kind === "allow") continue;
-      if (del.kind === "deny") {
-        return {
-          deny: `${del.reason}\n[bash path gate: 命令里写明的删除目标被拒绝（"${target.token}"），整条命令没有执行]`,
-          ...tail,
-        };
-      }
-      if (del.via === "protected") {
-        // Same list as the rm tool (issue #76): node_modules / the workspace root
-        // are not silently deletable here, and the refusal names the exit.
-        return {
-          deny: `[bash path gate] 命令要删除需要单独确认的目标，已拒绝：${target.path}\n`
-            + `（命令里写的是 "${target.token}"）\n`
-            + `${del.reason}\n`
-            + `出口：${del.exit ?? "请用户自己确认后执行"}\n`
-            + `bash 这一层只有「是否执行这条命令」的审批，不构成删除授权 —— 所以这里既不弹第二个窗也不放行，整条命令没有执行。`,
-          ...tail,
-        };
-      }
-      return {
-        deny: `[bash path gate] 命令要删除工作区外的路径，已拒绝：${target.path}\n`
-          + `（命令里写的是 "${target.token}"，工作区是 ${scope}）\n`
-          + `bash 这一层只有「是否执行这条命令」的审批，不构成越界删除授权 —— 所以这里既不二次弹窗也不放行。越界删除请用 rm 工具（它有自己的越界授权通道）。`,
-        ...tail,
-      };
+      if (del.kind === "deny") return { deny: deleteDenyText(target, del.reason), ...tail };
+      return { deny: deleteNeedsApprovalText(target, del, scope), ...tail };
     }
     const verdict = target.kind === "read" ? judgeReadPath(target.path) : judgeWritePath(target.path);
     if (verdict.kind === "allow") continue;
@@ -538,6 +623,19 @@ export function judgeBashPaths(analysis: BashPathAnalysis): BashPathVerdict {
       deny: `[bash path gate] 命令要${kindLabel(target.kind)}工作区外的路径，已拒绝：${target.path}\n`
         + `（命令里写的是 "${target.token}"，工作区是 ${scope}）\n`
         + `bash 这一层只有「是否执行这条命令」的审批，不构成越界${kindLabel(target.kind)}授权 —— 所以这里既不二次弹窗也不放行。${hint}。`,
+      ...tail,
+    };
+  }
+  for (const target of envWildcards) {
+    if (!target.prefixOnly) {
+      // The static prefix still gets its say — `find build … -name '*.tmp'` is
+      // judged at `build` first, so node_modules/outside keeps its own wording.
+      const del = judgeBashDeletePath(target.path, target.command);
+      if (del.kind === "deny") return { deny: deleteDenyText(target, del.reason), ...tail };
+      if (del.kind === "needs-approval") return { deny: deleteNeedsApprovalText(target, del, scope), ...tail };
+    }
+    return {
+      deny: envWildcardDenyText(target, envWildcardDeleteVerdict(target.envWildcard!, target.token)),
       ...tail,
     };
   }

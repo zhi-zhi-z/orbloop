@@ -277,24 +277,132 @@ function powerShellWords(raw: string, masks?: ReadonlyMap<string, boolean[] | nu
   return words;
 }
 
-/** Every `-exec`/`-execdir` clause of a find command, as its inner argv. GNU find
- *  runs the clauses in order, so `-exec echo {} \; -exec rm {} +` deletes through
- *  the SECOND one — reading only the first is how `find <protected> -exec echo {}
- *  \; -exec rm {} +` slipped past the gate (#127 review). */
+/** The clauses that run an inner command. Their argv belongs to that command,
+ *  never to find's own expression (#125 review). */
+const FIND_EXEC_VERBS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
+
+/** A clause ends at `;` or `+`. The tokenizer only folds the escapes that mean
+ *  something to a shell, so the usual spelling arrives as the two-character word
+ *  `\;` — matching it here is what keeps a clause from swallowing the rest of the
+ *  expression (`find . -exec echo {} \; -delete`). */
+const FIND_CLAUSE_END = new Set([";", "\\;", "+"]);
+
+/** Predicates whose following word(s) are DATA — a name, a pattern, a number, a
+ *  file to write to — never an operator, mapped to how many words they own. GNU
+ *  find accepts `-name '-exec'` (it names a file called `-exec`), so the value has
+ *  to be consumed BEFORE the clause check: reading it as a clause operator
+ *  swallowed the rest of the expression and `find . -maxdepth 1 -name '-exec' -o
+ *  -name '.env*' -delete` deleted `.env.local`/`.env.production` while the gate saw
+ *  no delete at all (#130 review, third round — a regression from skipping
+ *  `-exec` argv).
+ *
+ *  The file-writing actions own a FILE argument, so `find . -maxdepth 1 -fprint
+ *  -exec -delete` writes to a file named `-exec` and then DELETES every match —
+ *  same shape, one round later (#130 review, fourth round). `-fprintf` owns TWO
+ *  words (FILE, FORMAT): consuming only the first leaves `-exec` in FORMAT
+ *  position looking like a clause operator again. `-maxdepth`/`-mindepth`
+ *  numbers and the reference words of `-newerXY`/`-anewer`/`-cnewer` are consumed
+ *  by the same rule; where a value is invalid find itself refuses to run, so
+ *  reading one word too many can only make the gate stricter, never looser. */
+const FIND_ARG_PREDICATES = new Map<string, number>([
+  ...["-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename",
+    "-regex", "-iregex", "-lname", "-ilname", "-type", "-xtype",
+    "-size", "-mtime", "-mmin", "-atime", "-amin", "-ctime", "-cmin",
+    "-newer", "-perm", "-user", "-group", "-uid", "-gid", "-inum",
+    "-links", "-fstype", "-printf", "-fprint", "-fprint0", "-fls",
+    "-maxdepth", "-mindepth", "-regextype", "-samefile", "-context",
+    "-files0-from", "-anewer", "-cnewer",
+  ].map((predicate): [string, number] => [predicate, 1]),
+  ["-fprintf", 2],
+]);
+
+/** `-newerXY` (X, Y ∈ aBcmt) takes one reference word; with a file-type Y that
+ *  word is a FILE, so `-neweram -exec -delete` reads `-exec` as the reference and
+ *  still deletes. */
+const FIND_NEWER_XY = /^-newer[aBcmt][aBcmt]$/;
+
+/** How many words the predicate owns — 0 for an operator like `-delete`. */
+function findPredicateArgCount(predicate: string): number {
+  const owned = FIND_ARG_PREDICATES.get(predicate);
+  if (owned !== undefined) return owned;
+  return FIND_NEWER_XY.test(predicate) ? 1 : 0;
+}
+
+/** Every `-exec`/`-execdir`/`-ok`/`-okdir` clause of a find command, as its inner
+ *  argv. GNU find runs the clauses in order, so `-exec echo {} \; -exec rm {} +`
+ *  deletes through the SECOND one — reading only the first is how `find
+ *  <protected> -exec echo {} \; -exec rm {} +` slipped past the gate (#127
+ *  review). */
 function findExecClauses(args: string[]): string[][] {
   const clauses: string[][] = [];
   for (let i = 0; i < args.length; i++) {
-    if (args[i] !== "-exec" && args[i] !== "-execdir") continue;
+    if (!FIND_EXEC_VERBS.has(args[i])) continue;
     const after = args.slice(i + 1);
-    const end = after.findIndex((a) => a === ";" || a === "+");
+    const end = after.findIndex((a) => FIND_CLAUSE_END.has(a));
     clauses.push(skipPrefixes(end >= 0 ? after.slice(0, end) : after).rest);
   }
   return clauses;
 }
 
-function isFindDelete(args: string[]): boolean {
-  if (args.includes("-delete")) return true;
+/** The words of the find EXPRESSION, with every clause's inner argv dropped
+ *  (#125 review). The clause marker itself stays, so the structure check still
+ *  sees that a clause is there.
+ *
+ *  `find . -exec echo -name '*.tmp' \; -delete` has NO `-name` predicate: that
+ *  word is echo's argument, and reading it as find's made the gate see a narrow
+ *  pattern while `-delete` walked the whole tree.
+ *
+ *  A predicate with arguments owns the words after it, so `-name '-exec'` is a
+ *  pattern and `-fprint -exec` a file to write (#130 review, third and fourth
+ *  rounds: `FIND_ARG_PREDICATES`). */
+function findExpressionWords(args: string[]): string[] {
+  return findExpressionScan(args).words;
+}
+
+/** The same walk, also reporting whether the clause markers and `-delete` were
+ *  seen in OPERATOR position. `-name '-exec'` / `-fprint -exec` put those words in
+ *  the expression as DATA, so "the word is in `words`" cannot answer either
+ *  question (#130 review, third and fourth rounds). `find . -maxdepth 1 -fprint
+ *  -delete` writes to a file named `-delete` and deletes nothing. */
+function findExpressionScan(args: string[]): { words: string[]; exec: boolean; del: boolean } {
+  const words: string[] = [];
+  let exec = false;
+  let del = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    words.push(a);
+    const owned = findPredicateArgCount(a);
+    for (let n = 0; n < owned && i + 1 < args.length; n++) words.push(args[++i]);
+    if (owned > 0) continue;
+    if (a === "-delete") del = true;
+    if (!FIND_EXEC_VERBS.has(a)) continue;
+    exec = true;
+    while (++i < args.length && !FIND_CLAUSE_END.has(args[i])) { /* inner argv */ }
+  }
+  return { words, exec, del };
+}
+
+function findDeletesOwn(args: string[]): boolean {
+  if (findExpressionScan(args).del) return true;
   return findExecClauses(args).some((inner) => inner.length > 0 && DELETE_VERBS.has(basenameLower(inner[0])));
+}
+
+/**
+ * How a `find` delete reads, for the bash gate's gap line (#125): whether the
+ * command deletes at all, and whether the words the delete gate judged were
+ * `<start>/<pattern>` (`byPattern`) or the start directory itself. Kept next to
+ * the reading so the gap line cannot claim a scope the gate did not use.
+ */
+export function readFindDelete(args: string[]): { deletes: boolean; byPattern: boolean; exec: boolean } {
+  const { exec } = findExpressionScan(args);
+  return {
+    deletes: findDeletesOwn(args),
+    byPattern: findNamePatterns(args).length > 0 && findSelection(args) === "scoped",
+    // Only a clause marker in OPERATOR position earns the `-exec` gap line —
+    // `-name '-exec'` is a pattern, not an inner command (#130 review, third
+    // round).
+    exec,
+  };
 }
 
 /** The starting points of a find command: the words before its expression, with
@@ -309,10 +417,135 @@ function findStartDirs(args: string[]): string[] {
     if (a === "-D") { i++; continue; } // `-D debugopts` takes its own word
     if (/^-D./.test(a)) continue;
     if (/^-O\d*$/.test(a)) continue; // `-O1`/`-O2`/`-O3` optimisation level
-    if (a.startsWith("-") || a === "!" || a === "(") break;
+    // The expression starts at the first predicate. `(`, `)` and `!` are
+    // escaped in find (`\(`, `\)`, `\!`), and reading one as a start directory
+    // made `find . \( -name '*.tmp' \) -delete` look like it starts at `\(`.
+    const word = findWord(a);
+    if (a.startsWith("-") || word === "!" || word === "(" || word === ")") break;
     starts.push(a);
   }
   return starts.length > 0 ? starts : ["."];
+}
+
+/** The `-name`/`-iname` patterns of a find expression. Both are read the same
+ *  way: the gate matches a pattern case-insensitively (the reading `rm` gets), so
+ *  `-iname .ENV*` and `-name .env*` land on the same guarded name.
+ *  `findExpressionWords()` keeps `-exec` argv out of the scan (#125 review). */
+function findNamePatterns(args: string[]): string[] {
+  const words = findExpressionWords(args);
+  const out: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    if (words[i] !== "-name" && words[i] !== "-iname") continue;
+    if (i + 1 < words.length) out.push(words[++i]);
+  }
+  return out;
+}
+
+/** find refuses escaped metacharacters, so `\(`, `\)`, `\!` reach the analyzer
+ *  with the backslash still on them; compare without it. */
+function findWord(word: string): string {
+  return word.replace(/^\\+/, "");
+}
+
+/** Words that turn the `-name`/`-iname` list into a PREDICATE instead of the
+ *  delete set (#125 review): a negation, a disjunction, a prune or a group. With
+ *  one of these written, `find . ! -name '*.keep' -delete` deletes the
+ *  COMPLEMENT of what the pattern shows (`find . -name '*.tmp' -o -delete`
+ *  deletes everything), so the pattern says nothing about what is removed. */
+const FIND_COMPLEX_WORDS = new Set(["!", "-not", "-o", "-or", "-prune", "(", ")", ","]);
+
+/** Predicates that select on the PATH, not on the file name. They are not read,
+ *  and they can point the delete INTO a subtree the composed `<start>/<pattern>`
+ *  word never names — `find . -name '*.tmp' -path './node_modules/*' -delete`
+ *  removes only protected files while the pattern reads as a root-level cleanup
+ *  (#125 review). */
+const FIND_PATH_PREDICATES = new Set(["-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex", "-lname", "-ilname"]);
+
+/**
+ * What the `-name`/`-iname` list is, given the expression around it (#125
+ * review). `-name` matches a BASENAME AT ANY DEPTH, so `<start>/<pattern>` only
+ * describes what `-delete` removes when the selection is confined to the start
+ * directory's own entries AND the expression is a plain conjunction:
+ *
+ *  - `scoped`: the LAST `-maxdepth` is 1 and there is no structure →
+ *    `<start>/<pattern>` IS the delete set (`find . -maxdepth 1 -name '*.tmp'
+ *    -delete` ↔ `rm -f ./*.tmp`, except that口径 C marks a wildcard able to reach
+ *    `.env.*` as needs-approval — see `envDotNameFor()`).
+ *  - `wide`: plain conjunction that can reach any depth — the pattern is a filter
+ *    over the whole subtree, and `-delete` walks `node_modules`, `.git`,
+ *    `.orbloop` with it.
+ *  - `opaque`: a negation / `-o` / `-prune` / group / comma, or a predicate that
+ *    narrows by path — the pattern list says nothing about the delete set.
+ *
+ * The two "not the delete set" cases share this one return: the caller falls back
+ * to the start directory for both.
+ */
+function findSelection(args: string[]): "scoped" | "wide" | "opaque" {
+  const words = findExpressionWords(args);
+  // The LAST `-maxdepth` is the one find obeys — an earlier one is simply
+  // overridden, it does not confine anything (PR #130 review). `find . -maxdepth
+  // 1 -maxdepth 3 -name '*.yaml' -delete` reaches depth 3 and removed
+  // `.git/config.yaml` / `.orbloop/config.yaml` while the first value read as
+  // "one level"; `… -delete -maxdepth 5` is the same word in another order.
+  let lastMaxDepth: string | null = null;
+  let opaque = false;
+  for (let i = 0; i < words.length; i++) {
+    const word = findWord(words[i]);
+    if (FIND_COMPLEX_WORDS.has(word) || FIND_PATH_PREDICATES.has(word)) opaque = true;
+    if (word !== "-maxdepth") continue;
+    lastMaxDepth = words[i + 1] ?? null;
+    i++; // the value is not a predicate of its own
+  }
+  if (opaque) return "opaque";
+  // `-maxdepth 01` is 1 to find but not the word `1`: it stays wide (fail closed).
+  return lastMaxDepth === "1" ? "scoped" : "wide";
+}
+
+/** A pattern nobody can read statically (`-name "$PAT"`): it is reported as an
+ *  unverified delete instead of pretending the start directory was the target. */
+function isDynamicFindPattern(pattern: string): boolean {
+  return /[$`]/.test(pattern);
+}
+
+/**
+ * The words a `find` delete acts on (#125).
+ *
+ *  `<start>/<pattern>` is used ONLY when the expression confines the match to the
+ *  start directory's own entries (`-maxdepth 1`) and is a plain conjunction (see
+ *  `findSelection()`); then `find . -maxdepth 1 -name '*.tmp' -delete` acts on
+ *  `./*.tmp` — the same word `rm -f ./*.tmp` is handed, guarded names included
+ *  (口径 C adds one twist: a wildcard that can reach `.env.*` is needs-approval
+ *  even though bash's `rm -f *.tmp` stays allowed).
+ *
+ *  Everywhere else the start directory is the word that describes what the delete
+ *  reaches, so the gate reads it the way it did before the pattern reading existed
+ *  (#125 review): `find . -name '*.tmp' -delete` without `-maxdepth 1` is judged
+ *  at the workspace root and refused, `find build ! -name '*.keep' -delete` is
+ *  judged at `build`. The composed words stay FIRST so a guarded pattern still
+ *  gets its own refusal (`.env*`, `node_modules`) rather than the generic root
+ *  one, and a purely dynamic pattern keeps today's "unverified + run" reading
+ *  instead of turning into a refusal.
+ *
+ *  Without any `-name`/`-iname` the start directory itself stays the operand:
+ *  `find . -delete` and `find . -exec rm {} +` delete everything under it.
+ */
+function findDeleteTargets(args: string[]): string[] {
+  const starts = findStartDirs(args);
+  const patterns = findNamePatterns(args);
+  if (patterns.length === 0) return starts;
+  const composed: string[] = [];
+  for (const start of starts) {
+    const base = start.replace(/[\\/]+$/, "");
+    for (const pattern of patterns) {
+      const word = `${base}/${pattern}`;
+      if (!composed.includes(word)) composed.push(word);
+    }
+  }
+  const selection = findSelection(args);
+  if (selection === "scoped") return composed;
+  if (selection === "wide" && patterns.some(isDynamicFindPattern)) return composed;
+  for (const start of starts) if (!composed.includes(start)) composed.push(start);
+  return composed;
 }
 
 const INTERPRETERS = new Set(["python", "python3", "python2", "py", "node", "nodejs", "deno", "bun", "ruby", "perl", "php", "tsx", "ts-node", "Rscript", "julia"]);
@@ -453,6 +686,102 @@ function matchesEveryEntry(segment: string): boolean {
  *  dependency segments `deleteVerdict()` refuses. */
 const GLOB_GUARDED_NAMES: readonly string[] = [...new Set([...PROTECTED_WRITE_SEGMENTS, ...PROTECTED_DELETE_SEGMENTS])];
 
+/** The `.env.<environment>` names `PROTECTED_WRITE_PREFIXES` protects, as names a
+ *  wildcard can land on (PR #130 review). `deleteVerdict()` protects the whole
+ *  prefix family — every segment starting with `.env.` — so reading a wildcard
+ *  against the bare `.env` alone let `.env.*`, `*.local`, `[.]env.local`,
+ *  `?env.local` and `-iname '*.PRODUCTION'` through while they delete
+ *  `.env.local` / `.env.production`. Same shared read as #112, so `rm -f
+ *  ./.env.*` and `find … -name '.env.*' -delete` close together. Ordinary
+ *  cleanups (`*.tmp`, `*.log`, `*.json`, `build/*`) land on none of these. */
+const GLOB_PREFIX_GUARDED_NAMES: readonly string[] = PROTECTED_WRITE_PREFIXES.flatMap((prefix) =>
+  ["local", "development", "dev", "production", "prod", "test", "testing", "staging", "preview", "ci",
+    "example", "sample", "template", "vault", "secret", "secrets", "backup"].map((suffix) => prefix + suffix),
+);
+
+/** Readable witnesses for the `.env.` wildcard reading below (`*.tmp` →
+ *  `.env.tmp`). They are examples, never the whole check: the literal runs of the
+ *  pattern follow them, so an exotic `*.zzz` still lands on `.env.zzz` instead of
+ *  slipping through as "no known suffix". */
+const ENV_DOT_NAME_EXAMPLES: readonly string[] = [
+  ".env.local", ".env.tmp", ".env.bak", ".env.old", ".env.test", ".env.production", ".env.env", ".env.0",
+];
+
+/** A glob segment filled with a concrete name (`report-?.txt` → `report-x.txt`),
+ *  so the `.env.` candidates below have something to test beyond the examples. */
+function globFill(segment: string): string {
+  let out = "";
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (ch === "*") continue;
+    if (ch === "?") { out += "x"; continue; }
+    if (ch === "[") {
+      const end = segment.indexOf("]", i + 1);
+      if (end > i + 1) {
+        const body = segment.slice(i + 1, end);
+        const pick = body.replace(/^!/, "").split("")[0] ?? "x";
+        out += pick;
+        i = end;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/**
+ * The `.env.<something>` name this WILDCARD segment can delete, or null (PR #130
+ * review, 口径 C). `deleteVerdict()` protects every segment starting with `.env.`,
+ * but the guarded-name list in `guardedNameFor()` is a finite set of suffixes —
+ * `*.bak` matches none of them and still deletes `.env.bak` where these commands
+ * look at dot-files at all.
+ *
+ * Dot-files are exactly the question this answers, so the caller decides which
+ * commands qualify (`find -name`, PowerShell, cmd — bash's `*` never matches a
+ * leading dot). The examples come first so the refusal can name `.env.tmp`; the
+ * literal runs of the pattern after them keep this from being a suffix list.
+ * Fail closed: a name that matches is enough, no filesystem access.
+ */
+function envDotNameFor(segment: string): string | null {
+  if (!segment || !WILDCARD.test(segment)) return null;
+  const re = segmentGlobRegExp(segment);
+  const candidates = [...ENV_DOT_NAME_EXAMPLES];
+  for (const run of segment.split(/[*?[\]]/)) {
+    if (!run) continue;
+    candidates.push(".env" + run, ".env." + run);
+  }
+  const filled = globFill(segment);
+  candidates.push(".env" + filled, ".env." + filled);
+  for (const name of candidates) {
+    if (!name.startsWith(".env.") || name === ".env.") continue;
+    if (re.test(name)) return name;
+  }
+  return null;
+}
+
+/** The guarded name a LITERAL segment resolves to: exactly a guarded name, or a
+ *  name under a protected prefix (`.env.local` → `.env`) — the same two rules
+ *  `deleteVerdict()` applies. Shared by the literal branch of `guardedNameFor()`
+ *  and by the literal head of a wildcard segment. */
+function literalGuardedName(segment: string): string | null {
+  const lower = segment.toLowerCase();
+  if (GLOB_GUARDED_NAMES.includes(lower)) return lower;
+  for (const prefix of PROTECTED_WRITE_PREFIXES) {
+    if (!lower.startsWith(prefix)) continue;
+    const owner = GLOB_GUARDED_NAMES.find((name) => prefix.startsWith(name));
+    if (owner) return owner;
+  }
+  return null;
+}
+
+/** The literal words a glob segment starts with, before its first wildcard
+ *  (`.env.*` → `.env.`; `*.local` → nothing). */
+function globLiteralHead(segment: string): string {
+  const idx = segment.search(WILDCARD);
+  return idx < 0 ? segment : segment.slice(0, idx);
+}
+
 /** One path segment as a regex: `*` → any run, `?` → one char, `[a-z]` → class.
  *  Segments carry no `/`, so `*` can never cross a directory boundary. */
 function segmentGlobRegExp(glob: string): RegExp {
@@ -479,24 +808,23 @@ function segmentGlobRegExp(glob: string): RegExp {
  *  `[a-z]*` all resolve to `node_modules`, `.env*` to `.env` — instead of being
  *  read by its literal head only (issue #112 review). A segment that matches
  *  every entry (`*`, `.*`, `*.*`) says nothing about which name it lands on and
- *  is left to the caller's directory rule. */
+ *  is left to the caller's directory rule.
+ *
+ *  The prefix family is checked from the pattern side too (#130 review): a
+ *  wildcard whose literal head already sits in a protected prefix (`.env.*`)
+ *  names that family whatever its tail is, and one with no literal head at all
+ *  (`*.local`, `[.]env.local`, `?env.local`) can still land on a real
+ *  `.env.<environment>` name, so those are matched as well. Fail closed: a
+ *  pattern that lands on a protected name is refused. */
 function guardedNameFor(segment: string): string | null {
   if (!segment) return null;
-  if (!WILDCARD.test(segment)) {
-    // Literal segment: exactly a guarded name, or its protected prefix form
-    // (`.env.local`), the same two rules `deleteVerdict()` applies.
-    const lower = segment.toLowerCase();
-    if (GLOB_GUARDED_NAMES.includes(lower)) return lower;
-    for (const prefix of PROTECTED_WRITE_PREFIXES) {
-      if (!lower.startsWith(prefix)) continue;
-      const owner = GLOB_GUARDED_NAMES.find((name) => prefix.startsWith(name));
-      if (owner) return owner;
-    }
-    return null;
-  }
+  if (!WILDCARD.test(segment)) return literalGuardedName(segment);
   if (matchesEveryEntry(segment)) return null;
+  const head = literalGuardedName(globLiteralHead(segment));
+  if (head) return head;
   const re = segmentGlobRegExp(segment);
   for (const name of GLOB_GUARDED_NAMES) if (re.test(name)) return name;
+  for (const name of GLOB_PREFIX_GUARDED_NAMES) if (re.test(name)) return name;
   return null;
 }
 
@@ -519,6 +847,9 @@ interface StaticOperand {
   unresolved?: string;
   /** Windows drive/UNC path seen from POSIX: never inside a POSIX workspace. */
   foreign?: boolean;
+  /** The `.env.<x>` name this wildcard can delete (`*.tmp` → `.env.tmp`), when no
+   *  guarded-name rule caught it (口径 C: needs-approval, not a hard refusal). */
+  envDotName?: string;
 }
 
 function staticOperand(raw: string, cwd: string | null, home: string): StaticOperand {
@@ -556,7 +887,10 @@ function staticOperand(raw: string, cwd: string | null, home: string): StaticOpe
   // Narrowed = matches files, not a directory tree: one non-empty segment with
   // literal text in it (`*.log`). `*/`, `*`, `*/*.log` stay directory-level.
   const narrowed = pattern.length === 1 && pattern[0] !== "" && !matchesAll;
-  return { path: dir, glob: true, matchesAll, narrowed };
+  // 口径 C: a wildcard that can land on `.env.<x>` needs one confirmation instead
+  // of a silent allow — the guarded-name list above only knows named suffixes.
+  const envDotName = envDotNameFor(pattern[pattern.length - 1]);
+  return { path: dir, glob: true, matchesAll, narrowed, ...(envDotName ? { envDotName } : {}) };
 }
 
 function riskTarget(raw: string, cwd: string | null, ctx: Required<Pick<ActionContext, "workspaceRoot" | "home">>): TargetRisk {
@@ -625,6 +959,18 @@ interface DeleteSpec {
   powerShell?: boolean;
 }
 
+/** Whether this delete verb's wildcards reach dot-files (口径 C). `find -name`
+ *  matches them, and so do the Windows-side verbs — PowerShell's `-Path` wildcard
+ *  and cmd's `del`/`erase`/`rd`/`rmdir` both list `.env.bak` for `*.bak`. POSIX
+ *  `rm`/`shred`/`rimraf` do not: bash's `*` never matches a leading dot, which is
+ *  exactly why `rm -f *.tmp` may stay allowed while `find … -name '*.tmp' -delete`
+ *  needs one confirmation. */
+function envDotNameMatchesDotFiles(spec: DeleteSpec): boolean {
+  if (spec.label === "find") return true;
+  if (spec.powerShell === true) return true;
+  return spec.label === "del" || spec.label === "erase" || spec.label === "rd" || spec.label === "rmdir";
+}
+
 function deleteSpecFor(
   verb: string,
   args: string[],
@@ -691,25 +1037,29 @@ function deleteSpecFor(
     targets = pathspecs.length > 0 ? pathspecs : [workDir];
     label = "git clean";
   } else if (v === "find") {
-    const del = args.indexOf("-delete");
+    // `-delete` counts only when it is find's OWN predicate, in operator position:
+    // inside an `-exec` clause it is an argument of the inner command, and after a
+    // predicate that takes a FILE argument it is that file's name (#125, #130
+    // review).
+    const del = findExpressionScan(args).del;
     // EVERY `-exec`/`-execdir` clause counts, not just the first (#127 review):
     // `find node_modules -exec echo {} \; -exec rm {} +` deletes through the
-    // second clause. ANY delete verb counts, recursive or not (#125): the start
-    // directory is the operand the gate then judges.
+    // second clause. ANY delete verb counts, recursive or not (#125): the words
+    // the gate then judges are `findDeleteTargets()`.
     const execSpecs = findExecClauses(args)
       .map((inner) => deleteSpecFor(inner.length ? basenameLower(inner[0]) : "", inner.slice(1), inner))
       .filter((spec): spec is DeleteSpec => spec !== null);
-    if (del < 0 && execSpecs.length === 0) return null;
+    if (!del && execSpecs.length === 0) return null;
     // The classifier keeps its recursive-only remit (#125): `-delete` and
     // `-exec rm -r` escalate, a non-recursive `-exec rm` does NOT — escalating it
     // would add an approval to everyday cleanup (`find build -exec rm`) for no
-    // gain, because the static gate already judges the start directory.
-    recursive = del >= 0 || execSpecs.some((spec) => spec.recursive);
-    targets = findStartDirs(args);
+    // gain, because the static gate already judges what the clause acts on.
+    recursive = del || execSpecs.some((spec) => spec.recursive);
+    targets = findDeleteTargets(args);
     // The inner command's operands (`{}`, stdin) are runtime data: only the start
-    // directory is statically judgeable, so the spec stays "unresolved" for the
-    // risk table while the gate still gets the start directory (see the collector
-    // call in analyzeTokens).
+    // directory and the scope `-maxdepth 1` gives the `-name`/`-iname` pattern are
+    // on the command line, so the spec stays "unresolved" for the risk table while
+    // the gate still gets those words (see the collector call in analyzeTokens).
     if (execSpecs.length > 0) unresolvedOperands = true;
   } else {
     return null;
@@ -948,12 +1298,13 @@ function analyzeTokens(tokensIn: string[], cwd: string | null, state: AnalyzeSta
     if (spec) {
       // Runtime-produced targets (xargs) stay on the gap ledger — one record per
       // construct instead of a second ledger. `find -exec` is collected anyway:
-      // its start directory IS on the command line, only the inner operands are
-      // not (#125), and that directory is what judgeBashDeletePath() sees.
+      // its start directory (or, under `-maxdepth 1`, its `-name`/`-iname`
+      // pattern) IS on the command line, only the inner operands are not (#125),
+      // and those are the words judgeBashDeletePath() sees.
       if (state.collectDelete && !opts.unresolvedOperands) state.collectDelete(spec, cwd);
       if (spec.recursive) analyzeDelete(opts.unresolvedOperands ? { ...spec, unresolvedOperands: true } : spec, cwd, state);
     }
-    if (DELETE_VERBS.has(head.toLowerCase()) || (head.toLowerCase() === "find" && isFindDelete(args))) {
+    if (DELETE_VERBS.has(head.toLowerCase()) || (head.toLowerCase() === "find" && findDeletesOwn(args))) {
       bumpIntent(state, "write");
       state.deletes = true;
       state.unknownOutput = true;
@@ -1049,7 +1400,10 @@ interface DeleteTarget {
   /** The deleting command as written (`rm`, `rd`, `del`, `remove-item`, `find`,
    *  `git clean` …) — used in the refusal. */
   verb: string;
-  /** The operand as written on the command line (used in the refusal). */
+  /** The operand as written on the command line (used in the refusal). For a
+   *  `find` delete it is every word the clause acts on: `<start>/<pattern>` when
+   *  the expression confines the match to the start directory's own entries,
+   *  otherwise the start directory. */
   raw: string;
   /** Absolute path the deletion resolves to; for a glob, its static prefix. */
   path?: string;
@@ -1060,12 +1414,21 @@ interface DeleteTarget {
   matchesAll: boolean;
   /** Windows drive/UNC path seen from POSIX (never inside the workspace). */
   foreign?: boolean;
+  /** 口径 C: this wildcard can delete the named `.env.<x>` file (`*.tmp` →
+   *  `.env.tmp`). The gate turns it into needs-approval; only commands whose `*`
+   *  matches dot-files get it (`find -name`, PowerShell, cmd — never bash `rm`). */
+  envWildcard?: string;
+  /** `path` is the wildcard's static prefix and nothing more (the narrowed glob
+   *  at the workspace root, which is not judged as a delete target on its own). */
+  prefixOnly?: boolean;
 }
 
 interface DeleteTargetScan {
   targets: DeleteTarget[];
   /** Delete operands written as wildcards — the matched FILES are still not on
-   *  the command line, so the gate keeps its glob gap for every one of them. */
+   *  the command line, so the gate keeps its glob gap for every one of them.
+   *  A `find` pattern is NOT listed: that construct already prints its own gap
+   *  line saying the matched files are not on the command line (#125 step 2). */
   globs: string[];
   /** Deletions the static gate could not judge — the `[delete-gate]` line. */
   unverified: string[];
@@ -1078,8 +1441,17 @@ interface DeleteTargetScan {
  * consume this, so `rm -rf node_modules/*` is read one way only, and the gate
  * feeds `judgeBashDeletePath()` instead of re-deriving a second list.
  *
- * `find … -exec <delete verb>` reports its START directory (#125) — that word is
- * on the command line; only the inner operands (`{}`, stdin) are runtime data.
+ * `find` reports the words its delete acts on (#125): `<start>/<pattern>` when a
+ * `-name`/`-iname` pattern is written AND the expression confines the match to the
+ * start directory's own entries (`-maxdepth 1`, plain conjunction) — then
+ * `find . -maxdepth 1 -name '*.tmp' -delete` names `rm -f ./*.tmp`, guarded names
+ * included (口径 C: a wildcard that can reach `.env.*` is flagged for
+ * needs-approval on top of that word — `rm`'s `*` does not match dot-files, find's
+ * `-name` does). Otherwise it reports the START directory, which is what the delete
+ * reaches: `-name` matches a basename at any depth, so `find . -name '*.tmp'
+ * -delete` without `-maxdepth 1` walks `node_modules`/`.git`/`.orbloop` and is
+ * judged at the root (#125 review). Only the inner operands of `-exec` (`{}`,
+ * stdin) are runtime data.
  *
  * Operands produced at runtime (`xargs rm`) are NOT reported here: the gate's gap
  * line is their single record, not a second ledger. Scripts (`sh clean.sh`,
@@ -1131,16 +1503,33 @@ export function scanDeleteTargets(command: string, ctx: ActionContext = {}): Del
           scan.unverified.push(`${spec.label}：${op.unresolved ?? `无法判定 ${word}`}`);
           continue;
         }
-        if (op.glob) scan.globs.push(word);
+        // A `find` pattern reaches here as a composed glob (`./.env*`); its
+        // "matched files are not on the command line" is already said by the
+        // find gap line, and two lines for one construct read as two unchecked
+        // things (#125 step 2).
+        if (op.glob && spec.label !== "find") scan.globs.push(word);
+        // 口径 C: a wildcard that can land on `.env.<x>` is not silently allowed —
+        // but only where the command's `*` matches dot-files at all.
+        const envWildcard = envDotNameMatchesDotFiles(spec) ? op.envDotName : undefined;
         // Only a NARROWED glob at the workspace root stays allowed (`rm -f *.log`,
         // the #112 decision): it matches ordinary entries of the writable root.
         // Everything else over the root is judged — `*`, `*/`, `*/*.log`,
         // `[a-z]*`, `*modules`, and any glob that resolves to a guarded name.
-        if (op.glob && op.narrowed && isWorkspaceRootPath(op.path)) continue;
+        if (op.glob && op.narrowed && isWorkspaceRootPath(op.path)) {
+          // …unless it can hit `.env.<x>`: the root is only the wildcard's static
+          // prefix here, so the gate is handed the verdict without a path judgment.
+          if (!envWildcard) continue;
+          scan.targets.push({
+            verb: spec.label, raw: word, path: op.path, recursive: spec.recursive,
+            glob: true, matchesAll: false, envWildcard, prefixOnly: true,
+          });
+          continue;
+        }
         scan.targets.push({
           verb: spec.label, raw: word, path: op.path, recursive: spec.recursive,
           glob: op.glob, matchesAll: op.matchesAll,
           ...(op.foreign ? { foreign: true } : {}),
+          ...(envWildcard ? { envWildcard } : {}),
         });
       }
     }
