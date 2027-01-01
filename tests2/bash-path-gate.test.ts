@@ -819,6 +819,54 @@ test("#130 评审 上列 -exec 模式值真跑被拒，`.env.*` 一个不删", a
   assert.equal(existsSync(join(ws, ".env.production")), true, "`.env.production` 不许被删");
 });
 
+// PR #130 评审第四轮：`-fprint`/`-fprint0`/`-fls` 的参数是「写到哪个文件」，
+// `-fprintf` 有两个（FILE、FORMAT）。文件名写 `-exec` 合法（find 写一个叫 `-exec`
+// 的文件），旧读法把它当操作符、把后面的 `-delete` 当内层 argv：门侧 targets: []、
+// 放行，而 `find . -maxdepth 1 -fprint -exec -delete` 真跑删掉 `.env` 与 `a.txt`。
+test("#130 评审 -fprint/-fprintf/-fls 的文件参数先吃值，`-exec` 当文件名时照旧判删除", () => {
+  const cases: Array<[string, RegExp]> = [
+    ["find . -maxdepth 1 -fprint -exec -delete", /工作区根/],
+    ["find . -fprint -exec -delete", /工作区根/],
+    ["find . -maxdepth 1 -fprint0 -exec -delete", /工作区根/],
+    ["find . -maxdepth 1 -fls -exec -delete", /工作区根/],
+    ["find . -maxdepth 1 -fprintf out -exec -delete", /工作区根/],
+    ["find . -maxdepth 1 -name '*.tmp' -fls -exec -delete", /\.env\./],
+    ["find . -maxdepth 1 -name '*.tmp' -fprint out -delete", /\.env\./],
+  ];
+  for (const [cmd, reason] of cases) {
+    const v = judgeBashCommand(cmd, ws);
+    assert.ok(v.deny, `${cmd} 必须拒：${JSON.stringify(v)}`);
+    assert.match(v.deny!, reason, `${cmd} 的拒绝理由`);
+    const a = analyzeBashPaths(cmd, ws);
+    assert.ok(a.targets.filter((t) => t.kind === "delete").length > 0, `${cmd} 要有要判的删除目标`);
+    assert.ok(a.gaps.some((g) => /find -delete/.test(g)), `${cmd} 要报 find -delete 缺口：${JSON.stringify(a.gaps)}`);
+    assert.equal(a.gaps.some((g) => /find -exec/.test(g)), false, `${cmd} 没有 exec 子句：不许报内层未验证`);
+  }
+  // 值就是 `-delete` 时那是文件名：find 不删，门侧也不许凭空多一个删除
+  const fileArg = judgeBashCommand("find . -maxdepth 1 -fprint -delete", ws);
+  assert.equal(fileArg.deny, undefined, `-delete 只是 -fprint 的文件名：${fileArg.deny}`);
+  assert.equal(analyzeBashPaths("find . -maxdepth 1 -fprint -delete", ws).gaps.some((g) => /find -delete/.test(g)), false,
+    "没有删除：不许报 find -delete 缺口");
+});
+
+test("#130 评审 上列文件输出动作真跑被拒，`.env`/`a.txt` 一个不删", async () => {
+  writeFileSync(join(ws, ".env"), "SECRET=1\n", "utf-8");
+  writeFileSync(join(ws, "a.txt"), "a\n", "utf-8");
+  for (const cmd of [
+    "find . -maxdepth 1 -fprint -exec -delete",
+    "find . -maxdepth 1 -fprint0 -exec -delete",
+    "find . -maxdepth 1 -fls -exec -delete",
+    "find . -maxdepth 1 -fprintf out -exec -delete",
+  ]) {
+    const r = await run(cmd);
+    assert.equal(r.success, false, `${cmd} 必须被拒：${r.output}`);
+    assert.match(String(r.error || ""), /\[bash path gate/, `${cmd} 的拒绝来自 gate：${r.error}`);
+  }
+  assert.equal(existsSync(join(ws, ".env")), true, "`.env` 不许被删");
+  assert.equal(existsSync(join(ws, "a.txt")), true, "`a.txt` 不许被删");
+  assert.equal(existsSync(join(ws, "-exec")), false, "被拒时 find 的写文件副作用也不该发生");
+});
+
 test("#130 口径 C `*.tmp` 转需确认且真跑被拒，`report-*` 仍能删（真跑一次）", async () => {
   // 维护者定：`find -name` 匹配点文件，`*.tmp` 会删 `.env.tmp` → needs-approval；
   // bash 的 `rm -f *.tmp` 不匹配点文件，维持放行；碰不到 `.env.` 的模式照旧放行。

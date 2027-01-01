@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { analyzeCommandActions, commandWriteIntent, commandSnapshotMode, scanDeleteTargets } from "../src/security/command-actions.js";
+import { analyzeCommandActions, commandWriteIntent, commandSnapshotMode, readFindDelete, scanDeleteTargets } from "../src/security/command-actions.js";
 import { BashSandbox } from "../src/virtualization/bash-sandbox.js";
 import { commandMayWrite } from "../src/session/file-index.js";
 import { _resetSecurityPathsConfigForTest, setSecurityPathsConfig } from "../src/security/paths.js";
@@ -261,6 +261,45 @@ test("#130 评审 模式值为 -exec/-execdir/-ok/-okdir 时删除目标照旧�
     [["./-ok", undefined], ["./*.tmp", ".env.tmp"], [".", undefined]]);
   // `-exec` 处在操作符位置时口径不变：子句内容是内层命令的
   assert.deepEqual(scan("find build -exec rm {} +").targets.map((t) => t.raw), ["build"]);
+});
+
+// PR #130 评审第四轮：同一张元数表的另一半 —— `-fprint`/`-fprint0`/`-fls` 的参数是
+// 「写到哪个文件」，`-fprintf` 是两个（FILE、FORMAT）。文件名写 `-exec` 完全合法
+// （find 会写一个叫 `-exec` 的文件），旧表没有它们，后面的 `-delete` 又被当内层 argv
+// 吞掉：门侧 targets: []，而 `find . -maxdepth 1 -fprint -exec -delete` 真跑会删掉
+// `.env` 与 `a.txt`。
+test("#130 评审 find 的文件输出动作先吃文件名，`-fprint -exec -delete` 不再吞掉 -delete", () => {
+  const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
+  // 与门里一致：readFindDelete() 吃的是起始目录之后的表达式词
+  const read = (cmd: string) => readFindDelete(cmd.split(" ").slice(2));
+  for (const cmd of [
+    "find . -maxdepth 1 -fprint -exec -delete",
+    "find . -fprint -exec -delete",
+    "find . -maxdepth 1 -fprint0 -exec -delete",
+    "find . -maxdepth 1 -fls -exec -delete",
+    "find . -fprintf out -exec -delete",
+  ]) {
+    assert.equal(read(cmd).deletes, true, `${cmd} 的 -delete 要被识别`);
+    assert.equal(read(cmd).exec, false, `${cmd} 里没有操作符位置的 -exec`);
+    assert.ok(scan(cmd).targets.length > 0, `${cmd} 要有要判的目标`);
+  }
+  // `-fprintf` 一次吃两个词：FILE、FORMAT；两个位置上的 `-exec` 都是数据
+  assert.equal(read("find . -maxdepth 1 -fprintf -exec out -delete").deletes, true, "FILE 位是 -exec，FORMAT 是 out");
+  assert.equal(read("find . -maxdepth 1 -fprintf out -exec").deletes, false, "FORMAT 位的 -exec 不是操作符");
+  assert.equal(read("find . -maxdepth 1 -fprintf -exec").exec, false, "FILE 位的 -exec 也不是");
+  // 模式 + 文件输出动作：模式照旧读得到（`-fls` 不把模式带走），`-delete` 仍在
+  assert.deepEqual(scan("find . -maxdepth 1 -name '*.tmp' -fls -exec -delete").targets.map((t) => [t.raw, t.envWildcard]), [
+    ["./*.tmp", ".env.tmp"],
+  ]);
+  assert.deepEqual(scan("find . -maxdepth 1 -name '*.tmp' -fprint out -delete").targets.map((t) => [t.raw, t.envWildcard]), [
+    ["./*.tmp", ".env.tmp"],
+  ]);
+  // 值就是 `-delete` 时那是文件名，find 不删 —— 门侧也不该凭空多一个删除
+  assert.equal(read("find . -maxdepth 1 -fprint -delete").deletes, false);
+  // `-newerXY` 的参照词（文件型 Y）同理，`-maxdepth` 的值也不再当操作符
+  assert.equal(read("find . -maxdepth 1 -neweram -exec -delete").deletes, true);
+  assert.equal(read("find . -maxdepth 1 -neweram -exec -delete").exec, false);
+  assert.equal(read("find . -maxdepth 1 -fprintf out -delete").deletes, false, "FORMAT 位是 -delete：那是格式串");
 });
 
 test("#127 逗号拆分认引号：引号里是一个路径，引号外的顶层逗号才拆", () => {

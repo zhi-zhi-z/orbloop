@@ -287,20 +287,46 @@ const FIND_EXEC_VERBS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
  *  expression (`find . -exec echo {} \; -delete`). */
 const FIND_CLAUSE_END = new Set([";", "\\;", "+"]);
 
-/** Predicates that take exactly ONE word, and that word is data — a name, a
- *  pattern, a number — never an operator. GNU find accepts `-name '-exec'` (it
- *  names a file called `-exec`), so the value has to be consumed BEFORE the
- *  clause check: reading it as a clause operator swallowed the rest of the
- *  expression and `find . -maxdepth 1 -name '-exec' -o -name '.env*' -delete`
- *  deleted `.env.local`/`.env.production` while the gate saw no delete at all
- *  (#130 review, third round — a regression from skipping `-exec` argv). */
-const FIND_ONE_ARG_PREDICATES = new Set([
-  "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename",
-  "-regex", "-iregex", "-lname", "-ilname", "-type", "-xtype",
-  "-size", "-mtime", "-mmin", "-atime", "-amin", "-ctime", "-cmin",
-  "-newer", "-perm", "-user", "-group", "-uid", "-gid", "-inum",
-  "-links", "-fstype", "-printf",
+/** Predicates whose following word(s) are DATA — a name, a pattern, a number, a
+ *  file to write to — never an operator, mapped to how many words they own. GNU
+ *  find accepts `-name '-exec'` (it names a file called `-exec`), so the value has
+ *  to be consumed BEFORE the clause check: reading it as a clause operator
+ *  swallowed the rest of the expression and `find . -maxdepth 1 -name '-exec' -o
+ *  -name '.env*' -delete` deleted `.env.local`/`.env.production` while the gate saw
+ *  no delete at all (#130 review, third round — a regression from skipping
+ *  `-exec` argv).
+ *
+ *  The file-writing actions own a FILE argument, so `find . -maxdepth 1 -fprint
+ *  -exec -delete` writes to a file named `-exec` and then DELETES every match —
+ *  same shape, one round later (#130 review, fourth round). `-fprintf` owns TWO
+ *  words (FILE, FORMAT): consuming only the first leaves `-exec` in FORMAT
+ *  position looking like a clause operator again. `-maxdepth`/`-mindepth`
+ *  numbers and the reference words of `-newerXY`/`-anewer`/`-cnewer` are consumed
+ *  by the same rule; where a value is invalid find itself refuses to run, so
+ *  reading one word too many can only make the gate stricter, never looser. */
+const FIND_ARG_PREDICATES = new Map<string, number>([
+  ...["-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename",
+    "-regex", "-iregex", "-lname", "-ilname", "-type", "-xtype",
+    "-size", "-mtime", "-mmin", "-atime", "-amin", "-ctime", "-cmin",
+    "-newer", "-perm", "-user", "-group", "-uid", "-gid", "-inum",
+    "-links", "-fstype", "-printf", "-fprint", "-fprint0", "-fls",
+    "-maxdepth", "-mindepth", "-regextype", "-samefile", "-context",
+    "-files0-from", "-anewer", "-cnewer",
+  ].map((predicate): [string, number] => [predicate, 1]),
+  ["-fprintf", 2],
 ]);
+
+/** `-newerXY` (X, Y ∈ aBcmt) takes one reference word; with a file-type Y that
+ *  word is a FILE, so `-neweram -exec -delete` reads `-exec` as the reference and
+ *  still deletes. */
+const FIND_NEWER_XY = /^-newer[aBcmt][aBcmt]$/;
+
+/** How many words the predicate owns — 0 for an operator like `-delete`. */
+function findPredicateArgCount(predicate: string): number {
+  const owned = FIND_ARG_PREDICATES.get(predicate);
+  if (owned !== undefined) return owned;
+  return FIND_NEWER_XY.test(predicate) ? 1 : 0;
+}
 
 /** Every `-exec`/`-execdir`/`-ok`/`-okdir` clause of a find command, as its inner
  *  argv. GNU find runs the clauses in order, so `-exec echo {} \; -exec rm {} +`
@@ -326,35 +352,38 @@ function findExecClauses(args: string[]): string[][] {
  *  word is echo's argument, and reading it as find's made the gate see a narrow
  *  pattern while `-delete` walked the whole tree.
  *
- *  A one-argument predicate owns the word after it, so `-name '-exec'` is a
- *  pattern and NOT the start of a clause (#130 review, third round). */
+ *  A predicate with arguments owns the words after it, so `-name '-exec'` is a
+ *  pattern and `-fprint -exec` a file to write (#130 review, third and fourth
+ *  rounds: `FIND_ARG_PREDICATES`). */
 function findExpressionWords(args: string[]): string[] {
   return findExpressionScan(args).words;
 }
 
-/** The same walk, also reporting whether a clause marker was seen in OPERATOR
- *  position. `-name '-exec'` puts the word `-exec` in the expression as DATA, so
- *  "the word is in `words`" cannot answer that question (#130 review, third
- *  round). */
-function findExpressionScan(args: string[]): { words: string[]; exec: boolean } {
+/** The same walk, also reporting whether the clause markers and `-delete` were
+ *  seen in OPERATOR position. `-name '-exec'` / `-fprint -exec` put those words in
+ *  the expression as DATA, so "the word is in `words`" cannot answer either
+ *  question (#130 review, third and fourth rounds). `find . -maxdepth 1 -fprint
+ *  -delete` writes to a file named `-delete` and deletes nothing. */
+function findExpressionScan(args: string[]): { words: string[]; exec: boolean; del: boolean } {
   const words: string[] = [];
   let exec = false;
+  let del = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     words.push(a);
-    if (FIND_ONE_ARG_PREDICATES.has(a) && i + 1 < args.length) {
-      words.push(args[++i]);
-      continue;
-    }
+    const owned = findPredicateArgCount(a);
+    for (let n = 0; n < owned && i + 1 < args.length; n++) words.push(args[++i]);
+    if (owned > 0) continue;
+    if (a === "-delete") del = true;
     if (!FIND_EXEC_VERBS.has(a)) continue;
     exec = true;
     while (++i < args.length && !FIND_CLAUSE_END.has(args[i])) { /* inner argv */ }
   }
-  return { words, exec };
+  return { words, exec, del };
 }
 
 function findDeletesOwn(args: string[]): boolean {
-  if (findExpressionWords(args).includes("-delete")) return true;
+  if (findExpressionScan(args).del) return true;
   return findExecClauses(args).some((inner) => inner.length > 0 && DELETE_VERBS.has(basenameLower(inner[0])));
 }
 
@@ -1008,9 +1037,11 @@ function deleteSpecFor(
     targets = pathspecs.length > 0 ? pathspecs : [workDir];
     label = "git clean";
   } else if (v === "find") {
-    // `-delete` counts only when it is find's OWN predicate: inside an `-exec`
-    // clause it is an argument of the inner command (#125 review).
-    const del = findExpressionWords(args).includes("-delete");
+    // `-delete` counts only when it is find's OWN predicate, in operator position:
+    // inside an `-exec` clause it is an argument of the inner command, and after a
+    // predicate that takes a FILE argument it is that file's name (#125, #130
+    // review).
+    const del = findExpressionScan(args).del;
     // EVERY `-exec`/`-execdir` clause counts, not just the first (#127 review):
     // `find node_modules -exec echo {} \; -exec rm {} +` deletes through the
     // second clause. ANY delete verb counts, recursive or not (#125): the words
