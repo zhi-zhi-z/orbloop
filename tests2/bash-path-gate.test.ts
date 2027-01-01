@@ -736,6 +736,65 @@ test("#130 评审 上列两条真跑一次：被拒且受保护文件一个不�
   assert.equal(existsSync(join(ws, ".env.production")), true, "`.env.*` 不许删到 .env.production");
 });
 
+// 评审第三轮（PR #130，head a101606 的回归）：`findExpressionWords()` 只跳 exec
+// 子句，却不认得「带一个参数的谓词」。`-name '-exec'` 完全合法（匹配名为 `-exec`
+// 的文件），旧读法把它当操作符位置，于是后面的表达式全被当内层 argv 吞掉，
+// `-delete` 和 `.env*` 模式一起消失。实测（GNU findutils 4.9.0，临时目录含
+// `.env.local`、`.env.production`、`keep.txt`）：下面四条真跑都把两个 `.env.*` 删掉。
+test("#130 评审 模式值等于 -exec/-execdir/-ok/-okdir：后半截表达式不许被当内层参数吞掉", () => {
+  const denied: Array<[string, RegExp]> = [
+    ["find . -maxdepth 1 -name '-exec' -o -name '.env*' -delete", /protected workspace metadata \(\.env/],
+    ["find . -maxdepth 1 -iname '-execdir' -o -name '.env*' -delete", /protected workspace metadata \(\.env/],
+    ["find . -maxdepth 1 -name '-ok' -o -name '.env*' -delete", /protected workspace metadata \(\.env/],
+    ["find . -maxdepth 1 -name '-okdir' -o -name '.env*' -delete", /protected workspace metadata \(\.env/],
+  ];
+  for (const [cmd, expected] of denied) {
+    const v = judgeBashCommand(cmd, ws);
+    assert.ok(v.deny, `${cmd} 必须被拒（真实删除集是 .env.*）`);
+    assert.match(v.deny!, expected, `${cmd} → ${v.deny}`);
+    // 这些命令里没有任何 exec 子句：缺口行不许再谎称「内层命令未验证」
+    const a = analyzeBashPaths(cmd, ws);
+    assert.equal(a.gaps.some((g) => /find -exec/.test(g)), false,
+      `${cmd} 没有 exec 子句 → ${JSON.stringify(a.gaps)}`);
+  }
+});
+
+test("#130 评审 模式值是 -exec 时 `-delete` 仍被识别，模式也不会被谓词表吞掉", () => {
+  // 只删名为 `-exec` 的文件：不碰受保护目标，因此放行 —— 但必须是一条 find -delete
+  // （按 `./-exec` 判过），不再是「什么都没看见」的 targets: []。
+  const single = judgeBashCommand("find . -maxdepth 1 -name '-exec' -delete", ws);
+  assert.equal(single.deny, undefined, `只删名为 -exec 的文件：${single.deny}`);
+  const a = analyzeBashPaths("find . -maxdepth 1 -name '-exec' -delete", ws);
+  assert.deepEqual(a.targets.filter((t) => t.kind === "delete").map((t) => t.token), ["./-exec"],
+    "删除目标就是那个模式");
+  assert.ok(a.gaps.some((g) => /find -delete/.test(g)), "`-delete` 要真被认出来");
+  assert.equal(a.gaps.some((g) => /find -exec/.test(g)), false, "没有 exec 子句：不许报内层未验证");
+  // 反向确认：`-o` 另一支是普通通配符，不能被谓词表吞掉 → 表达式不纯，退回判起始目录
+  const reverse = judgeBashCommand("find . -maxdepth 1 -name '-ok' -o -name '*.tmp' -delete", ws);
+  assert.ok(reverse.deny, "模式值 -ok + 通配符另一支：仍是一条要判的删除");
+  assert.match(reverse.deny!, /工作区根/, String(reverse.deny));
+  // 纯合取时第二个 `-name` 的模式照样读得到：`-ok` 不许把 `.env*` 带走
+  const conj = judgeBashCommand("find . -maxdepth 1 -name '-ok' -name '.env*' -delete", ws);
+  assert.ok(conj.deny, "第二个 -name 的模式要能判到 .env*");
+  assert.match(conj.deny!, /protected workspace metadata \(\.env/);
+});
+
+test("#130 评审 上列 -exec 模式值真跑被拒，`.env.*` 一个不删", async () => {
+  writeFileSync(join(ws, ".env.local"), "T=local\n", "utf-8");
+  writeFileSync(join(ws, ".env.production"), "T=prod\n", "utf-8");
+  for (const cmd of [
+    "find . -maxdepth 1 -name '-exec' -o -name '.env*' -delete",
+    "find . -maxdepth 1 -iname '-execdir' -o -name '.env*' -delete",
+    "find . -maxdepth 1 -name '-ok' -o -name '.env*' -delete",
+    "find . -maxdepth 1 -name '-okdir' -o -name '.env*' -delete",
+  ]) {
+    const r = await run(cmd);
+    assert.equal(r.success, false, `${cmd} 必须被拒：${r.output}`);
+  }
+  assert.equal(existsSync(join(ws, ".env.local")), true, "`.env.local` 不许被删");
+  assert.equal(existsSync(join(ws, ".env.production")), true, "`.env.production` 不许被删");
+});
+
 test("#125 第二步 根级收窄清理真的删得掉（真跑一次）", async () => {
   writeFileSync(join(ws, "scoped.tmp"), "x\n", "utf-8");
   const r = await run('find . -maxdepth 1 -name "*.tmp" -delete');

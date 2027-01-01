@@ -287,6 +287,21 @@ const FIND_EXEC_VERBS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
  *  expression (`find . -exec echo {} \; -delete`). */
 const FIND_CLAUSE_END = new Set([";", "\\;", "+"]);
 
+/** Predicates that take exactly ONE word, and that word is data — a name, a
+ *  pattern, a number — never an operator. GNU find accepts `-name '-exec'` (it
+ *  names a file called `-exec`), so the value has to be consumed BEFORE the
+ *  clause check: reading it as a clause operator swallowed the rest of the
+ *  expression and `find . -maxdepth 1 -name '-exec' -o -name '.env*' -delete`
+ *  deleted `.env.local`/`.env.production` while the gate saw no delete at all
+ *  (#130 review, third round — a regression from skipping `-exec` argv). */
+const FIND_ONE_ARG_PREDICATES = new Set([
+  "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename",
+  "-regex", "-iregex", "-lname", "-ilname", "-type", "-xtype",
+  "-size", "-mtime", "-mmin", "-atime", "-amin", "-ctime", "-cmin",
+  "-newer", "-perm", "-user", "-group", "-uid", "-gid", "-inum",
+  "-links", "-fstype", "-printf",
+]);
+
 /** Every `-exec`/`-execdir`/`-ok`/`-okdir` clause of a find command, as its inner
  *  argv. GNU find runs the clauses in order, so `-exec echo {} \; -exec rm {} +`
  *  deletes through the SECOND one — reading only the first is how `find
@@ -309,16 +324,33 @@ function findExecClauses(args: string[]): string[][] {
  *
  *  `find . -exec echo -name '*.tmp' \; -delete` has NO `-name` predicate: that
  *  word is echo's argument, and reading it as find's made the gate see a narrow
- *  pattern while `-delete` walked the whole tree. */
+ *  pattern while `-delete` walked the whole tree.
+ *
+ *  A one-argument predicate owns the word after it, so `-name '-exec'` is a
+ *  pattern and NOT the start of a clause (#130 review, third round). */
 function findExpressionWords(args: string[]): string[] {
+  return findExpressionScan(args).words;
+}
+
+/** The same walk, also reporting whether a clause marker was seen in OPERATOR
+ *  position. `-name '-exec'` puts the word `-exec` in the expression as DATA, so
+ *  "the word is in `words`" cannot answer that question (#130 review, third
+ *  round). */
+function findExpressionScan(args: string[]): { words: string[]; exec: boolean } {
   const words: string[] = [];
+  let exec = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     words.push(a);
+    if (FIND_ONE_ARG_PREDICATES.has(a) && i + 1 < args.length) {
+      words.push(args[++i]);
+      continue;
+    }
     if (!FIND_EXEC_VERBS.has(a)) continue;
+    exec = true;
     while (++i < args.length && !FIND_CLAUSE_END.has(args[i])) { /* inner argv */ }
   }
-  return words;
+  return { words, exec };
 }
 
 function findDeletesOwn(args: string[]): boolean {
@@ -332,10 +364,15 @@ function findDeletesOwn(args: string[]): boolean {
  * `<start>/<pattern>` (`byPattern`) or the start directory itself. Kept next to
  * the reading so the gap line cannot claim a scope the gate did not use.
  */
-export function readFindDelete(args: string[]): { deletes: boolean; byPattern: boolean } {
+export function readFindDelete(args: string[]): { deletes: boolean; byPattern: boolean; exec: boolean } {
+  const { exec } = findExpressionScan(args);
   return {
     deletes: findDeletesOwn(args),
     byPattern: findNamePatterns(args).length > 0 && findSelection(args) === "scoped",
+    // Only a clause marker in OPERATOR position earns the `-exec` gap line —
+    // `-name '-exec'` is a pattern, not an inner command (#130 review, third
+    // round).
+    exec,
   };
 }
 

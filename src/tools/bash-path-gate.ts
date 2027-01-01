@@ -455,7 +455,11 @@ function scanProgram(segment: string, push: PushTarget, gap: (message: string) =
     // read targets this branch owns.
     if (!reading.deletes) for (const s of starts) push("read", s);
     if (reading.deletes) gap(reading.byPattern ? GAP_FIND_DELETE_PATTERN : GAP_FIND_DELETE);
-    if (expr.some((t) => t === "-exec" || t === "-execdir" || t === "-ok" || t === "-okdir")) gap(GAP_FIND_EXEC);
+    // Only a clause in OPERATOR position gets the `-exec` gap: `-name '-exec'` is
+    // a pattern naming a file called `-exec`, and claiming an unchecked inner
+    // command there sent the reader looking for a clause that does not exist
+    // (#130 review, third round).
+    if (reading.exec) gap(GAP_FIND_EXEC);
     return;
   }
 

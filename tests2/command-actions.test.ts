@@ -216,6 +216,32 @@ test("#130 评审 重复 -maxdepth 与 `.env.` 前缀通配符：读法同 rm、
   assert.deepEqual(scan("rm -rf build/*").targets.map((t) => [t.path, t.matchesAll]), [[join(ws, "build"), true]]);
 });
 
+// PR #130 评审第三轮：`findExpressionWords()` 现在认「带一个参数的谓词」。`-name
+// '-exec'` 是模式值（GNU find 允许，匹配名为 `-exec` 的文件），不是 exec 操作符；
+// 旧读法把后半截表达式当内层 argv 吞掉，`scanDeleteTargets` 于是返回 targets: []。
+test("#130 评审 模式值为 -exec/-execdir/-ok/-okdir 时删除目标照旧抽取", () => {
+  const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
+  const cases: Array<[string, string]> = [
+    ["find . -maxdepth 1 -name '-exec' -o -name '.env*' -delete", "./-exec"],
+    ["find . -maxdepth 1 -iname '-execdir' -o -name '.env*' -delete", "./-execdir"],
+    ["find . -maxdepth 1 -name '-ok' -o -name '.env*' -delete", "./-ok"],
+    ["find . -maxdepth 1 -name '-okdir' -o -name '.env*' -delete", "./-okdir"],
+  ];
+  for (const [cmd, raw] of cases) {
+    const t = scan(cmd).targets;
+    assert.ok(t.some((x) => x.raw === raw), `${cmd} → ${JSON.stringify(t.map((x) => x.raw))}`);
+    assert.ok(t.some((x) => x.path === join(ws, ".env")), `${cmd} 的 .env* 模式要抽出来`);
+  }
+  // `-delete` 本身也被认出来：scoped 读法下模式 `./-exec` 就是那个词
+  assert.deepEqual(scan("find . -maxdepth 1 -name '-exec' -delete").targets.map((t) => [t.verb, t.raw]), [
+    ["find", "./-exec"],
+  ]);
+  // 反向确认：`-o` 另一支的通配符不会被吞；表达式不纯 → 退回判起始目录
+  assert.deepEqual(scan("find . -maxdepth 1 -name '-ok' -o -name '*.tmp' -delete").targets.map((t) => t.raw), ["./-ok", "."]);
+  // `-exec` 处在操作符位置时口径不变：子句内容是内层命令的
+  assert.deepEqual(scan("find build -exec rm {} +").targets.map((t) => t.raw), ["build"]);
+});
+
 test("#127 逗号拆分认引号：引号里是一个路径，引号外的顶层逗号才拆", () => {
   const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
   // 引号内的逗号是文件名字符：`'logs,node_modules'` 是一个目标，不再被拆开误拒
