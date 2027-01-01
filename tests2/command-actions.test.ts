@@ -148,24 +148,33 @@ test("#125 find -exec 删除：操作数进抽取，classifier 仍只管递归�
   }
 });
 
-test("#125 第二步 find 的 -name/-iname 按 <起始目录>/<模式> 当操作数（与 rm 同一读法）", () => {
+test("#125 第二步 find 的 -name/-iname 只在 -maxdepth 1 + 纯合取时按 <起始目录>/<模式> 当操作数", () => {
   const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
-  assert.deepEqual(scan('find . -name "*.tmp" -delete').targets, [], "根下收窄型模式与 rm -f *.tmp 同结论");
-  assert.deepEqual(scan('find . -name "*.tmp" -exec rm {} +').targets, []);
+  // scoped：表达式把选择范围限制为起始目录的直接子项，模式就是那个词
+  assert.deepEqual(scan('find . -maxdepth 1 -name "*.tmp" -delete').targets, [], "根下收窄型模式与 rm -f *.tmp 同结论");
+  assert.deepEqual(scan('find . -maxdepth 1 -name "*.tmp" -exec rm {} +').targets, []);
+  assert.deepEqual(scan('find . -maxdepth 1 -iname ".ENV*" -delete').targets.map((t) => t.path), [join(ws, ".env")], "-iname 大小写不敏感");
+  assert.deepEqual(scan('find . -maxdepth 1 -name "*" -delete').targets.map((t) => [t.path, t.matchesAll]), [[ws, true]], "放开型模式仍指向根");
+  assert.deepEqual(scan("find ./ ./ -maxdepth 1 -name '.env*' -delete").targets.map((t) => t.raw), ["./.env*"], "同一个起始目录/模式只留一个操作数");
+  assert.deepEqual(scan('find . -maxdepth 1 -name "*.tmp" -delete').globs, [], "一个构造一条缺口，通配符不再重复记一笔");
+  // 模式能落到受保护名上时照样抽得到（评审保留项）
   assert.deepEqual(scan('find . -name ".env*" -delete').targets.map((t) => [t.verb, t.raw, t.path, t.glob]), [
     ["find", "./.env*", join(ws, ".env"), true],
-  ], "模式当操作数，落在受保护名上就抽得到");
-  assert.deepEqual(scan("find . -name node_modules -delete").targets.map((t) => [t.raw, t.path, t.glob]), [
-    ["./node_modules", join(ws, "node_modules"), false],
-  ]);
-  assert.deepEqual(scan('find . -iname ".ENV*" -delete').targets.map((t) => t.path), [join(ws, ".env")], "-iname 大小写不敏感");
-  assert.deepEqual(scan('find src -name "*.tmp" -delete').targets.map((t) => [t.path, t.glob, t.matchesAll]), [
-    [join(ws, "src"), true, false],
-  ], "模式的前缀是起始目录，不是根");
-  assert.deepEqual(scan('find . -name "*" -delete').targets.map((t) => [t.path, t.matchesAll]), [[ws, true]], "放开型模式仍指向根");
-  assert.deepEqual(scan("find ./ ./ -name '.env*' -delete").targets.length, 1, "同一个起始目录/模式只留一个操作数");
+    ["find", ".", ws, false],
+  ], "没有 -maxdepth 1：模式仍先判（精确拒绝），起始目录一起判");
+  assert.deepEqual(scan("find . -name node_modules -delete").targets.map((t) => t.raw), ["./node_modules", "."]);
+  // 模式读法不成立 → 起始目录也进操作数（`-name` 匹配任意深度）
+  assert.deepEqual(scan('find src -name "*.tmp" -delete').targets.map((t) => [t.raw, t.path, t.glob, t.matchesAll]), [
+    ["src/*.tmp", join(ws, "src"), true, false],
+    ["src", join(ws, "src"), false, false],
+  ], "子目录起始：模式 + 起始目录都判");
+  for (const cmd of ["find . ! -name '*.keep' -delete", "find . -name '*.tmp' -o -delete", "find . -name '*.tmp' -path './node_modules/*' -delete"]) {
+    assert.deepEqual(scan(cmd).targets.map((t) => t.raw), ["."], `${cmd} 只判起始目录`);
+  }
   assert.deepEqual(scan("find . -delete").targets.map((t) => t.path), [ws], "没写模式时仍是起始目录");
-  assert.deepEqual(scan('find . -name "*.tmp" -delete').globs, [], "一个构造一条缺口，通配符不再重复记一笔");
+  // `-exec` 内层的 `-name` 不是 find 的谓词：整棵树都被删，只剩起始目录可判
+  assert.deepEqual(scan("find . -exec echo -name '*.tmp' \\; -delete").targets.map((t) => t.raw), ["."]);
+  assert.deepEqual(scan("find . -delete -exec echo -name '*.tmp' \\;").targets.map((t) => t.raw), ["."]);
   const dyn = scan('find . -name "$PAT" -delete');
   assert.deepEqual(dyn.targets, [], "读不出的模式不猜");
   assert.equal(dyn.unverified.length, 1);

@@ -515,8 +515,10 @@ test("#112 xargs 只保留 gap 行，不新增删除门提示（不记两本账�
 // 口径（用户拍板）：`find … -exec rm {} +` 无论 `rm` 带不带 `-r` 都当删除，按
 // `find` 的操作数喂 judgeBashDeletePath()；classifier 仍只管递归删除，非递归形态
 // 不升级成 dangerous/caution（升级等于新增一次审批）。第一步只判起始目录（所以根下
-// `find . -name '*.tmp' -exec rm` 曾被根规则误拒）；第二步（#125 派发的第二步）把
-// `-name`/`-iname` 模式当操作数，按 `<起始目录>/<模式>` 复用 rm 的通配符读法。
+// `find . -name '*.tmp' -exec rm` 曾被根规则误拒）；第二步（#125 派发的第二步）在
+// 表达式把选择范围限制为起始目录直接子项时（`-maxdepth 1` + 纯合取）才把
+// `-name`/`-iname` 模式按 `<起始目录>/<模式>` 复用 rm 的通配符读法 —— 评审确认
+// `-name` 默认匹配任意深度的 basename，没有 `-maxdepth 1` 就退回判起始目录。
 // ---------------------------------------------------------------------------
 
 test("#125 find -exec 删除按操作数判：node_modules / 工作区根 / 受保护元数据 deny", () => {
@@ -550,8 +552,9 @@ test("#125 起始目录是普通子目录时照旧放行，非删除的 -exec �
   assert.deepEqual(analyzeBashPaths(grep, ws).unverifiedDeletes, [], "grep 不是删除动词，不该出 [delete-gate]");
 });
 
-// #125 第二步：`-name`/`-iname` 的模式就是操作数，按 `<起始目录>/<模式>` 复用 rm
-// 那套通配符读法 —— 受保护名 deny，根下收窄型清理与 `rm -f *.tmp` 同结论放行。
+// #125 第二步：`-maxdepth 1` + 纯合取表达式时，`-name`/`-iname` 的模式就是操作数，
+// 按 `<起始目录>/<模式>` 复用 rm 那套通配符读法 —— 受保护名 deny，根下收窄型清理
+// 放行。模式读法不成立时仍按起始目录判，受保护名那一条 deny 照样先命中（更精确）。
 test("#125 第二步 -name/-iname 命中受保护名就 deny（.env* / node_modules / .git / 通配符落点）", () => {
   const cases: Array<[string, RegExp]> = [
     ['find . -name ".env*" -delete', /protected workspace metadata \(\.env\)/],
@@ -573,18 +576,19 @@ test("#125 第二步 -name/-iname 命中受保护名就 deny（.env* / node_modu
   }
 });
 
-test("#125 第二步 根下收窄型模式改为放行（与 rm 同结论），其它口径不回退", () => {
+test("#125 第二步 根下收窄型模式只在 `-maxdepth 1` 下放行，其它口径不回退", () => {
   const allowed = [
     'find . -maxdepth 1 -name "*.tmp" -delete',
-    'find . -name "*.tmp" -exec rm {} +',
-    'find . -iname "*.TMP" -delete',
-    'find . -name "*.log" -exec rm {} +',
-    'find build -name "*.tmp" -delete',
-    'find dist -name "*.tmp" -exec rm {} +',
+    'find . -maxdepth 1 -name "*.tmp" -exec rm {} +',
+    'find . -maxdepth 1 -iname "*.TMP" -delete',
+    'find . -maxdepth 1 -name "*.log" -exec rm {} +',
+    'find . -maxdepth 1 -name "*.tmp" -type f -delete',
+    'find build -maxdepth 1 -name "*.tmp" -delete',
+    'find dist -name "*.tmp" -exec rm {} +', // 起始目录是普通子目录：按起始目录判
     'find -L -O2 build -name "*.tmp" -exec rm {} +',
   ];
   for (const cmd of allowed) {
-    assert.equal(judgeBashCommand(cmd, ws).deny, undefined, `${cmd} 与 rm 的同一读法应放行`);
+    assert.equal(judgeBashCommand(cmd, ws).deny, undefined, `${cmd} 应放行`);
   }
   // 没写模式时仍是起始目录；-O2 / 多 -exec 的行为都不回退
   assert.ok(judgeBashCommand("find . -delete", ws).deny, "不带 -name 的根删除照旧拒");
@@ -593,10 +597,49 @@ test("#125 第二步 根下收窄型模式改为放行（与 rm 同结论），�
   assert.equal(judgeBashCommand("find build -exec echo {} \\; -exec rm {} +", ws).deny, undefined, "每个 -exec 都算，但都不碰受保护目标");
   assert.ok(judgeBashCommand('find . -name ".env*" -exec echo {} \\; -exec rm {} +', ws).deny, "删除子句在第二个时模式照样判");
   // 一个构造只留一条缺口：模式那部分由 find 自己那条承担，不再重复记通配符
-  const gaps = analyzeBashPaths('find . -maxdepth 1 -name "*.tmp" -delete', ws).gaps;
-  assert.equal(gaps.length, 1, `一条构造一条缺口：${JSON.stringify(gaps)}`);
-  assert.match(gaps[0], /find -delete/);
-  assert.match(gaps[0], /模式已按起始目录判过/, "不能再说「没有可判的模式」");
+  const scoped = analyzeBashPaths('find . -maxdepth 1 -name "*.tmp" -delete', ws);
+  assert.equal(scoped.gaps.length, 1, `一条构造一条缺口：${JSON.stringify(scoped.gaps)}`);
+  assert.match(scoped.gaps[0], /find -delete/);
+  assert.match(scoped.gaps[0], /模式已按起始目录的直接子项判过/, "要写明判到哪一层");
+  assert.match(scoped.gaps[0], /目录仍会被连内容一起删/, "`-delete` 命中的目录是递归删除，不能说成与 rm -f 等价");
+  const wide = analyzeBashPaths('find . -name "*.tmp" -delete', ws).gaps;
+  assert.equal(wide.length, 1, JSON.stringify(wide));
+  assert.match(wide[0], /删除门只判了起始目录/, "没有 -maxdepth 1 时判的是起始目录");
+  assert.doesNotMatch(wide[0], /模式已按起始目录/, "不能声称模式这一层判过");
+});
+
+// 评审（PR #130）确认的四类漏判：`-name` 默认匹配任意深度的 basename，表达式结构
+// 又可以把「模式」变成「补集」，`-exec` 内层参数还会被当成 find 自己的谓词。
+test("#125 第二步 评审四类漏判：无 -maxdepth 1 / 否定与 -o / -exec 内层 / 未读谓词 一律不放行", () => {
+  const denied = [
+    // ① `-name` 匹配任意深度，没有 -maxdepth 1 就不是一级通配符
+    "find . -name '*.tmp' -delete",
+    "find . -name '*.tmp' -exec rm {} +",
+    "find . -name '*.yaml' -delete",
+    "find . -name 'config.yaml' -delete",
+    "find . -maxdepth 2 -name '*.tmp' -delete",
+    // ② 否定 / -o / -prune / 分组：放行型模式实际删的是补集
+    "find . ! -name '*.keep' -delete",
+    "find . -not -name '*.keep' -delete",
+    "find . -name '*.tmp' -prune -o -delete",
+    "find . -name '*.tmp' -o -delete",
+    "find . \\( -name '*.tmp' \\) -delete",
+    // ③ `-exec` 内层的 -name 不是 find 的谓词
+    "find . -exec echo -name '*.tmp' \\; -delete",
+    "find . -delete -exec echo -name '*.tmp' \\;",
+    "find . -exec echo -name '*.tmp' \\; -exec rm {} +",
+    // ④ 未读的收窄谓词可以把删除集限定进受保护子树
+    "find . -name '*.tmp' -path './node_modules/*' -delete",
+    "find . -name '*.tmp' -regex '.*node_modules.*' -delete",
+    "find . -name '*.tmp' -ilname '*.env' -delete",
+  ];
+  for (const cmd of denied) {
+    const v = judgeBashCommand(cmd, ws);
+    assert.ok(v.deny, `${cmd} 必须被拒`);
+    assert.match(v.deny!, /工作区根/, `${cmd} 退回「判起始目录」读法 → ${v.deny}`);
+  }
+  // -maxdepth 1 写在 -exec 内层不算（那是内层命令的参数）
+  assert.ok(judgeBashCommand("find . -exec echo -maxdepth 1 \\; -name '*.tmp' -delete", ws).deny);
 });
 
 test("#125 第二步 根级收窄清理真的删得掉（真跑一次）", async () => {
@@ -612,6 +655,33 @@ test("#125 第二步 被拒的 `-name '.env*'` 一个文件都不许删（真跑
   assert.equal(r.success, false, `find . -name '.env*' -delete 必须被拒：${r.output}`);
   assert.match(String(r.error || ""), /protected workspace metadata \(\.env\)/);
   assert.equal(existsSync(join(ws, ".env")), true, "被拒的命令不许删掉受保护文件");
+});
+
+test("#125 第二步 无 -maxdepth 1 的 `find . -name '*.tmp' -delete` 真跑被拒，深层的匹配文件一个不删", async () => {
+  mkdirSync(join(ws, "node_modules", "pkg"), { recursive: true });
+  mkdirSync(join(ws, ".git"), { recursive: true });
+  mkdirSync(join(ws, ".orbloop"), { recursive: true });
+  writeFileSync(join(ws, "keep.tmp"), "x\n", "utf-8");
+  writeFileSync(join(ws, "node_modules", "pkg", "a.tmp"), "x\n", "utf-8");
+  writeFileSync(join(ws, ".git", "x.tmp"), "x\n", "utf-8");
+  writeFileSync(join(ws, ".orbloop", "config.yaml"), "a: 1\n", "utf-8");
+  for (const cmd of [
+    "find . -name '*.tmp' -delete",
+    "find . -name '*.yaml' -delete",
+    "find . -name '*.tmp' -exec rm {} +",
+    "find . ! -name '*.keep' -delete",
+    "find . -name '*.tmp' -o -delete",
+    "find . -name '*.tmp' -path './node_modules/*' -delete",
+    "find . -exec echo -name '*.tmp' \\; -delete",
+  ]) {
+    const r = await run(cmd);
+    assert.equal(r.success, false, `${cmd} 必须被拒：${r.output}`);
+    assert.match(String(r.error || ""), /工作区根/, cmd);
+  }
+  assert.equal(existsSync(join(ws, "keep.tmp")), true, "根下的 .tmp 不能删");
+  assert.equal(existsSync(join(ws, "node_modules", "pkg", "a.tmp")), true, "node_modules 里的匹配不能删");
+  assert.equal(existsSync(join(ws, ".git", "x.tmp")), true, ".git 里的匹配不能删");
+  assert.equal(existsSync(join(ws, ".orbloop", "config.yaml")), true, ".orbloop 的配置不能删");
 });
 
 test("#125 第二步 动态模式维持「未验证 + 执行」，不做 fail-closed", () => {
