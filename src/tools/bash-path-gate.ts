@@ -128,9 +128,12 @@ const GAP_SED_IN_PLACE = "sed -i：替换脚本里的 w 命令会写命令行上
 const GAP_FIND_DELETE = "find -delete：按条件删除的匹配集不在命令行上（删除门只判了起始目录 —— `-name` 匹配任意深度，没有 `-maxdepth 1` 或表达式不是纯合取时它不是一级通配符）";
 // #125 review: the pattern is judged as `<start>/<pattern>` ONLY under
 // `-maxdepth 1`, so this line may claim just that — the start directory's own
-// entries — and has to say that `-delete` also removes what a matched DIRECTORY
-// contains (`rm -f ./*.tmp` cannot remove a directory at all).
-const GAP_FIND_DELETE_PATTERN = "find -delete：`-name`/`-iname` 模式已按起始目录的直接子项判过，其它条件与匹配出来的文件不在命令行上；命中的目录仍会被连内容一起删（`rm -f` 删不掉目录，这条不等价）";
+// entries. `-delete` does remove a matched DIRECTORY, but under `-maxdepth 1`
+// find never visits the children (depth 2), so a non-empty one is refused with
+// `Directory not empty` and its contents survive; the recursive case is the wide
+// read below, without `-maxdepth`. The old wording ("仍会连内容一起删") claimed
+// the recursion belongs to this scenario — it does not (#130 review).
+const GAP_FIND_DELETE_PATTERN = "find -delete：`-name`/`-iname` 模式已按起始目录的直接子项判过，其它条件与匹配出来的文件不在命令行上；`-maxdepth 1` 下命中的目录只有空的才会被删（子项在 depth 2 不被访问，find 报 `Directory not empty`），真正递归的是没有 `-maxdepth` 的宽范围删除";
 // #125: the old wording ("被执行的那条命令不在检查范围") read as "the start
 // directory was checked, so this find is covered". It has to say what was NOT
 // checked — the inner delete targets — and where the delete gate stopped.

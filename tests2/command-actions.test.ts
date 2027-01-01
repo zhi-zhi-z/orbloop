@@ -181,6 +181,41 @@ test("#125 第二步 find 的 -name/-iname 只在 -maxdepth 1 + 纯合取时按 
   assert.match(dyn.unverified[0], /运行时/);
 });
 
+// PR #130 评审第二轮：① `-maxdepth` 取最后一个生效值（GNU find 的口径），先前
+// 「出现过 1 就永远 scoped」让 `-maxdepth 1 -maxdepth 3` 被当成一级通配符；
+// ② `.env.*` / `*.local` / `[.]env.local` / `?env.local` 落在 `deleteVerdict()`
+// 保护的 `.env.` 前缀上，却一个都匹配不到裸的 `.env` —— 根因在 `guardedNameFor()`
+// 这个共享读法（与 #112 同根），find 与 rm 一起收口。
+test("#130 评审 重复 -maxdepth 与 `.env.` 前缀通配符：读法同 rm、同起始目录", () => {
+  const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
+  // ① 最后一个 -maxdepth 不是 1 → 退回判起始目录（模式那条不算 scoped 的词）
+  assert.deepEqual(scan("find . -maxdepth 1 -maxdepth 3 -name '*.yaml' -delete").targets.map((t) => [t.raw, t.path]), [
+    [".", ws],
+  ], "生效值 3：按起始目录判");
+  assert.deepEqual(scan("find . -maxdepth 1 -name '*.yaml' -delete -maxdepth 5").targets.map((t) => t.raw), ["."]);
+  assert.deepEqual(scan("find . -maxdepth 1 -maxdepth 3 -name '*.yaml' -delete").globs, [], "find 的缺口由自己那条承担");
+  // 最后一个就是 1 → 仍是 scoped
+  assert.deepEqual(scan("find . -maxdepth 3 -maxdepth 1 -name '*.tmp' -delete").targets, []);
+  assert.deepEqual(scan("find . -maxdepth 01 -name '*.yaml' -delete").targets.map((t) => t.raw), ["."],
+    "-maxdepth 01 不是那个词：不放宽");
+
+  // ② `.env.` 前缀保护从模式侧也可见：按可能落到的受保护名判
+  assert.deepEqual(scan('find . -maxdepth 1 -name ".env.*" -delete').targets.map((t) => [t.verb, t.raw, t.path]), [
+    ["find", "./.env.*", join(ws, ".env")],
+  ]);
+  assert.deepEqual(scan('find . -maxdepth 1 -name "*.local" -delete').targets.map((t) => t.path), [join(ws, ".env.local")]);
+  assert.deepEqual(scan('find . -maxdepth 1 -name "[.]env.local" -delete').targets.map((t) => t.path), [join(ws, ".env.local")]);
+  assert.deepEqual(scan('find . -maxdepth 1 -name "?env.local" -delete').targets.map((t) => t.path), [join(ws, ".env.local")]);
+  assert.deepEqual(scan('find . -maxdepth 1 -iname "*.PRODUCTION" -delete').targets.map((t) => t.path), [join(ws, ".env.production")]);
+  assert.deepEqual(scan("rm -f ./.env.*").targets.map((t) => [t.verb, t.raw, t.path, t.glob]), [
+    ["rm", "./.env.*", join(ws, ".env"), true],
+  ], "与 find 同一条读法：rm 也是受保护目标");
+  // 普通清理不受影响
+  assert.deepEqual(scan("rm -f *.log").targets, []);
+  assert.deepEqual(scan('find . -maxdepth 1 -name "*.tmp" -delete').targets, []);
+  assert.deepEqual(scan("rm -rf build/*").targets.map((t) => [t.path, t.matchesAll]), [[join(ws, "build"), true]]);
+});
+
 test("#127 逗号拆分认引号：引号里是一个路径，引号外的顶层逗号才拆", () => {
   const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
   // 引号内的逗号是文件名字符：`'logs,node_modules'` 是一个目标，不再被拆开误拒

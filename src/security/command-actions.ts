@@ -401,8 +401,9 @@ const FIND_PATH_PREDICATES = new Set(["-path", "-ipath", "-wholename", "-iwholen
  * describes what `-delete` removes when the selection is confined to the start
  * directory's own entries AND the expression is a plain conjunction:
  *
- *  - `scoped`: `-maxdepth 1` and no structure → `<start>/<pattern>` IS the delete
- *    set (`find . -maxdepth 1 -name '*.tmp' -delete` ↔ `rm -f ./*.tmp`).
+ *  - `scoped`: the LAST `-maxdepth` is 1 and there is no structure →
+ *    `<start>/<pattern>` IS the delete set (`find . -maxdepth 1 -name '*.tmp'
+ *    -delete` ↔ `rm -f ./*.tmp`).
  *  - `wide`: plain conjunction that can reach any depth — the pattern is a filter
  *    over the whole subtree, and `-delete` walks `node_modules`, `.git`,
  *    `.orbloop` with it.
@@ -414,17 +415,23 @@ const FIND_PATH_PREDICATES = new Set(["-path", "-ipath", "-wholename", "-iwholen
  */
 function findSelection(args: string[]): "scoped" | "wide" | "opaque" {
   const words = findExpressionWords(args);
-  let maxDepthOne = false;
+  // The LAST `-maxdepth` is the one find obeys — an earlier one is simply
+  // overridden, it does not confine anything (PR #130 review). `find . -maxdepth
+  // 1 -maxdepth 3 -name '*.yaml' -delete` reaches depth 3 and removed
+  // `.git/config.yaml` / `.orbloop/config.yaml` while the first value read as
+  // "one level"; `… -delete -maxdepth 5` is the same word in another order.
+  let lastMaxDepth: string | null = null;
   let opaque = false;
   for (let i = 0; i < words.length; i++) {
     const word = findWord(words[i]);
     if (FIND_COMPLEX_WORDS.has(word) || FIND_PATH_PREDICATES.has(word)) opaque = true;
     if (word !== "-maxdepth") continue;
-    if (words[i + 1] === "1") maxDepthOne = true;
+    lastMaxDepth = words[i + 1] ?? null;
     i++; // the value is not a predicate of its own
   }
   if (opaque) return "opaque";
-  return maxDepthOne ? "scoped" : "wide";
+  // `-maxdepth 01` is 1 to find but not the word `1`: it stays wide (fail closed).
+  return lastMaxDepth === "1" ? "scoped" : "wide";
 }
 
 /** A pattern nobody can read statically (`-name "$PAT"`): it is reported as an
@@ -610,6 +617,41 @@ function matchesEveryEntry(segment: string): boolean {
  *  dependency segments `deleteVerdict()` refuses. */
 const GLOB_GUARDED_NAMES: readonly string[] = [...new Set([...PROTECTED_WRITE_SEGMENTS, ...PROTECTED_DELETE_SEGMENTS])];
 
+/** The `.env.<environment>` names `PROTECTED_WRITE_PREFIXES` protects, as names a
+ *  wildcard can land on (PR #130 review). `deleteVerdict()` protects the whole
+ *  prefix family — every segment starting with `.env.` — so reading a wildcard
+ *  against the bare `.env` alone let `.env.*`, `*.local`, `[.]env.local`,
+ *  `?env.local` and `-iname '*.PRODUCTION'` through while they delete
+ *  `.env.local` / `.env.production`. Same shared read as #112, so `rm -f
+ *  ./.env.*` and `find … -name '.env.*' -delete` close together. Ordinary
+ *  cleanups (`*.tmp`, `*.log`, `*.json`, `build/*`) land on none of these. */
+const GLOB_PREFIX_GUARDED_NAMES: readonly string[] = PROTECTED_WRITE_PREFIXES.flatMap((prefix) =>
+  ["local", "development", "dev", "production", "prod", "test", "testing", "staging", "preview", "ci",
+    "example", "sample", "template", "vault", "secret", "secrets", "backup"].map((suffix) => prefix + suffix),
+);
+
+/** The guarded name a LITERAL segment resolves to: exactly a guarded name, or a
+ *  name under a protected prefix (`.env.local` → `.env`) — the same two rules
+ *  `deleteVerdict()` applies. Shared by the literal branch of `guardedNameFor()`
+ *  and by the literal head of a wildcard segment. */
+function literalGuardedName(segment: string): string | null {
+  const lower = segment.toLowerCase();
+  if (GLOB_GUARDED_NAMES.includes(lower)) return lower;
+  for (const prefix of PROTECTED_WRITE_PREFIXES) {
+    if (!lower.startsWith(prefix)) continue;
+    const owner = GLOB_GUARDED_NAMES.find((name) => prefix.startsWith(name));
+    if (owner) return owner;
+  }
+  return null;
+}
+
+/** The literal words a glob segment starts with, before its first wildcard
+ *  (`.env.*` → `.env.`; `*.local` → nothing). */
+function globLiteralHead(segment: string): string {
+  const idx = segment.search(WILDCARD);
+  return idx < 0 ? segment : segment.slice(0, idx);
+}
+
 /** One path segment as a regex: `*` → any run, `?` → one char, `[a-z]` → class.
  *  Segments carry no `/`, so `*` can never cross a directory boundary. */
 function segmentGlobRegExp(glob: string): RegExp {
@@ -636,24 +678,23 @@ function segmentGlobRegExp(glob: string): RegExp {
  *  `[a-z]*` all resolve to `node_modules`, `.env*` to `.env` — instead of being
  *  read by its literal head only (issue #112 review). A segment that matches
  *  every entry (`*`, `.*`, `*.*`) says nothing about which name it lands on and
- *  is left to the caller's directory rule. */
+ *  is left to the caller's directory rule.
+ *
+ *  The prefix family is checked from the pattern side too (#130 review): a
+ *  wildcard whose literal head already sits in a protected prefix (`.env.*`)
+ *  names that family whatever its tail is, and one with no literal head at all
+ *  (`*.local`, `[.]env.local`, `?env.local`) can still land on a real
+ *  `.env.<environment>` name, so those are matched as well. Fail closed: a
+ *  pattern that lands on a protected name is refused. */
 function guardedNameFor(segment: string): string | null {
   if (!segment) return null;
-  if (!WILDCARD.test(segment)) {
-    // Literal segment: exactly a guarded name, or its protected prefix form
-    // (`.env.local`), the same two rules `deleteVerdict()` applies.
-    const lower = segment.toLowerCase();
-    if (GLOB_GUARDED_NAMES.includes(lower)) return lower;
-    for (const prefix of PROTECTED_WRITE_PREFIXES) {
-      if (!lower.startsWith(prefix)) continue;
-      const owner = GLOB_GUARDED_NAMES.find((name) => prefix.startsWith(name));
-      if (owner) return owner;
-    }
-    return null;
-  }
+  if (!WILDCARD.test(segment)) return literalGuardedName(segment);
   if (matchesEveryEntry(segment)) return null;
+  const head = literalGuardedName(globLiteralHead(segment));
+  if (head) return head;
   const re = segmentGlobRegExp(segment);
   for (const name of GLOB_GUARDED_NAMES) if (re.test(name)) return name;
+  for (const name of GLOB_PREFIX_GUARDED_NAMES) if (re.test(name)) return name;
   return null;
 }
 

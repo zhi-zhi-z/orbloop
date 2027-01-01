@@ -529,8 +529,9 @@ same rules the file tools use. Refused: system paths, .git/.orbloop/.claude/.env
 ~/.ssh, out-of-workspace targets, and \`rm -rf node_modules\` / deleting the workspace
 root (use the rm tool for those — it asks for one separate confirmation). Ordinary
 subdirectories (dist/, build/, tmp/) are still yours to delete. A \`find\` delete is
-judged on what it acts on: its start directory, or — only when the expression has
-\`-maxdepth 1\` and is a plain conjunction — \`<start>/<pattern>\`, so \`find .
+judged on what it acts on: its start directory, or — only when the expression's
+LAST \`-maxdepth\` is 1 and the expression is a plain conjunction —
+\`<start>/<pattern>\`, so \`find .
 -maxdepth 1 -name '.env*' -delete\` is refused like \`rm -f ./.env*\` while \`find .
 -maxdepth 1 -name '*.tmp' -delete\` is allowed like \`rm -f ./*.tmp\`. \`-name\`
 matches a basename at ANY depth, so \`find . -name '*.tmp' -delete\` (no
