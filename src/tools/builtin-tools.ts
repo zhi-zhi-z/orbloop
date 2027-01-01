@@ -534,11 +534,13 @@ LAST \`-maxdepth\` is 1 and the expression is a plain conjunction —
 \`<start>/<pattern>\`, so \`find .
 -maxdepth 1 -name '.env*' -delete\` is refused like \`rm -f ./.env*\`. A delete
 WILDCARD that can reach a \`.env.\`-prefixed name needs one separate confirmation
-instead: \`find . -maxdepth 1 -name '*.tmp' -delete\` (and \`'*.bak'\`, \`'*.old'\`,
-\`-name '*'\`) can delete \`.env.tmp\` because \`find -name\` matches dot-files, and
+instead: \`find . -maxdepth 1 -name '*.tmp' -delete\` (and \`'*.bak'\`, \`'*.old'\`) can
+delete \`.env.tmp\` because \`find -name\` matches dot-files, and
 so do \`Remove-Item -Force *.bak\` / \`cmd /c del /s *.bak\`. Bash's \`*\` does NOT
 match a leading dot, so \`rm -f *.tmp\` stays allowed, and so do patterns that
-cannot reach \`.env.\` (\`find . -maxdepth 1 -name 'report-*' -delete\`). \`-name\`
+cannot reach \`.env.\` (\`find . -maxdepth 1 -name 'report-*' -delete\`). \`-name '*'\`
+is a release-all pattern, not a narrowed cleanup: it is judged at the workspace
+root and refused. \`-name\`
 matches a basename at ANY depth, so \`find . -name '*.tmp' -delete\` (no
 \`-maxdepth 1\`) is judged at the workspace root and refused; negation (\`! -name\`),
 \`-o\`/\`-prune\`, \`-path\`/\`-regex\`-style predicates and arguments of an \`-exec\`

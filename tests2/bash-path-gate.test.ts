@@ -916,6 +916,11 @@ test("#130 口径 C 三档：need approval / deny / allow", () => {
     assert.match(v.deny!, /protected workspace metadata \(\.env/, `${cmd} 仍是硬拒：${v.deny}`);
     assert.doesNotMatch(v.deny!, /需要单独确认/, `${cmd} 不许因口径 C 降级成 needs-approval`);
   }
+  // `-name '*'` 是放开型模式（matchesAll），不属于「需确认」那档：判到工作区根
+  const releaseAll = judgeBashCommand("find . -maxdepth 1 -name '*' -delete", ws);
+  assert.ok(releaseAll.deny, "`-name '*'` 必须拒");
+  assert.match(releaseAll.deny!, /工作区根/, String(releaseAll.deny));
+  assert.doesNotMatch(releaseAll.deny!, /需要单独确认/, "`-name '*'` 是硬拒，不是 needs-approval");
   // ③ 仍放行：bash 的 `*` 不匹配点文件；`report-*` 碰不到 `.env.`
   for (const cmd of [
     "rm -f *.tmp",
