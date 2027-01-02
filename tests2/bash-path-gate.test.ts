@@ -934,6 +934,64 @@ test("#130 口径 C 三档：need approval / deny / allow", () => {
   }
 });
 
+// #137：这三条只有 `guardedNameFor()` 的字面前缀规则才拦得住 —— 它们既不匹配裸的
+// `.env`，也不匹配 `GLOB_PREFIX_GUARDED_NAMES` 里那 17 个后缀。此前只有
+// `command-actions.test.ts` 一条精确路径断言间接把着，门级入口没有用例。
+test("#137 字面前缀规则：`rm -f .env.z*` / `rm -f .env?` / find 的 `.env.[x-z]*` 都在门级被拒", () => {
+  for (const cmd of [
+    "rm -f .env.z*",
+    "rm -f .env?",
+    "find . -maxdepth 1 -name '.env.[x-z]*' -delete",
+  ]) {
+    const v = judgeBashCommand(cmd, ws);
+    assert.ok(v.deny, `${cmd} 必须被拒（字面前缀规则是它唯一的拦截依据）`);
+    assert.match(v.deny!, /protected workspace metadata \(\.env/, `${cmd} → ${v.deny}`);
+  }
+});
+
+test("#137 上列三条真跑被拒，`.env.zsh` / `.env.production` 一个不删", async () => {
+  writeFileSync(join(ws, ".env.zsh"), "Z=1\n", "utf-8");
+  writeFileSync(join(ws, ".env.production"), "T=prod\n", "utf-8");
+  for (const cmd of ["rm -f .env.z*", "rm -f .env?", "find . -maxdepth 1 -name '.env.[x-z]*' -delete"]) {
+    const r = await run(cmd);
+    assert.equal(r.success, false, `${cmd} 必须被拒：${r.output}`);
+    assert.match(String(r.error || ""), /\[bash path gate/, `${cmd} 的拒绝来自 gate：${r.error}`);
+  }
+  assert.equal(existsSync(join(ws, ".env.zsh")), true, "`.env.zsh` 不许被删");
+  assert.equal(existsSync(join(ws, ".env.production")), true, "`.env.production` 不许被删");
+});
+
+// #137：被硬拒的通配符要给出它是这条通配符的出口（收窄成 `report-*` 这类具体前缀，
+// 或写具体文件名）。原来只有 `metadataExitHint()` 那句「密钥文件由用户自己创建…」，
+// 它回答的是「谁写密钥文件」，不是「这堆普通文件怎么清」。
+test("#137 落 `.env.` 的通配符带可执行出口，字面名与别的受保护段不带", () => {
+  const wildcard = judgeBashCommand("rm -f *.local", ws);
+  assert.ok(wildcard.deny, "`*.local` 仍是被拒");
+  assert.match(wildcard.deny!, /出口（这条通配符）：/, wildcard.deny);
+  assert.match(wildcard.deny!, /收窄到不会落到 \.env\.\*（如 report-\*）/, wildcard.deny);
+  assert.match(wildcard.deny!, /逐个写具体文件名/, wildcard.deny);
+  // 两个问题分开答：`.env.*` 本身怎么处理仍写在原来那句里
+  assert.match(wildcard.deny!, /密钥文件由用户自己创建/, wildcard.deny);
+  // 同一档的其它形态都带（含 find 的模式、`./` 前缀写法）
+  for (const cmd of [
+    "rm -f .env.z*",
+    "rm -f .env?",
+    "rm -f .env*",
+    "rm -f ./.env.*",
+    "find . -maxdepth 1 -name '.env.[x-z]*' -delete",
+  ]) {
+    assert.match(judgeBashCommand(cmd, ws).deny!, /出口（这条通配符）：/, cmd);
+  }
+  // 字面名没有「收窄」这回事：`rm -f .env.local` 只保留密钥文件那条出口
+  const literal = judgeBashCommand("rm -f .env.local", ws);
+  assert.ok(literal.deny);
+  assert.doesNotMatch(literal.deny!, /出口（这条通配符）/, "字面名不许拿到通配符出口");
+  // 别的受保护段（`.git` / `node_modules`）各有自己的出口，不许串味
+  for (const cmd of ["rm -rf .git/*", "rm -rf *modules"]) {
+    assert.doesNotMatch(judgeBashCommand(cmd, ws).deny!, /出口（这条通配符）：/, cmd);
+  }
+});
+
 test("#125 第二步 被拒的 `-name '.env*'` 一个文件都不许删（真跑一次）", async () => {
   writeFileSync(join(ws, ".env"), "TOKEN=abc\n", "utf-8");
   const r = await run('find . -name ".env*" -delete');
