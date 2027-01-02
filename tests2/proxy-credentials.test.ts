@@ -87,6 +87,27 @@ test("stripProxyCredentials keeps scheme/host/port and drops only the userinfo",
   assert.equal(stripProxyCredentials(withAtInPath), withAtInPath);
   // Idempotent: scrubbing twice equals scrubbing once.
   assert.equal(stripProxyCredentials(stripProxyCredentials(AUTHED)), STRIPPED);
+  // A password with raw `@` (not percent-encoded) must still be fully removed —
+  // the old fixed 8-pass loop left `http://i@host:8080` behind.
+  assert.equal(stripProxyCredentials("http://a@b@c@d@e@f@g@h@i@host:8080"), "http://host:8080");
+});
+
+test("a quoted *_PROXY value is still scrubbed, and keeps its quotes", () => {
+  // `cmd /c set HTTPS_PROXY="http://u:p@h"` stores the quotes in the value;
+  // launchers and some .env loaders do the same. Those values used to sail
+  // through untouched — the credential reached every child process.
+  const quoted = `"${AUTHED}"`;
+  const singleQuoted = `'${AUTHED}'`;
+  const padded = `  "${AUTHED}"  `;
+  for (const value of [quoted, singleQuoted, padded]) {
+    const out = scrubProxyEnv({ HTTPS_PROXY: value }).HTTPS_PROXY as string;
+    assert.ok(!leaks(out), `quoted proxy value still carries the credential: ${out}`);
+    assert.ok(out.includes(HOSTPORT), `quoted proxy value lost the address: ${out}`);
+    // Shape preserved: same quote character, same padding.
+    assert.equal(out, value.replace(AUTHED, STRIPPED));
+  }
+  // A quoted token inside a NO_PROXY list is handled per token too.
+  assert.equal(stripProxyCredentials(`localhost,"${AUTHED}"`), `localhost,"${STRIPPED}"`);
 });
 
 test("scrubProxyEnv covers every *_PROXY spelling and leaves everything else alone", () => {
@@ -118,6 +139,9 @@ test("scrubProxyEnv covers every *_PROXY spelling and leaves everything else alo
   }
   // The caller's object is never mutated (every spawn site keeps `process.env`).
   assert.equal(base.HTTPS_PROXY, AUTHED);
+  // A proxy variable that is set but empty / absent stays as it was.
+  assert.equal(scrubProxyEnv({ HTTPS_PROXY: undefined }).HTTPS_PROXY, undefined);
+  assert.equal(scrubProxyEnv({}).HTTPS_PROXY, undefined);
 });
 
 // ---------------------------------------------------------------------------
@@ -249,6 +273,36 @@ test("the transcript file on disk is written without the credential", () => {
   for (const line of lines) JSON.parse(line);
 });
 
+test("text redaction never crosses a JSON field boundary or eats prose", () => {
+  // The first regex version could not stop at a closing quote: `scheme://` in
+  // one field plus an `@` in a later field matched, so a TOOL_CALL argument was
+  // rewritten and the field after it deleted. resume replays TOOL_CALL.args, so
+  // that corruption reached the model.
+  const toolCall = JSON.stringify({ url: "https://example.com", packageName: "@scope/x" });
+  assert.equal(redactProxyCredentials(toolCall), toolCall, "a JSON line with no credential must be byte-identical");
+  assert.equal(redactProxyCredentials('{"pkg":"@types/node","u":"https://example.com"}'), '{"pkg":"@types/node","u":"https://example.com"}');
+
+  const tPath = join(dir, "tool-call.jsonl");
+  const w = new TranscriptWriter(tPath);
+  try {
+    w.append({
+      eventId: "e3", type: "TOOL_CALL", timestamp: 3, sessionId: "s", causalChainId: "c",
+      payload: { toolName: "read", args: { url: "https://example.com", packageName: "@types/node" } },
+    } as any);
+  } finally {
+    w.close();
+  }
+  const parsed = JSON.parse(readFileSync(tPath, "utf-8").trim());
+  assert.deepEqual(parsed.payload.args, { url: "https://example.com", packageName: "@types/node" }, "tool-call args survive the transcript roundtrip");
+
+  // Same rule for prose: no space, no slash, and an `@` later in the sentence.
+  const prose = "请打开https://example.com确认a@b";
+  assert.equal(redactProxyCredentials(prose), prose, "CJK prose must not be swallowed");
+  assert.equal(redactProxyCredentials("https://example.com,user@host"), "https://example.com,user@host");
+  // A bare `user@host` is a user name, not a credential: keep it readable.
+  assert.equal(redactProxyCredentials("https://git@github.com/o/r"), "https://git@github.com/o/r");
+});
+
 test("the ui log persists `***@host:port` for proxy URLs", () => {
   assert.equal(redactUiLogText(`HTTPS_PROXY=${AUTHED}`), `HTTPS_PROXY=${REDACTED}`);
   assert.equal(redactUiLogText(`socks5://${USER}:${PW}@socks.local:1080`), "socks5://***@socks.local:1080");
@@ -259,11 +313,17 @@ test("the ui log persists `***@host:port` for proxy URLs", () => {
   assert.ok(out.includes("***@proxy.local:8080"));
 });
 
-test("redactSecrets covers proxy schemes other than http(s)", () => {
+test("redactSecrets uses one URL placeholder for every scheme", () => {
   const out = redactSecrets(`all_proxy=socks5://${USER}:${PW}@socks.local:1080\nhttps_proxy=${AUTHED}\nnormal: keep`);
   assert.ok(!leaks(out), `credential leaked through redactSecrets:\n${out}`);
   assert.ok(out.includes("socks5://***@socks.local:1080"));
+  // http(s) resolves to the same fixed-length placeholder as every other scheme
+  // (the older `[REDACTED]:[REDACTED]@` form is gone — one rule, one shape).
+  assert.ok(out.includes("http://***@proxy.local:8080"), out);
+  assert.ok(!out.includes("[REDACTED]:[REDACTED]@"), "no second placeholder form");
   assert.ok(out.includes("normal: keep"));
+  // A URL with only a user name is not a credential and stays readable.
+  assert.ok(redactSecrets("see https://git@github.com/o/r").includes("https://git@github.com/o/r"));
 });
 
 test("redactProxyCredentials is usable on plain text and idempotent", () => {

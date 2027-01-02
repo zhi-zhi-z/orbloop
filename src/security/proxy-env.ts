@@ -50,18 +50,28 @@ function isProxyEnvName(name: string): boolean {
  */
 const LEADING_USERINFO = /^(\s*)([A-Za-z][A-Za-z0-9+.-]*:\/\/)?[^/@\s]*@/;
 
-/** One token, `user:pass@` removed. Repeated so `a@b@host` cannot leave a tail. */
+/**
+ * One token, `user:pass@` removed, quote/padding shape preserved.
+ *
+ * Windows `cmd /c set HTTPS_PROXY="http://u:p@h:8080"` stores the quotes IN the
+ * value, and launchers / some .env loaders do the same. Without unwrapping, the
+ * leading `"` stops the userinfo match and the credential would sail through.
+ */
 function stripOneToken(token: string): string {
-  let out = token;
-  // Bounded: each pass removes at least one `@`, and a proxy value never holds
-  // more than a handful (an extra one is either an unescaped password char or
-  // not a proxy URL at all).
-  for (let pass = 0; pass < 8 && out.includes("@"); pass++) {
+  const quoted = /^(\s*)(["'])([\s\S]*)\2(\s*)$/.exec(token);
+  const lead = quoted ? quoted[1] : "";
+  const quote = quoted ? quoted[2] : "";
+  const trail = quoted ? quoted[4] : "";
+  let out = quoted ? quoted[3] : token;
+  // Loop until nothing leads the value any more: `http://a@b@host` needs two
+  // passes, and a password with a raw `@` can need more. Termination is
+  // guaranteed — every pass that matches removes at least the `@`.
+  while (out.includes("@")) {
     const next = out.replace(LEADING_USERINFO, (_m, space: string, scheme?: string) => `${space}${scheme ?? ""}`);
     if (next === out) break;
     out = next;
   }
-  return out;
+  return `${lead}${quote}${out}${quote}${trail}`;
 }
 
 /**
@@ -93,8 +103,23 @@ export function scrubProxyEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Proc
   return out;
 }
 
-/** `scheme://` immediately followed by any userinfo. */
-const TEXT_USERINFO = /\b([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/@]*@/g;
+/**
+ * Characters a URL userinfo may contain (RFC 3986), MINUS everything that also
+ * delimits JSON, prose and shell words: no `"` `'` `,` `\` `{` `}` `[` `]`
+ * `<` `>`. Without that, a line such as
+ * `{"url":"https://example.com","pkg":"@scope/x"}` would match from `https://`
+ * across the closing quote and comma into the NEXT field's `@`, rewriting
+ * `url` and deleting `pkg` — text redaction must never change what was said.
+ */
+const CRED_CHARS = "[A-Za-z0-9._~%!$&()*+;=-]";
+
+/**
+ * `scheme://user:password@` in text. The `:` is required: a bare `user@host` is
+ * a user name rather than a secret, so `https://git@github.com/...` in tool
+ * output stays readable. Percent-encode anything outside CRED_CHARS inside a
+ * credential, as a URL client requires anyway.
+ */
+const TEXT_USERINFO = new RegExp(`\\b([A-Za-z][A-Za-z0-9+.-]*:\\/\\/)(?:${CRED_CHARS}+:${CRED_CHARS}*)@`, "g");
 
 /**
  * Redact credentials from proxy URLs inside text that leaves the process: error

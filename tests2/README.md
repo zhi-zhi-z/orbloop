@@ -1,6 +1,6 @@
 ﻿# tests2 — 运行时不变量的回归层
 
-> 2027-01-02 状态：`tests2` **1011 条：1011 通过 / 0 跳过 / 0 失败**；
+> 2027-01-02 状态：`tests2` **1013 条：1013 通过 / 0 跳过 / 0 失败**；
 > `tests/` **15/15 通过**；`desktop/tests` **10/10 通过**（8 条真实 engine 子进程 + 2 条静态 spec/renderer 检查）；`tsc --noEmit` 通过；`test:soak` 通过；`npm run test:coverage`（含 per-module gates + raw CJS/ESM guard）与 `npm run test:mutation` 通过；验收标准见 [../docs/stability-acceptance-2026-12-26.md](../docs/stability-acceptance-2026-12-26.md)。
 
 ## 为什么这样组织
@@ -175,7 +175,7 @@
 | `shell-harness-registry.test.ts` | 🟢 | v1.25.13：注册表探针（可注入 platform/sysRoot/existsFile/exec）——缺键（`status:1`、无 `code`）标 `expected` 后**不产生 stderr** 但仍进诊断；超时/非 ENOENT 真异常照常上报；`InstallPath` 解析去重、非 win32 与缺 `reg.exe` 短路 |
 | `instance-identity.test.ts` | 🟢 | v1.25.13：实例名优先级 env → `coordination.name` → 固定默认 `orbloop`（**不再**取会话 ID 前 8 位＝当天日期）；metrics 快照兜底名同一规则，显式实例名原样发布 |
 | `secret-redaction-breadth.test.ts` | 🟢 | v1.16.0：PEM/AWS/GitHub/Slack/Google/Stripe/npm/JWT/Basic/URL creds/JSON 密钥键脱敏；正常配置不误伤；read 工具集成 |
-| `proxy-credentials.test.ts` | 🟢 | 代理凭据（`HTTPS_PROXY=http://user:pass@host:port`）不进子进程、不留文案：`stripProxyCredentials` 抽取（http/socks5/无 scheme/`NO_PROXY` 列表/路径里的 `@` 不误伤/幂等）；`scrubProxyEnv` 覆盖大小写与任意 `*_PROXY` 后缀、其它变量逐字节不变、不改入参；**真子进程**断言（`orbloop:bash` 里 `process.env.HTTPS_PROXY`、MCP stdio server 自报 env）只拿到 `scheme://host:port`；错误文案（`原文：`/`当前接口地址：`）、`SYSTEM_ERROR`/聊天/记忆事实、transcript 落盘 JSONL、ui-log（含跨块切分）全部是 `***@host:port`；`redactSecrets` 覆盖 `socks5://` |
+| `proxy-credentials.test.ts` | 🟢 | 代理凭据（`HTTPS_PROXY=http://user:pass@host:port`）不进子进程、不留文案：`stripProxyCredentials` 抽取（http/socks5/无 scheme/**带引号**/`NO_PROXY` 列表/路径里的 `@` 不误伤/多 `@` 循环剥净/幂等）；`scrubProxyEnv` 覆盖大小写与任意 `*_PROXY` 后缀、其它变量逐字节不变、不改入参；**真子进程**断言（`orbloop:bash` 里 `process.env.HTTPS_PROXY`、MCP stdio server 自报 env）只拿到 `scheme://host:port`；错误文案（`原文：`/`当前接口地址：`）、`SYSTEM_ERROR`/聊天/记忆事实、transcript 落盘 JSONL、ui-log（含跨块切分）全部是 `***@host:port`；文本侧不跨 JSON 字段边界、不吃中文无空格散文（`redactProxyCredentials` 要求 userinfo 里有 `:`）；`redactSecrets` 统一一个占位符并覆盖 `socks5://` |
 | `wechat-shared-e2e.test.ts` | 🟢 | v1.17.0：真实 bootstrap + 本地 SSE stub 的 WeChat E2E；schema 无 bash 且 marker 未写；allowed read 经 ToolBatch；真实 transcript |
 | `worker-tool-policy.test.ts` | 🟢 | v1.17.0：worker schema 排除 dangerous write/edit/bash/rm 与 coordination 工具 |
 | `command-actions.test.ts` | 🟢 | v1.18.0：递归删除路径判定（workspace/allowed=caution；home/outside/system/敏感/未解析=dangerous）；wrappers/cd/find/xargs；cwd 敏感；写意图 skip/scan 表；v1.24.1：`mv`/`Move-Item`/`ren`/`Rename-Item`/`git mv` 强制 before-after、`git checkout` 等可删除 git 写操作；#112：`scanDeleteTargets()` 共用抽取（通配符前缀、`git clean` 目标、非递归删除也抽取，运行时目标只报未验证） |
@@ -332,7 +332,7 @@ npx tsx tests2/smoke-multi.ts
 
 ## 当前状态与已知跳过
 
-- `tests2`：Windows **1011 / 1011 pass / 0 skip / 0 fail**（2027-01-02 本机实测；含新增 `proxy-credentials` 11 条）；Linux 由 CI job 实测（v1.25.12 基线为 676/679 pass + 3 条平台条件跳过：2 条 Windows-only console、1 条 system layer path 为 `/etc`；v1.25.13 / v1.25.14 / v1.25.15 / #99 新增用例全部跨平台，无 Windows-only 断言）。
+- `tests2`：Windows **1013 / 1013 pass / 0 skip / 0 fail**（2027-01-02 本机实测；含新增 `proxy-credentials` 13 条）；Linux 由 CI job 实测（v1.25.12 基线为 676/679 pass + 3 条平台条件跳过：2 条 Windows-only console、1 条 system layer path 为 `/etc`；v1.25.13 / v1.25.14 / v1.25.15 / #99 新增用例全部跨平台，无 Windows-only 断言）。
 - `desktop/tests`：**10 / 10 pass**（8 条真实 engine 子进程 + 2 条静态检查；不进入 `tests2`/c8 计数；CI Windows+Linux 跑 `npm run test:desktop`，Electron GUI 不跑）。
 - `tests`：**15 / 15 pass**（删除 `tests/assembler.test.ts` 后）。
 - `test:soak`：默认 120 轮 + 20 个 3 成员 group cycles（=60 turns）通过；实测 loop 20/60/120/500 轮、group 5/20 cycles（CI 60+20 cycles、nightly 500+50 cycles）；120 轮含 transcript 822 行/318KB 且 resume 480 msgs；500 轮下 history 26k chars、heap +10.9MB、audit 300/300。

@@ -31,11 +31,10 @@ export function redactSecrets(s: string): string {
   out = out.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[REDACTED JWT]");
   out = out.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/gi, "Bearer [REDACTED]");
   out = out.replace(/\bBasic\s+[A-Za-z0-9+/=]{12,}/gi, "Basic [REDACTED]");
-  // Credentials embedded in URLs (https://user:pass@host).
-  out = out.replace(/\b(https?:\/\/)[^/\s:@]+:[^@\s/]+@/gi, "$1[REDACTED]:[REDACTED]@");
-  // Any other scheme with userinfo — proxy URLs are not necessarily HTTP
-  // (`socks5://user:pass@host:port` out of *_PROXY). Same fixed-length
-  // placeholder as the proxy-env rule, so the value and its length are gone.
+  // Credentials embedded in URLs (`https://user:pass@host`, and any other
+  // scheme — a proxy URL from *_PROXY is not necessarily HTTP). One rule, one
+  // fixed-length placeholder (`https://***@host:port`), so the value and its
+  // length are both gone; see security/proxy-env.ts.
   out = redactProxyCredentials(out);
   return out;
 }
