@@ -557,8 +557,12 @@ REPORTED, never refused — \`git restore <path>\` (unless only \`--staged\`/\`-
 \`git --no-pager reset --hard\`) each get one line saying the uncommitted changes will
 be discarded. The before/after snapshot is VISIBILITY, a file-change record: it keeps
 stat + the file list, not content, so it cannot restore a file. \`git rm\` without
-\`--cached\` goes to the same delete rules as \`rm\` — a pathspec that lands on the
-workspace root is refused, a specific path is allowed. \`git rm --cached\`,
+\`--cached\` goes to the same delete rules as \`rm\` — its pathspecs are read with the
+same wildcard prefix and guarded-name logic, so \`git rm -r ./*\`, \`git rm -r '*'\`
+and \`git rm -r '*.ts'\` are judged at the workspace root and refused (a git pathspec
+wildcard also crosses directories), while a specific path is allowed.
+\`git rm --pathspec-from-file\` names no target on the command line and is reported
+as an unverified delete. \`git rm --cached\`,
 \`git restore --staged\`, \`git reset --mixed\`/\`--soft\`, a plain \`git switch\` and
 \`git status\` get no line.`,
     parameters: [

@@ -964,6 +964,15 @@ interface DeleteSpec {
   label: string;
   /** Operands are PowerShell's: expressions/arrays rather than a plain path list. */
   powerShell?: boolean;
+  /** The operand list lives in a FILE (`git rm --pathspec-from-file`): the command
+   *  line names no target, so the gate says "unverified" and names the option
+   *  instead of reporting "0 targets, 0 gaps" (#138 review). */
+  operandsInFile?: string;
+  /** This command's wildcards cross directory boundaries (a git pathspec's `*`
+   *  matches `/` too), so one pattern segment is NOT "this directory's own
+   *  entries" — the narrowed-glob allowance at the workspace root must not apply
+   *  (`git rm '*.ts'` deletes `src/deep.ts` as well, #138 review). */
+  globCrossesDirectories?: boolean;
 }
 
 /** Whether this delete verb's wildcards reach dot-files (口径 C). `find -name`
@@ -974,6 +983,10 @@ interface DeleteSpec {
  *  needs one confirmation. */
 function envDotNameMatchesDotFiles(spec: DeleteSpec): boolean {
   if (spec.label === "find") return true;
+  // A git pathspec wildcard matches dot-files too: `git rm -n '*.tmp'` lists
+  // `.env.tmp` and `sub/.env.tmp` (#138 review, measured), so the same
+  // confirmation `find -name '*.tmp' -delete` needs applies here.
+  if (spec.label === "git rm") return true;
   if (spec.powerShell === true) return true;
   return spec.label === "del" || spec.label === "erase" || spec.label === "rd" || spec.label === "rmdir";
 }
@@ -989,6 +1002,8 @@ function deleteSpecFor(
   let targets: string[] = [];
   let unresolvedOperands = false;
   let label = v;
+  let operandsInFile: string | undefined;
+  let globCrossesDirectories = false;
   if (v === "rm" || v === "unlink") {
     recursive = hasFlag(args, (t) => t === "--recursive" || /^-[^-]*[rR]/.test(t));
     targets = nonFlags(args);
@@ -1028,21 +1043,56 @@ function deleteSpecFor(
     // `git clean` deletes untracked files: without a pathspec the target is the
     // effective cwd (issue #112). `-n` is a dry run, and git itself refuses to
     // clean without a force flag, so neither is a delete here.
-    const { sub, rest } = gitSubcommandArgs(args);
-    if (sub !== "clean") return null;
-    const cleanArgs = rest.slice(1);
-    if (cleanArgs.some((a) => a === "--dry-run" || /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a))) return null;
-    // `-e <pattern>` is an exclude filter, not a pathspec.
-    const pathspecs = nonFlags(cleanArgs, 0, { skipValues: new Set(["-e", "--exclude"]) });
-    const forced = cleanArgs.some((a) => a === "--force" || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(a));
-    if (pathspecs.length === 0 && !forced) return null;
-    // `git -C <dir>` moves the directory clean works in: name it instead of
-    // assuming the command's own cwd.
-    const ci = args.indexOf("-C");
-    const workDir = ci >= 0 && args[ci + 1] ? `${args[ci + 1].replace(/[\\/]+$/, "")}/.` : ".";
-    recursive = true;
-    targets = pathspecs.length > 0 ? pathspecs : [workDir];
-    label = "git clean";
+    const { sub, rest, dir } = gitSubcommandArgs(args);
+    const subArgs = rest.slice(1);
+    if (sub === "clean") {
+      if (subArgs.some((a) => a === "--dry-run" || /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a))) return null;
+      // `-e <pattern>` is an exclude filter, not a pathspec.
+      const pathspecs = nonFlags(subArgs, 0, { skipValues: new Set(["-e", "--exclude"]) });
+      const forced = subArgs.some((a) => a === "--force" || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(a));
+      if (pathspecs.length === 0 && !forced) return null;
+      // `git -C <dir>` moves the directory clean works in: name it instead of
+      // assuming the command's own cwd. The directory is the ACCUMULATED one
+      // (`git -C a -C b clean` works in `a/b`, #138 review).
+      const workDir = dir ? `${dir.replace(/[\\/]+$/, "")}/.` : ".";
+      recursive = true;
+      targets = pathspecs.length > 0 ? pathspecs : [workDir];
+      label = "git clean";
+    } else if (sub === "rm") {
+      // `git rm` removes worktree files exactly like `rm` does, so it goes through
+      // THIS extraction instead of a second list in the path gate: the wildcard
+      // prefix (`./*`, `*`, `*.ts`) and the guarded names (`.git/`,
+      // `node_modules`, `.env*`) are read by `staticOperand()`/`guardedNameFor()`,
+      // the same way `rm -rf ./*` is (#138 review 1). Reading the token as a
+      // literal path turned `git rm -r '*'` into a file named `*` and let the root
+      // refusal be bypassed by `git rm -r ./*`.
+      //
+      // `--cached` stages the removal and keeps the worktree file; `-n`/`--dry-run`
+      // deletes nothing. Both keep their #112 conclusion.
+      if (subArgs.some((a) => a === "--cached")) return null;
+      if (subArgs.some((a) => a === "--dry-run" || /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a))) return null;
+      const fromFile = subArgs.some((a) => a === GIT_PATHSPEC_FROM_FILE || a.startsWith(`${GIT_PATHSPEC_FROM_FILE}=`));
+      const pathspecs = nonFlags(subArgs, 0, { skipValues: new Set([GIT_PATHSPEC_FROM_FILE]) });
+      // No pathspec and no file: git itself errors out, nothing is deleted.
+      if (pathspecs.length === 0 && !fromFile) return null;
+      recursive = hasFlag(subArgs, (t) => t === "--recursive" || /^-[^-]*[rR]/.test(t));
+      // Relative pathspecs are read from the directory git was moved to (`-C`,
+      // `--work-tree`), in the order those options were given.
+      const base = dir ? dir.replace(/[\\/]+$/, "") : null;
+      targets = pathspecs.map((p) => (base && !isAbsolute(p) ? `${base}/${p}` : p));
+      label = "git rm";
+      // A git pathspec wildcard matches `/` as well, so "one narrowed segment" is
+      // not "the directory's own entries": `git rm '*.ts'` also removes
+      // `src/deep.ts`. Never let it take the root-narrowed allowance.
+      globCrossesDirectories = true;
+      if (fromFile) {
+        // The list is in a file: what is deleted is not on the command line.
+        unresolvedOperands = true;
+        operandsInFile = GIT_PATHSPEC_FROM_FILE;
+      }
+    } else {
+      return null;
+    }
   } else if (v === "find") {
     // `-delete` counts only when it is find's OWN predicate, in operator position:
     // inside an `-exec` clause it is an argument of the inner command, and after a
@@ -1090,16 +1140,45 @@ function deleteSpecFor(
     || (opts.powerShell === true && POWERSHELL_DELETE_ALIASES.has(v));
   // Non-recursive deletes are still deletes: the risk table above only escalates
   // recursive ones, while the bash delete gate judges every operand.
-  return { recursive, targets, unresolvedOperands, label, ...(powerShell ? { powerShell: true } : {}) };
+  return {
+    recursive, targets, unresolvedOperands, label,
+    ...(powerShell ? { powerShell: true } : {}),
+    ...(operandsInFile ? { operandsInFile } : {}),
+    ...(globCrossesDirectories ? { globCrossesDirectories: true } : {}),
+  };
 }
 
-function gitSubcommandArgs(args: string[]): { sub: string; rest: string[] } {
+/** `git rm`'s pathspec list can be read from a file instead of the command line. */
+const GIT_PATHSPEC_FROM_FILE = "--pathspec-from-file";
+
+/** git's global options, which come BEFORE the subcommand. */
+const GIT_GLOBAL_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]);
+/** The two of them that move where relative paths are read from. `--work-tree`
+ *  is read like `-C`: both answer "which tree do these paths belong to", which is
+ *  the only question every judgment below asks (#138 review 4). */
+const GIT_DIR_OPTIONS = new Set(["-C", "--work-tree"]);
+
+/**
+ * The subcommand, its arguments, and the directory git was moved to.
+ *
+ * `-C` (and `--work-tree`) ACCUMULATE IN ORDER: `git -C a -C b rm -r .` reads the
+ * pathspec against `a/b`, not against `b` — recording only the last one judged the
+ * wrong directory, so a root-level delete under `a/b` could pass (#138 review 4).
+ * An absolute value replaces the accumulated one, exactly as git does.
+ */
+function gitSubcommandArgs(args: string[]): { sub: string; rest: string[]; dir: string | null } {
   const rest = [...args];
+  let dir: string | null = null;
   while (rest.length > 0 && rest[0].startsWith("-")) {
-    const o = rest.shift()!;
-    if (["-C", "-c", "--git-dir", "--work-tree", "--namespace"].includes(o) && rest.length) rest.shift();
+    const opt = rest.shift()!;
+    const eq = opt.indexOf("=");
+    const name = eq > 0 ? opt.slice(0, eq) : opt;
+    if (!GIT_GLOBAL_VALUE_OPTIONS.has(name)) continue;
+    const value = eq > 0 ? opt.slice(eq + 1) : rest.shift() ?? "";
+    if (!GIT_DIR_OPTIONS.has(name) || !value) continue;
+    dir = dir === null || isAbsolute(value) ? value : `${dir.replace(/[\\/]+$/, "")}/${value}`;
   }
-  return { sub: (rest[0] ?? "").toLowerCase(), rest };
+  return { sub: (rest[0] ?? "").toLowerCase(), rest, dir };
 }
 
 function writeIntentForSimpleVerb(verb: string, args: string[]): WriteIntent | null {
@@ -1495,9 +1574,13 @@ export function scanDeleteTargets(command: string, ctx: ActionContext = {}): Del
     // paths claims a check that never happened — a fragment ending in `.git)`
     // then reads as allowed, which is worse than saying "unverified".
     const ps = spec.powerShell === true;
-    if (ps && spec.targets.length === 0) {
+    // The operand list is in a FILE (`git rm --pathspec-from-file`): "0 targets,
+    // 0 gaps" was read as "nothing to check" while git deletes every path the file
+    // names — the gate has to say it cannot see them (#138 review 2).
+    if (spec.operandsInFile) {
+      scan.unverified.push(`${spec.label}：目标列表来自 ${spec.operandsInFile} 指向的文件（文件里的路径不在命令行上），删除目标未验证`);
+    } else if (ps && spec.targets.length === 0) {
       scan.unverified.push(`${spec.label}：命令行上没有目标（管道/运行时产生），删除目标未验证`);
-      return;
     }
     if (spec.targets.length === 0) return;
     for (const raw of spec.targets) {
@@ -1538,8 +1621,10 @@ export function scanDeleteTargets(command: string, ctx: ActionContext = {}): Del
         // Only a NARROWED glob at the workspace root stays allowed (`rm -f *.log`,
         // the #112 decision): it matches ordinary entries of the writable root.
         // Everything else over the root is judged — `*`, `*/`, `*/*.log`,
-        // `[a-z]*`, `*modules`, and any glob that resolves to a guarded name.
-        if (op.glob && op.narrowed && isWorkspaceRootPath(op.path)) {
+        // `[a-z]*`, `*modules`, and any glob that resolves to a guarded name. A
+        // command whose wildcards cross directories (git pathspec) never gets the
+        // allowance: `git rm '*.ts'` removes `src/deep.ts` too (#138 review 1).
+        if (op.glob && op.narrowed && !spec.globCrossesDirectories && isWorkspaceRootPath(op.path)) {
           // …unless it can hit `.env.<x>`: the root is only the wildcard's static
           // prefix here, so the gate is handed the verdict without a path judgment.
           if (!envWildcard) continue;

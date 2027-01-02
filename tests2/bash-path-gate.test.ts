@@ -1282,6 +1282,177 @@ test("#112 git restore . / git checkout . 真跑：未提交改动确实被丢�
 });
 
 // ---------------------------------------------------------------------------
+// #138 评审 —— `git` 丢弃/删除的四个口径。
+// 前三条都是「git 的写法与 rm 不一致」：pathspec 的通配符、pathspec 来自文件、
+// checkout 的裸文件名。第四条是全局选项的基准目录。
+// ---------------------------------------------------------------------------
+test("#138 git rm 的通配符 pathspec 与 rm 同一套判读：根级通配符拒、受保护段拒、具体文件放行", async () => {
+  const repo = join(ws, "git-rm-wildcard");
+  mkdirSync(join(repo, "src"), { recursive: true });
+  const runIn = (command: string) => bashTool.execute({ command, cwd: repo, timeout: 20_000 }, {});
+  writeFileSync(join(repo, "keep.ts"), "keep\n", "utf-8");
+  writeFileSync(join(repo, "README"), "readme\n", "utf-8");
+  writeFileSync(join(repo, "src", "deep.ts"), "deep\n", "utf-8");
+  const init = await runIn("git init -q && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm base");
+  assert.equal(init.success, true, `git init/commit 失败：${init.error || init.output}`);
+
+  // `./*`、`*`、`*.ts` 在根上都是「根下全部」：git 的 pathspec 通配符还跨目录
+  // （`*.ts` 会连 src/deep.ts 一起删），所以一律按工作区根拒。
+  for (const cmd of ["git rm -r .", "git rm -r ./*", "git rm -r '*'", "git rm -r '*.ts'", "git rm -r *"]) {
+    const v = judgeBashCommand(cmd, ws);
+    assert.ok(v.deny, `${cmd} 必须被拒`);
+    assert.match(v.deny!, /工作区根/, `${cmd} → ${v.deny}`);
+  }
+  // 通配符的「匹配出来的文件不在命令行上」照样要说（判定与缺口是两件事）
+  for (const cmd of ["git rm -r ./*", "git rm -r '*'", "git rm -r '*.ts'"]) {
+    assert.match(analyzeBashPaths(cmd, ws).gaps.join(" "), /通配符/, `${cmd} 要有通配符缺口行`);
+  }
+  // 受保护段通配：按受保护名判，不是「一个通配符文件」
+  assert.match(String(judgeBashCommand("git rm -r .git/*", ws).deny), /protected workspace metadata/, ".git 段受保护");
+  assert.match(String(judgeBashCommand("git rm -r node_modules/*", ws).deny), /受保护删除目标（node_modules）/, "node_modules 要单独确认");
+  assert.match(String(judgeBashCommand("git rm -r .env*", ws).deny), /protected workspace metadata/, ".env 前缀受保护");
+  // 口径 C 同样适用：git 的 pathspec 通配符匹配点文件（`git rm -n '*.tmp'` 会列到
+  // `.env.tmp`），所以收窄的通配符也可能落到 .env.* 上，需要一次单独确认。
+  assert.match(String(judgeBashCommand("git rm -r src/*.tmp", ws).deny), /\.env\./, "git rm 的通配符同样会落到 .env.*");
+  // 具体文件/子目录仍放行
+  for (const cmd of ["git rm old.ts", "git rm -f notes.md", "git rm -r src", "git -C src rm -r ."]) {
+    assert.equal(judgeBashCommand(cmd, ws).deny, undefined, `${cmd} 是按具体路径判的，放行`);
+  }
+  assert.equal(judgeBashCommand("git rm -r --cached .", ws).deny, undefined, "--cached 只动索引（既有结论）");
+  // `--` 之后的 pathspec 同样按 glob 读
+  assert.match(String(judgeBashCommand("git rm -r -- '*.ts'", ws).deny), /工作区根/, "-- 之后的通配符 pathspec 一样判");
+  // 判不出的 pathspec 走「未验证」，不是静默放行
+  const unknown = judgeBashCommand('git rm -r "$DIR"', ws);
+  assert.equal(unknown.deny, undefined, "运行时才知道的 pathspec 不是按路径拒");
+  assert.ok(unknown.deleteGate, "判不出的 pathspec 要留 [delete-gate]");
+  const dryRun = judgeBashCommand("git rm -n -r .", ws);
+  assert.equal(dryRun.deny, undefined, "dry run 不删（既有结论）");
+  assert.equal(dryRun.deleteGate, undefined, "dry run 也不该报未验证");
+
+  // 真跑：根上的 `./*` 与 `*` 都被门拒，工作区文件一个不少（门在 spawn 之前就拒）
+  mkdirSync(join(ws, "git-rm-sub"), { recursive: true });
+  writeFileSync(join(ws, "git-rm-keep.ts"), "keep\n", "utf-8");
+  writeFileSync(join(ws, "git-rm-sub", "deep.ts"), "deep\n", "utf-8");
+  for (const cmd of ["git rm -r ./*", "git rm -r '*'"]) {
+    const refused = await run(cmd);
+    assert.equal(refused.success, false, `${cmd} 必须被拒：${refused.output}`);
+    assert.equal(existsSync(join(ws, "git-rm-keep.ts")), true, `${cmd} 被拒后根下文件还在`);
+    assert.equal(existsSync(join(ws, "git-rm-sub", "deep.ts")), true, `${cmd} 被拒后子目录文件还在`);
+  }
+  // 真跑：具体子目录的 git rm 照旧放行，并真的删掉
+  const removed = await runIn("git rm -r src");
+  assert.equal(removed.success, true, `git rm -r src 应放行：${removed.error || removed.output}`);
+  assert.equal(existsSync(join(repo, "src", "deep.ts")), false, "放行的 git rm -r src 真的删掉了子目录里的文件");
+  assert.equal(existsSync(join(repo, "keep.ts")), true, "只删了 src，仓库根下文件未受影响");
+});
+
+test("#138 git rm --pathspec-from-file：目标列表在文件里 → 至少是未验证，不是空操作", async () => {
+  const repo = join(ws, "git-pathspec-file");
+  mkdirSync(repo, { recursive: true });
+  const runIn = (command: string) => bashTool.execute({ command, cwd: repo, timeout: 20_000 }, {});
+  writeFileSync(join(repo, "listed.ts"), "listed\n", "utf-8");
+  writeFileSync(join(repo, "paths.txt"), "listed.ts\n", "utf-8");
+  const init = await runIn("git init -q && git add listed.ts && git -c user.name=t -c user.email=t@example.invalid commit -qm base");
+  assert.equal(init.success, true, `git init/commit 失败：${init.error || init.output}`);
+
+  for (const cmd of [
+    "git rm -r --pathspec-from-file=paths.txt",
+    "git rm -r --pathspec-from-file paths.txt --pathspec-file-nul",
+  ]) {
+    const v = judgeBashCommand(cmd, repo);
+    assert.equal(v.deny, undefined, `${cmd} 不是「按路径判过所以拒」，而是「看不见所以未验证」`);
+    assert.ok(v.deleteGate, `${cmd} 必须留 [delete-gate] 行`);
+    assert.match(String(v.deleteGate), /--pathspec-from-file/, `${cmd} 要说清目标列表来自哪个选项`);
+  }
+  // 真跑：文件确实被删 —— 正因如此，静默放行才是问题
+  const removed = await runIn("git rm --pathspec-from-file=paths.txt");
+  assert.equal(removed.success, true, `未被拒的命令要能跑：${removed.error || removed.output}`);
+  assert.equal(existsSync(join(repo, "listed.ts")), false, "pathspec 文件里的文件真的被删掉了");
+  assert.match(String(removed.output), /\[delete-gate/, `输出第一行要有未验证提示：${removed.output}`);
+
+  // restore / checkout：操作数为空，但仍要出可见性提示
+  for (const cmd of ["git restore --pathspec-from-file=paths.txt", "git restore --pathspec-from-file paths.txt"]) {
+    const gaps = analyzeBashPaths(cmd, ws).gaps;
+    assert.equal(gaps.length, 1, `${cmd} 要恰好一行可见性提示：${JSON.stringify(gaps)}`);
+    assert.match(gaps[0], /^git restore/, cmd);
+  }
+  for (const cmd of ["git checkout --pathspec-from-file=paths.txt", "git checkout --pathspec-from-file paths.txt"]) {
+    const gaps = analyzeBashPaths(cmd, ws).gaps;
+    assert.equal(gaps.length, 1, `${cmd} 要恰好一行可见性提示：${JSON.stringify(gaps)}`);
+    assert.match(gaps[0], /^git checkout/, cmd);
+  }
+  // 既有结论不变：只动索引的 restore 仍不提示
+  assert.deepEqual(analyzeBashPaths("git restore --staged --pathspec-from-file=paths.txt", ws).gaps, []);
+});
+
+test("#138 git checkout 的裸文件名路径形态：--ours/--theirs 与双操作数都算路径", async () => {
+  for (const cmd of [
+    "git checkout --ours README",
+    "git checkout --theirs README",
+    "git checkout HEAD README",
+    "git checkout --ours src/README",
+    "git checkout HEAD --ours README",
+  ]) {
+    const gaps = analyzeBashPaths(cmd, ws).gaps;
+    assert.equal(gaps.length, 1, `${cmd} 是路径操作，要恰好一行提示：${JSON.stringify(gaps)}`);
+    assert.match(gaps[0], /^git checkout/, cmd);
+    assert.equal(judgeBashCommand(cmd, ws).deny, undefined, `${cmd} 只提示不拒`);
+  }
+  // 既有结论不变：单个裸词是分支，-b 的取值也是分支
+  for (const cmd of ["git checkout main", "git checkout -b feat", "git checkout -B feat main"]) {
+    assert.deepEqual(analyzeBashPaths(cmd, ws).gaps, [], `${cmd} 不该提示`);
+  }
+  // 真跑：`git checkout HEAD <裸文件名>` 确实丢弃未提交改动，提示要出现
+  const repo = join(ws, "git-checkout-bare");
+  mkdirSync(repo, { recursive: true });
+  const runIn = (command: string) => bashTool.execute({ command, cwd: repo, timeout: 20_000 }, {});
+  writeFileSync(join(repo, "README"), "base\n", "utf-8");
+  const init = await runIn("git init -q && git add README && git -c user.name=t -c user.email=t@example.invalid commit -qm base");
+  assert.equal(init.success, true, `git init/commit 失败：${init.error || init.output}`);
+  writeFileSync(join(repo, "README"), "MODIFIED\n", "utf-8");
+  const restored = await runIn("git checkout HEAD README");
+  assert.equal(restored.success, true, `git checkout HEAD README 只提示、不该被拦：${restored.error || restored.output}`);
+  assert.equal(readFileSync(join(repo, "README"), "utf-8").replace(/\r\n/g, "\n"), "base\n", "未提交改动被丢弃 —— 正是要提示的那件事");
+  assert.match(String(restored.output), /git checkout/, `输出里要有那条提示：${restored.output}`);
+});
+
+test("#138 git 的 -C 按顺序累积、--work-tree 与 -C 同等处理", () => {
+  // `git -C a -C b` 的基准是 a/b，不是 b
+  assert.deepEqual(
+    analyzeBashPaths("git -C a -C b rm -r .", ws).targets.filter((t) => t.kind === "delete").map((t) => t.path),
+    [join(ws, "a", "b")],
+  );
+  assert.deepEqual(
+    analyzeBashPaths("git -C a -C b rm -r *", ws).targets.filter((t) => t.kind === "delete").map((t) => t.path),
+    [join(ws, "a", "b")],
+  );
+  // git clean 的基准目录同样累积
+  assert.deepEqual(
+    analyzeBashPaths("git -C a -C b clean -fdx", ws).targets.filter((t) => t.kind === "delete").map((t) => t.path),
+    [join(ws, "a", "b")],
+  );
+  // 累积出来落在工作区外 → 拒（只记最后一个 -C 时这里会被读成工作区内的 `b`）
+  assert.match(String(judgeBashCommand("git -C .. -C .. rm -r .", ws).deny), /工作区外/);
+  // --work-tree 与 -C 同等处理：相对 pathspec 读自那棵树，不再按命令自身 cwd 判
+  assert.deepEqual(
+    analyzeBashPaths("git --work-tree=sub rm -r src", ws).targets.filter((t) => t.kind === "delete").map((t) => t.path),
+    [join(ws, "sub", "src")],
+  );
+  assert.match(String(judgeBashCommand("git --work-tree=../../ rm -r .", ws).deny), /工作区外/);
+  // 两者同时出现时按出现顺序累积
+  assert.deepEqual(
+    analyzeBashPaths("git -C a --work-tree=b rm -r .", ws).targets.filter((t) => t.kind === "delete").map((t) => t.path),
+    [join(ws, "a", "b")],
+  );
+  // 绝对路径替换累积结果，与 git 一致
+  assert.deepEqual(
+    analyzeBashPaths(`git -C a -C ${join(ws, "b").replace(/\\/g, "/")} rm -r .`, ws)
+      .targets.filter((t) => t.kind === "delete").map((t) => t.path),
+    [join(ws, "b")],
+  );
+});
+
+// ---------------------------------------------------------------------------
 // #112 组 1 —— find -exec 不再被误标成 -delete（文案级，判定不变）
 // ---------------------------------------------------------------------------
 test("#112 find 只有 -exec 时不再多报一条 -delete 缺口", () => {

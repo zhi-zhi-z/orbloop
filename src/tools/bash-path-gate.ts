@@ -40,17 +40,18 @@
 // <path>`/`-f`, `git switch -f` and `git reset --hard` REPLACE worktree files: the
 // path survives, its uncommitted content does not, and the snapshot only stores
 // stat + the file list — so these get one visibility line, never a refusal, and
-// the write intent is untouched. `git rm` without `--cached` is a delete and goes
-// through the shared delete judgment; `--staged`-only / `--cached` / `--mixed` /
-// `--soft` / plain `git switch` / `git status` say nothing at all.
+// the write intent is untouched. `--staged`-only / `--mixed` / `--soft` / plain
+// `git switch` / `git status` say nothing at all.
 //
 // DELETE targets are not re-derived here (issue #112): `scanDeleteTargets()` in
 // security/command-actions.ts extracts every delete operand — `rm`/`unlink`/
 // `shred`/`rimraf`, `rd`/`del`/`erase`/`Remove-Item` (judged on every platform:
 // without Git Bash the same command line runs through cmd.exe), `git clean`,
-// `find -delete` and `find -exec <delete verb>` (recursive or not — #125), and the
-// inner string of `bash -c` / `sh -c` / `cmd /c` / `powershell -c`. There is no
-// second delete list in this file.
+// `git rm` (its pathspecs, `--pathspec-from-file` included — #138), `find -delete`
+// and `find -exec <delete verb>` (recursive or not — #125), and the inner string
+// of `bash -c` / `sh -c` / `cmd /c` / `powershell -c`. There is no second delete
+// list in this file: a pathspec of `git rm` is read exactly like the operand of
+// `rm`, wildcards and guarded names included.
 //
 // What a `find` delete is judged on (#125): its start directory, or — only when
 // the expression confines the match to that directory's own entries
@@ -527,7 +528,7 @@ function scanProgram(segment: string, cwd: string, push: PushTarget, gap: (messa
   }
 
   if (program === "git") {
-    scanGit(args, cwd, push, gap);
+    scanGit(args, gap);
     return;
   }
 
@@ -578,39 +579,48 @@ function scanProgram(segment: string, cwd: string, push: PushTarget, gap: (messa
 }
 
 const GIT_RESTORE_VALUE_FLAGS = new Set(["-s", "--source", "--pathspec-from-file"]);
-const GIT_RM_VALUE_FLAGS = new Set(["--pathspec-from-file"]);
 /** Options whose next word is a branch/revision, not a path (`git checkout -b x`). */
 const GIT_CHECKOUT_VALUE_FLAGS = new Set(["-b", "-B", "--orphan", "--conflict", "-t", "--track", "--pathspec-from-file"]);
+const GIT_PATHSPEC_FROM_FILE = "--pathspec-from-file";
+
+/** `--pathspec-from-file[=<file>]`: the paths are read FROM A FILE, so the command
+ *  line names no operand at all — which is exactly why the operand-count checks
+ *  below used to stay silent (#138 review 2). */
+function pathspecFromFile(args: ShellToken[]): boolean {
+  return args.some((a) => a.text === GIT_PATHSPEC_FROM_FILE || a.text.startsWith(`${GIT_PATHSPEC_FROM_FILE}=`));
+}
 
 /**
- * `git`'s own reading (#112 group 2). Three answers, by subcommand + flag:
+ * `git`'s own reading (#112 group 2, #138 review). Two answers, by subcommand +
+ * flag:
  *  - VISIBILITY (a gap line, never a refusal): `git restore <path>` unless only
  *    the index is touched, `git checkout` with a pathspec or `-f`, `git switch`
  *    with a force/discard flag, and `git reset --hard` (global-option variants
  *    included). The worktree file is replaced, so uncommitted work disappears
- *    with no trace — the snapshot cannot restore it.
- *  - DELETE GATE: `git rm` without `--cached` hands its pathspecs to the shared
- *    delete judgment, so a pathspec that lands on the workspace root is refused
- *    and one naming a specific file is allowed.
- *  - NOTHING: `git rm --cached`, `git restore --staged`, `git reset --mixed/--soft`,
- *    `git switch` without force, `git status`, and `git stash drop/clear` — a
- *    stash entry is not uncommitted worktree content, and dropping one is an
- *    explicit cleanup rather than a silent discard.
+ *    with no trace — the snapshot cannot restore it. A `--pathspec-from-file`
+ *    counts as a pathspec: the list is in the file, not on the command line.
+ *  - NOTHING: `git restore --staged`, `git reset --mixed/--soft`, `git switch`
+ *    without force, `git status`, and `git stash drop/clear` — a stash entry is
+ *    not uncommitted worktree content, and dropping one is an explicit cleanup
+ *    rather than a silent discard.
+ * `git rm` is NOT read here: it deletes worktree files, so its pathspecs come from
+ * `scanDeleteTargets()` with the same wildcard/guarded-name reading as `rm`
+ * (#138 review 1).
  */
 function scanGit(
   args: ShellToken[],
-  cwd: string,
-  push: PushTarget,
   gap: (message: string) => void,
 ): void {
-  const { sub, rest, dir } = gitSubcommand(args);
+  const { sub, rest } = gitSubcommand(args);
   const flag = (long: string, short?: string): boolean => rest.some((a) => a.text === long
     || (short !== undefined && /^-[a-zA-Z]+$/.test(a.text) && a.text.includes(short)));
   if (sub === "restore") {
     // `--staged`/`-S` alone only moves the index; the default is the worktree,
     // and `--worktree`/`-W` asks for it on top of a staged restore.
     const touchesWorktree = flag("--worktree", "W") || !flag("--staged", "S");
-    if (touchesWorktree && gitOperands(rest, GIT_RESTORE_VALUE_FLAGS).length > 0) gap(GAP_GIT_RESTORE);
+    if (touchesWorktree && (pathspecFromFile(rest) || gitOperands(rest, GIT_RESTORE_VALUE_FLAGS).length > 0)) {
+      gap(GAP_GIT_RESTORE);
+    }
     return;
   }
   if (sub === "checkout") {
@@ -625,38 +635,25 @@ function scanGit(
     if (rest.some((a) => a.text === "--hard")) gap(GAP_GIT_RESET_HARD);
     return;
   }
-  if (sub === "rm") {
-    // `--cached` stages the removal and leaves the worktree file in place; a dry
-    // run deletes nothing.
-    if (rest.some((a) => a.text === "--cached") || flag("--dry-run", "n")) return;
-    for (const t of gitOperands(rest, GIT_RM_VALUE_FLAGS)) {
-      // `git -C <dir> rm` resolves its pathspec against that directory, not the
-      // command's own cwd — judging `.` there would read as "delete the workspace
-      // root" and refuse a delete of one subdirectory.
-      const token = dir && !isAbsolute(t.text) ? { ...t, text: resolve(cwd, dir, t.text) } : t;
-      push("delete", token, "git rm");
-    }
-  }
 }
 
 /** `git`'s global options (`-C <dir>`, `-c k=v`, `--no-pager` …) come BEFORE the
- *  subcommand, so the subcommand is not necessarily the first argument. `dir` is
- *  the last `-C` value, which moves where relative paths are read. */
+ *  subcommand, so the subcommand is not necessarily the first argument. The
+ *  directory those options move the command to is NOT tracked here: every
+ *  judgment in this file reads the subcommand only, and the pathspec basis that
+ *  needs it (`git rm`, `git clean`) lives in `deleteSpecFor()`, which accumulates
+ *  `-C`/`--work-tree` in order (#138 review 4). */
 const GIT_GLOBAL_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]);
 
-function gitSubcommand(args: ShellToken[]): { sub: string; rest: ShellToken[]; dir: string | null } {
+function gitSubcommand(args: ShellToken[]): { sub: string; rest: ShellToken[] } {
   let i = 0;
-  let dir: string | null = null;
   while (i < args.length) {
     const t = args[i].text;
     if (!t.startsWith("-")) break;
     i++;
-    if (GIT_GLOBAL_VALUE_OPTIONS.has(t)) {
-      if (t === "-C" && args[i]) dir = args[i].text;
-      i++; // the option's own value word
-    }
+    if (GIT_GLOBAL_VALUE_OPTIONS.has(t)) i++; // the option's own value word
   }
-  return { sub: (args[i]?.text ?? "").toLowerCase(), rest: args.slice(i + 1), dir };
+  return { sub: (args[i]?.text ?? "").toLowerCase(), rest: args.slice(i + 1) };
 }
 
 /** Operands of a git subcommand: flags dropped, `--` starts the pathspec list. */
@@ -673,17 +670,28 @@ function gitOperands(args: ShellToken[], valueFlags: ReadonlySet<string>): Shell
 }
 
 /**
- * Whether a `checkout` names PATHS rather than a branch. `--` with words after it
- * is unambiguous; otherwise the operand has to read as a path (`git checkout .`,
- * `git checkout src/app.ts`). A bare word stays a branch — git itself resolves the
- * ambiguous `git checkout main` case by what exists, which a static scan cannot
- * see, so this reads the unambiguous side only. `git checkout -f` is covered by
- * the force flag, not here.
+ * Whether a `checkout` names PATHS rather than a branch (#138 review 3). `--` with
+ * words after it is unambiguous, and so are the three shapes below; otherwise the
+ * operand has to read as a path (`git checkout .`, `git checkout src/app.ts`). A
+ * SINGLE bare word stays a branch — git itself resolves the ambiguous `git
+ * checkout main` case by what exists, which a static scan cannot see, so this reads
+ * the unambiguous side only. `git checkout -f` is covered by the force flag, not
+ * here.
  */
 function gitCheckoutNamesPath(args: ShellToken[]): boolean {
   const ddash = args.findIndex((a) => a.text === "--");
   if (ddash >= 0 && args.length > ddash + 1) return true;
-  return gitOperands(args, GIT_CHECKOUT_VALUE_FLAGS).some((t) => looksLikePath(t.text));
+  // The pathspec list is in a file, so there is no word to read.
+  if (pathspecFromFile(args)) return true;
+  // `--ours`/`--theirs` exist only for conflicted PATHS: whatever follows is a
+  // pathspec, including a bare `README` that `looksLikePath()` reads as a branch
+  // name.
+  if (args.some((a) => a.text === "--ours" || a.text === "--theirs")) return true;
+  const ops = gitOperands(args, GIT_CHECKOUT_VALUE_FLAGS);
+  // TWO operands is git's `<start-point> <path>` form (`git checkout HEAD README`):
+  // the second word is a path whether or not it looks like one.
+  if (ops.length >= 2) return true;
+  return ops.some((t) => looksLikePath(t.text));
 }
 
 function kindLabel(kind: BashTargetKind): string {

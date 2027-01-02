@@ -121,6 +121,36 @@ test("#112 delete-target scan: 通配符前缀 / git clean / 非递归删除都�
   assert.equal(unknown.unverified.length, 1);
 });
 
+test("#138 git rm 的 pathspec 走同一份删除账本：通配符与受保护名都按 rm 判", () => {
+  const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
+  // `./*`、`*` 在根上就是「根下全部」：字面读法把它们当成叫 `*` 的文件，绕过了根拒绝
+  assert.deepEqual(scan("git rm -r ./*").targets.map((t) => [t.verb, t.path, t.matchesAll]), [["git rm", ws, true]]);
+  assert.deepEqual(scan("git rm -r '*'").targets.map((t) => [t.path, t.matchesAll]), [[ws, true]]);
+  // git 的 pathspec 通配符跨目录（`*.ts` 连 src/deep.ts 一起删），所以根级「收窄」不算收窄
+  assert.deepEqual(scan("git rm -r '*.ts'").targets.map((t) => t.path), [ws], "一个段的 pattern 不是根下自己的文件");
+  assert.deepEqual(scan("git rm -r *modules").targets.map((t) => t.path), [join(ws, "node_modules")], "受保护名同 rm");
+  assert.deepEqual(scan("git rm -r .git/*").targets.map((t) => t.path), [join(ws, ".git")]);
+  assert.deepEqual(scan("git rm -r .env*").targets.map((t) => t.path), [join(ws, ".env")]);
+  // 具体文件/子目录仍按路径判，非递归
+  assert.deepEqual(scan("git rm old.ts").targets.map((t) => [t.path, t.recursive]), [[join(ws, "old.ts"), false]]);
+  assert.deepEqual(scan("git rm -r src").targets.map((t) => [t.path, t.recursive]), [[join(ws, "src"), true]]);
+  assert.deepEqual(scan("git rm -f src").targets.map((t) => t.path), [join(ws, "src")], "-f 只是跳过索引检查");
+  // 既有结论不变：--cached 只动索引，-n/--dry-run 什么都不删，无 pathspec 等于 git 自己报错
+  assert.deepEqual(scan("git rm --cached .").targets, []);
+  assert.deepEqual(scan("git rm -n -r .").targets, []);
+  assert.deepEqual(scan("git rm").targets, []);
+  // --pathspec-from-file：目标列表在文件里，命令行上什么都没有 → 未验证，而不是 0 目标 0 缺口
+  const fromFile = scan("git rm -r --pathspec-from-file=paths.txt");
+  assert.deepEqual(fromFile.targets, []);
+  assert.equal(fromFile.unverified.length, 1, "至少留一条未验证");
+  assert.match(fromFile.unverified[0], /--pathspec-from-file/);
+  assert.equal(scan("git rm -r --pathspec-from-file paths.txt --pathspec-file-nul").unverified.length, 1);
+  // 风险表吃同一份 spec：递归的 git rm 与 `rm -r` 同一档，具体文件不升级
+  assert.ok(cls("git rm -r src").caution, "递归删除仍进风险表");
+  assert.equal(cls("git rm src/app.ts").caution, undefined);
+  assert.ok(cls("git rm -r ../outside").dangerous, "工作区外仍是 dangerous");
+});
+
 test("#125 find -exec 删除：操作数进抽取，classifier 仍只管递归删除", () => {
   const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
   // 非递归的内层 rm 也当删除：起始目录是命令行上唯一可判的事实。
