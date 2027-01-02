@@ -7,7 +7,7 @@ import { tmpdir, homedir } from "node:os";
 import { isAbsolute, join, resolve, parse } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDesktopServer } from "../server.mjs";
-import { EngineBridge, REPO_ROOT, buildEngineSpawn } from "../bridge.mjs";
+import { EngineBridge, REPO_ROOT, buildEngineSpawn, buildSettingsConfigPatch } from "../bridge.mjs";
 import { engineEntryPath, tsxCliPath } from "../../bin/launch.js";
 
 /** Windows can hold directory handles briefly after the engine child exits. */
@@ -619,6 +619,18 @@ test("desktop renderer: the workspace label reads status.workspace.root only", (
   ok(appJs.includes("if (!text || state.busy || state.switching) return;"), "send is blocked while switching");
   ok(appJs.includes("state.viewEpoch = (state.viewEpoch || 0) + 1;"), "switch invalidates in-flight file views");
   ok(appJs.includes("if (!input.value.trim()) input.value = text;"), "a rejected send restores the prompt");
+  // Settings modal (model providers + API key): renderer talks only to /api/config,
+  // never renders model/server content with innerHTML, and never prints key values.
+  ok(appJs.includes("function openSettings()"), "settings modal entry exists");
+  ok(appJs.includes(`api("/api/config")`) && appJs.includes(`api("/api/config", { config:`), "settings read/write goes through /api/config");
+  ok(appJs.includes(`api("/api/config", { envVars: { [envVar]: value } })`), "API key is written via envVars only");
+  ok(!appJs.includes(".innerHTML"), "renderer does not use innerHTML");
+  ok(appJs.includes("ollama"), "provider type select includes ollama");
+  ok(appJs.includes("（当前配置）"), "unknown provider type is shown verbatim instead of coerced to openai");
+  ok(appJs.includes("modelOverrides[id] = { provider, model };"), "UI sends only provider/model for overrides");
+  const htmlForSettings = readFileSync(join(REPO_ROOT, "desktop", "renderer", "index.html"), "utf-8");
+  ok(htmlForSettings.includes(`id="open-settings"`), "sidebar has a settings button");
+  ok(htmlForSettings.includes(`id="settings-root"`), "settings modal root exists");
 
   const html = readFileSync(join(REPO_ROOT, "desktop", "renderer", "index.html"), "utf-8");
   ok(/id="switch-workspace"[^>]*hidden/.test(html), "the switch starts hidden and is enabled by the Electron shell");
@@ -630,4 +642,408 @@ test("desktop renderer: the workspace label reads status.workspace.root only", (
   ok(main.includes(`ipcMain.handle("orbloop:pick-workspace", async () =>`), "the handler takes no renderer path");
   ok(main.includes(`properties: ["openDirectory"]`), "the native directory picker is used");
   ok(main.includes("switchWorkspace(picked.filePaths[0])"), "the picked path goes straight to the bridge");
+});
+
+test("desktop settings: config read/write is sanitized, key goes to workspace .env via envVars, engine restarts on the same session", { timeout: 240_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "ouro-desktop-settings-"));
+  const home = join(root, "data");
+  const work = join(root, "work");
+  mkdirSync(join(work, ".orbloop"), { recursive: true });
+  writeFileSync(join(work, ".orbloop", "config.yaml"), [
+    "version: 1",
+    "providers:",
+    "  - name: deepseek",
+    "    type: openai",
+    '    apiKey: "${DEEPSEEK_API_KEY}"',
+    "    baseUrl: https://api.deepseek.com",
+    "    models: [deepseek-v4-flash, deepseek-v4-pro]",
+    "  - name: legacy",
+    "    type: openai",
+    "    apiKey: sk-literal-secret-should-not-leak-0123456789",
+    "    baseUrl: https://example.com/v1",
+    "    models: [m1]",
+    "modelOverrides:",
+    "  builtin:coordinator:",
+    "    provider: deepseek",
+    "    model: deepseek-v4-flash",
+    "",
+  ].join("\n"), "utf-8");
+  let desktop;
+  try {
+    desktop = await createDesktopServer({
+      workspace: work, port: 0,
+      env: {
+        ORBLOOP_DATA_HOME: home,
+        ORBLOOP_TEST: "1",
+        ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
+        DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
+      },
+    });
+
+    // GET: renderer-safe config only; literal key never leaves the engine/bridge.
+    const got = await api(desktop, "/api/config");
+    assert.equal(got.status, 200);
+    assert.equal(got.data.ok, true);
+    const rawGot = JSON.stringify(got.data);
+    assert.equal(rawGot.includes("sk-literal-secret-should-not-leak"), false, "literal provider key must never be returned");
+    const deepseek = got.data.config.providers.find((p) => p.name === "deepseek");
+    assert.equal(deepseek.apiKeyEnv, "DEEPSEEK_API_KEY");
+    assert.equal("apiKey" in deepseek, false, "only the env reference is exposed");
+    const legacy = got.data.config.providers.find((p) => p.name === "legacy");
+    assert.equal(legacy.hasLiteralApiKey, true);
+    assert.equal(legacy.apiKeyEnv, "");
+    assert.equal(got.data.keyStatus.DEEPSEEK_API_KEY.inProcessEnv, true);
+    assert.match(got.data.paths.envPath, /\.env$/);
+
+    // Seed a session so the restart can be checked to keep the same id.
+    const from = desktop.bridge.events.length;
+    const sid = await desktop.bridge.query("seed before settings");
+    await desktop.bridge.waitFor((e) => e.type === "done" && e.id === sid, { from, timeoutMs: 60_000, label: "seed done" });
+    const firstSession = desktop.bridge.sessionId;
+    assert.ok(firstSession);
+
+    // POST: switch provider/model + write a new key to the workspace .env only.
+    const newKey = "sk-new-settings-key-0123456789";
+    const saved = await api(desktop, "/api/config", {
+      config: {
+        providers: [
+          { name: "deepseek", type: "openai", baseUrl: "https://api.deepseek.com", apiKeyEnv: "DEEPSEEK_API_KEY", models: ["deepseek-v4-flash", "deepseek-v4-pro"] },
+          { name: "openai", type: "openai", baseUrl: "https://api.openai.com/v1", apiKeyEnv: "OPENAI_API_KEY", models: ["gpt-test"] },
+          { name: "legacy", type: "openai", baseUrl: "https://example.com/v1", apiKeyEnv: "", models: ["m1"] },
+        ],
+        modelOverrides: {
+          "builtin:coordinator": { provider: "openai", model: "gpt-test" },
+          Worker: { provider: "deepseek", model: "deepseek-v4-pro" },
+        },
+      },
+      envVars: { OPENAI_API_KEY: newKey },
+    });
+    assert.equal(saved.status, 200, `save should succeed: ${JSON.stringify(saved.data)}`);
+    assert.equal(JSON.stringify(saved.data).includes(newKey), false, "the key value must not be echoed back");
+    assert.equal(JSON.stringify(saved.data).includes("sk-literal-secret-should-not-leak"), false, "literal key must not be echoed back");
+    assert.equal(saved.data.snapshot.sessionId, firstSession, "restart keeps the same session via continue");
+    assert.equal(saved.data.config.providers.some((p) => p.name === "openai" && p.apiKeyEnv === "OPENAI_API_KEY"), true);
+    assert.equal(saved.data.keyStatus.OPENAI_API_KEY.inEnvFile, true);
+    assert.equal(saved.data.keyStatus.OPENAI_API_KEY.inProcessEnv, true, "bridge.env pins the new key over any inherited env");
+    assert.equal(saved.data.config.model.model, "gpt-test");
+
+    // On disk: .orbloop/config.yaml got the new provider/model; .env got the key;
+    // the untouched literal provider key was preserved (not wiped by the empty field).
+    const cfgYaml = readFileSync(join(work, ".orbloop", "config.yaml"), "utf-8");
+    assert.match(cfgYaml, /name: openai/);
+    assert.match(cfgYaml, /apiKey: ["']?\$\{OPENAI_API_KEY\}["']?/);
+    assert.match(cfgYaml, /sk-literal-secret-should-not-leak-0123456789/, "legacy literal key is preserved when apiKeyEnv is left blank");
+    assert.match(cfgYaml, /provider: openai/);
+    assert.match(cfgYaml, /model: gpt-test/);
+    const envText = readFileSync(join(work, ".env"), "utf-8");
+    assert.match(envText, new RegExp(`^OPENAI_API_KEY=${newKey}$`, "m"));
+    assert.equal(existsSync(join(home, ".env")), false, "no user-level .env is written");
+    assert.equal(existsSync(join(home, ".orbloop", "config.yaml")), false, "no user-level config is written");
+
+    // The restarted engine still answers (test provider) under the new config.
+    const from2 = desktop.bridge.events.length;
+    const sid2 = await desktop.bridge.query("after settings");
+    await desktop.bridge.waitFor((e) => e.type === "done" && e.id === sid2, { from: from2, timeoutMs: 60_000, label: "post-settings done" });
+
+    // Validation: bad env names/values and invalid providers are 400 and write nothing.
+    const envBefore = readFileSync(join(work, ".env"), "utf-8");
+    const badName = await api(desktop, "/api/config", { envVars: { "BAD-NAME": "x" } });
+    assert.equal(badName.status, 400);
+    const badValue = await api(desktop, "/api/config", { envVars: { OPENAI_API_KEY: "a\nINJECTED=1" } });
+    assert.equal(badValue.status, 400);
+    const emptyProviders = await api(desktop, "/api/config", { config: { providers: [] } });
+    assert.equal(emptyProviders.status, 400);
+    const badUrl = await api(desktop, "/api/config", { config: { providers: [{ name: "x", type: "openai", baseUrl: "javascript:alert(1)", apiKeyEnv: "X_KEY", models: [] }], modelOverrides: {} } });
+    assert.equal(badUrl.status, 400);
+    assert.equal(readFileSync(join(work, ".env"), "utf-8"), envBefore, "rejected writes must not touch .env");
+  } finally {
+    try { await desktop?.close(); } catch { /* cleanup */ }
+    cleanupDir(root);
+  }
+});
+
+test("desktop settings patch: project-only old values, removals, provider types and stale apiKeyEnv (pure)", () => {
+  const project = {
+    model: { provider: "local", model: "m1", apiKeyEnv: "OLD_STALE" },
+    providers: [
+      { name: "local", type: "openai", apiKey: "sk-project-literal-0123456789", baseUrl: "https://local.example.com/v1", models: ["m1"] },
+      { name: "custom", type: "gemini", apiKey: "${GEMINI_API_KEY}", baseUrl: "https://g.example.com/v1", models: ["gm1"] },
+      { name: "local-ollama", type: "ollama", apiKey: "", baseUrl: "http://localhost:11434/v1", models: ["llama3"] },
+    ],
+    modelOverrides: {
+      "builtin:coordinator": { provider: "local", model: "m1", temperature: 0.4 },
+      Worker: { provider: "local", model: "m1", temperature: 0.1 },
+    },
+  };
+  const { patch, remove } = buildSettingsConfigPatch({
+    providers: [
+      { name: "local", type: "openai", baseUrl: "https://local.example.com/v1", apiKeyEnv: "", models: ["m1"] },
+      { name: "custom", type: "gemini", baseUrl: "https://g.example.com/v1", apiKeyEnv: "GEMINI_API_KEY", models: ["gm1"] },
+      { name: "local-ollama", type: "ollama", baseUrl: "http://localhost:11434/v1", apiKeyEnv: "", models: ["llama3"] },
+    ],
+    modelOverrides: { Worker: { provider: "local", model: "m1" } },
+  }, project);
+  assert.deepEqual(remove, ["modelOverrides.builtin:coordinator", "model.apiKeyEnv"], "cleared coordinator + stale model.apiKeyEnv are removed");
+  assert.deepEqual(patch.modelOverrides, { Worker: { provider: "local", model: "m1" } }, "only provider/model sent; untouched temperature/maxTokens are not re-sent and custom ids stay via deep-merge");
+  assert.deepEqual(patch.model, { provider: "local", model: "m1" }, "model patch does not spread old/default fields");
+  assert.equal(patch.providers.find((p) => p.name === "local").apiKey, "sk-project-literal-0123456789", "project literal key preserved when env field is blank");
+  assert.equal(patch.providers.find((p) => p.name === "custom").type, "gemini", "existing unknown type is preserved verbatim, not coerced to openai");
+  assert.equal(patch.providers.find((p) => p.name === "local-ollama").type, "ollama", "ollama is an accepted known type");
+  assert.throws(() => buildSettingsConfigPatch({
+    providers: [{ name: "n", type: "gemini", baseUrl: "https://g.example.com", apiKeyEnv: "", models: [] }],
+    modelOverrides: {},
+  }, {}), /unsupported provider type: gemini/, "a NEW provider with an unknown type is still rejected");
+
+  // Effective/user values are never part of the input contract: with an empty project file,
+  // a provider left with a blank env field gets no key copied from anywhere else.
+  const fresh = buildSettingsConfigPatch({
+    providers: [{ name: "userlit", type: "openai", baseUrl: "https://user.example.com/v1", apiKeyEnv: "", models: ["um1"] }],
+    modelOverrides: {},
+  }, {});
+  assert.equal(fresh.patch.providers[0].apiKey, "", "user-level literal key is not copied into a new project config");
+});
+
+test("desktop settings: cleared modelOverrides are removed; defaults and user-level literal keys are never copied into workspace config", { timeout: 240_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "ouro-desktop-settings-patch-"));
+  const home = join(root, "data");
+  const work = join(root, "work");
+  const work2 = join(root, "work2");
+  mkdirSync(join(work, ".orbloop"), { recursive: true });
+  mkdirSync(home, { recursive: true });
+  mkdirSync(work2, { recursive: true });
+  // User-level config: literal provider key + Worker override with extra fields.
+  writeFileSync(join(home, "config.yaml"), [
+    "providers:",
+    "  - name: userlit",
+    "    type: openai",
+    "    apiKey: sk-user-level-literal-secret-0123456789",
+    "    baseUrl: https://user.example.com/v1",
+    "    models: [um1]",
+    "modelOverrides:",
+    "  Worker:",
+    "    provider: userlit",
+    "    model: um1",
+    "    temperature: 0.25",
+    "    maxTokens: 1234",
+    "",
+  ].join("\n"), "utf-8");
+  writeFileSync(join(work, ".orbloop", "config.yaml"), [
+    "providers:",
+    "  - name: deepseek",
+    "    type: openai",
+    '    apiKey: "${DEEPSEEK_API_KEY}"',
+    "    baseUrl: https://api.deepseek.com",
+    "    models: [deepseek-v4-flash, deepseek-v4-pro]",
+    "modelOverrides:",
+    "  builtin:coordinator:",
+    "    provider: deepseek",
+    "    model: deepseek-v4-flash",
+    "    temperature: 0.5",
+    "  Worker:",
+    "    provider: deepseek",
+    "    model: deepseek-v4-flash",
+    "  CustomAgent:",
+    "    provider: deepseek",
+    "    model: deepseek-v4-pro",
+    "",
+  ].join("\n"), "utf-8");
+  let desktop;
+  let desktop2;
+  try {
+    desktop = await createDesktopServer({
+      workspace: work, port: 0,
+      env: {
+        ORBLOOP_DATA_HOME: home,
+        ORBLOOP_TEST: "1",
+        ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
+        DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
+      },
+    });
+    const providers = [{ name: "deepseek", type: "openai", baseUrl: "https://api.deepseek.com", apiKeyEnv: "DEEPSEEK_API_KEY", models: ["deepseek-v4-flash", "deepseek-v4-pro"] }];
+
+    // Clear builtin:coordinator (missing id = "default"), keep Worker, leave CustomAgent untouched.
+    const first = await api(desktop, "/api/config", {
+      config: { providers, modelOverrides: { Worker: { provider: "deepseek", model: "deepseek-v4-pro" } } },
+    });
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    const got1 = await api(desktop, "/api/config");
+    // Deleting the project override makes the effective config fall back to the
+    // built-in default override (deepseek-v4-pro, temperature 0.3); the old
+    // project values (deepseek-v4-flash, temperature 0.5) must be gone.
+    assert.equal(got1.data.config.modelOverrides["builtin:coordinator"].model, "deepseek-v4-pro", "cleared coordinator falls back to the built-in default override");
+    assert.equal(got1.data.config.modelOverrides["builtin:coordinator"].temperature, 0.3);
+    assert.equal(got1.data.config.modelOverrides.Worker.model, "deepseek-v4-pro");
+    assert.equal(got1.data.config.modelOverrides.CustomAgent.model, "deepseek-v4-pro", "custom agent override stays in the file");
+    let yaml = readFileSync(join(work, ".orbloop", "config.yaml"), "utf-8");
+    assert.equal(/builtin:coordinator/.test(yaml), false, "cleared coordinator override must be deleted from config.yaml");
+    assert.match(yaml, /Worker:/);
+    assert.match(yaml, /CustomAgent:/);
+    assert.equal(/temperature:/.test(yaml), false, "untouched temperature values (project/default/user) are not written");
+    assert.equal(/maxTokens:/.test(yaml), false, "untouched maxTokens values are not written");
+    assert.equal(/contextWindow:/.test(yaml), false, "default contextWindow is not pinned into the project file");
+    assert.equal(/thinking:/.test(yaml), false);
+    assert.equal(/apiEndpoint:/.test(yaml), false);
+
+    // Clear all built-in agent overrides; CustomAgent is not a SETTINGS_AGENT so it stays.
+    const second = await api(desktop, "/api/config", { config: { providers, modelOverrides: {} } });
+    assert.equal(second.status, 200, JSON.stringify(second.data));
+    const got2 = await api(desktop, "/api/config");
+    assert.equal(got2.data.config.modelOverrides["builtin:coordinator"].model, "deepseek-v4-pro");
+    assert.equal(got2.data.config.modelOverrides["builtin:coordinator"].temperature, 0.3);
+    assert.equal(got2.data.config.modelOverrides.Worker.model, "um1", "cleared Worker override falls back to the user-level override, not the project one");
+    assert.equal(got2.data.config.modelOverrides.Worker.temperature, 0.25);
+    assert.equal(got2.data.config.modelOverrides.CustomAgent.model, "deepseek-v4-pro");
+    yaml = readFileSync(join(work, ".orbloop", "config.yaml"), "utf-8");
+    assert.equal(/Worker:/.test(yaml), false, "cleared Worker override must be deleted from config.yaml");
+    assert.match(yaml, /CustomAgent:/);
+
+    // Workspace without a project config: the effective config shows the user-level
+    // literal provider, but saving must NOT copy that literal key into the project file.
+    desktop2 = await createDesktopServer({
+      workspace: work2, port: 0,
+      env: {
+        ORBLOOP_DATA_HOME: home,
+        ORBLOOP_TEST: "1",
+        ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
+        DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
+      },
+    });
+    const eff2 = await api(desktop2, "/api/config");
+    assert.equal(eff2.status, 200);
+    const effectiveUser = eff2.data.config.providers.find((p) => p.name === "userlit");
+    assert.ok(effectiveUser && effectiveUser.hasLiteralApiKey === true, "effective config sees the user-level literal key");
+    const save2 = await api(desktop2, "/api/config", {
+      config: {
+        providers: [
+          { name: "userlit", type: "openai", baseUrl: "https://user.example.com/v1", apiKeyEnv: "", models: ["um1"] },
+          { name: "openai", type: "openai", baseUrl: "https://api.openai.com/v1", apiKeyEnv: "OPENAI_API_KEY", models: ["gpt-test"] },
+        ],
+        modelOverrides: { "builtin:coordinator": { provider: "openai", model: "gpt-test" } },
+      },
+      envVars: { OPENAI_API_KEY: "sk-test-openai-isolated-0123456789" },
+    });
+    assert.equal(save2.status, 200, JSON.stringify(save2.data));
+    const projectYaml2 = readFileSync(join(work2, ".orbloop", "config.yaml"), "utf-8");
+    assert.equal(projectYaml2.includes("sk-user-level-literal-secret-0123456789"), false, "user-level literal key must never be copied into the workspace config");
+    assert.equal(/temperature:/.test(projectYaml2), false, "default model temperature is not pinned");
+    assert.equal(/maxTokens:/.test(projectYaml2), false);
+    assert.equal(/contextWindow:/.test(projectYaml2), false);
+    assert.equal(/thinking:/.test(projectYaml2), false);
+    assert.equal(/apiEndpoint:/.test(projectYaml2), false);
+    assert.match(projectYaml2, /name: openai/);
+    assert.equal(JSON.stringify(save2.data).includes("sk-user-level-literal-secret-0123456789"), false);
+  } finally {
+    try { await desktop2?.close(); } catch { /* cleanup */ }
+    try { await desktop?.close(); } catch { /* cleanup */ }
+    cleanupDir(root);
+  }
+});
+
+test("desktop settings: envVars-only save leaves config.yaml byte-identical; control characters rejected", { timeout: 180_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "ouro-desktop-settings-envonly-"));
+  const home = join(root, "data");
+  const work = join(root, "work");
+  mkdirSync(join(work, ".orbloop"), { recursive: true });
+  const cfgPath = join(work, ".orbloop", "config.yaml");
+  writeFileSync(cfgPath, [
+    "# hand-written comment that must survive a key-only save",
+    "providers:",
+    "  - name: deepseek",
+    "    type: openai",
+    '    apiKey: "${DEEPSEEK_API_KEY}"',
+    "    baseUrl: https://api.deepseek.com   # trailing comment",
+    "    models: [deepseek-v4-flash]",
+    "",
+  ].join("\n"), "utf-8");
+  const before = readFileSync(cfgPath);
+  let desktop;
+  try {
+    desktop = await createDesktopServer({
+      workspace: work, port: 0,
+      env: {
+        ORBLOOP_DATA_HOME: home,
+        ORBLOOP_TEST: "1",
+        ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
+        DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
+      },
+    });
+    const saved = await api(desktop, "/api/config", { envVars: { EXTRA_TEST_KEY: "sk-env-only-0123456789" } });
+    assert.equal(saved.status, 200, JSON.stringify(saved.data));
+    assert.equal(JSON.stringify(saved.data).includes("sk-env-only-0123456789"), false, "key value never echoed");
+    const after = readFileSync(cfgPath);
+    assert.equal(Buffer.compare(before, after), 0, "envVars-only save must leave config.yaml byte-identical");
+    assert.match(readFileSync(join(work, ".env"), "utf-8"), /^EXTRA_TEST_KEY=sk-env-only-0123456789$/m);
+
+    const envBefore = readFileSync(join(work, ".env"), "utf-8");
+    for (const bad of ["a\tb", "a\x1bb", "a\nINJECTED=1"]) {
+      const r = await api(desktop, "/api/config", { envVars: { EXTRA_TEST_KEY: bad } });
+      assert.equal(r.status, 400, `control char value must be rejected: ${JSON.stringify(bad)}`);
+      assert.match(r.data.error, /control character/);
+    }
+    assert.equal(readFileSync(join(work, ".env"), "utf-8"), envBefore, "rejected envVars writes nothing");
+    assert.equal(Buffer.compare(before, readFileSync(cfgPath)), 0);
+  } finally {
+    try { await desktop?.close(); } catch { /* cleanup */ }
+    cleanupDir(root);
+  }
+});
+
+test("desktop settings: applySettings holds the mutation lock; query/newSession/switchWorkspace/concurrent save are rejected while saving", { timeout: 240_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "ouro-desktop-settings-lock-"));
+  const home = join(root, "data");
+  const work = join(root, "work");
+  const dirB = join(root, "b");
+  mkdirSync(work, { recursive: true });
+  mkdirSync(dirB, { recursive: true });
+  let desktop;
+  try {
+    desktop = await createDesktopServer({
+      workspace: work, port: 0,
+      env: {
+        ORBLOOP_DATA_HOME: home,
+        ORBLOOP_TEST: "1",
+        ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
+        DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
+      },
+    });
+    const originalRead = desktop.bridge.readProjectConfigFile.bind(desktop.bridge);
+    let releaseGate;
+    const gate = new Promise((r) => { releaseGate = r; });
+    let hold = true;
+    desktop.bridge.readProjectConfigFile = async () => {
+      if (hold) { hold = false; await gate; }
+      return originalRead();
+    };
+    const saving = desktop.bridge.applySettings({ envVars: { DESKTOP_LOCK_TEST: "1" } });
+    await sleep(60);
+    assert.equal(desktop.bridge.switching, true, "settings save holds the mutation lock");
+
+    const q = await api(desktop, "/api/query", { text: "during save" });
+    assert.equal(q.status, 409, JSON.stringify(q.data));
+    assert.match(q.data.error, /settings are being saved/i);
+    await assert.rejects(() => desktop.bridge.query("direct query during save"), /settings are being saved/i);
+    await assert.rejects(() => desktop.bridge.newSession(), /settings are being saved/i);
+    await assert.rejects(() => desktop.bridge.forkSession(), /settings are being saved/i);
+    await assert.rejects(() => desktop.bridge.switchWorkspace(dirB), /settings are being saved/i);
+    const second = await api(desktop, "/api/config", { envVars: { DESKTOP_LOCK_TEST_2: "2" } });
+    assert.equal(second.status, 409, JSON.stringify(second.data));
+    assert.match(second.data.error, /settings are being saved/i);
+    assert.equal(desktop.bridge.busy, false, "rejected query during save does not leave the bridge busy");
+
+    releaseGate();
+    const result = await saving;
+    assert.ok(result.snapshot.sessionId);
+    assert.equal(desktop.bridge.switching, false, "lock released after save");
+    assert.equal(desktop.bridge._mutationKind, null);
+    assert.equal(desktop.bridge.env.DESKTOP_LOCK_TEST, "1");
+    assert.equal(existsSync(join(work, ".orbloop", "config.yaml")), false, "envVars-only save did not create a project config file");
+
+    const from = desktop.bridge.events.length;
+    const q2 = await api(desktop, "/api/query", { text: "after save" });
+    assert.equal(q2.status, 200);
+    await desktop.bridge.waitFor((e) => e.type === "done" && e.id === q2.data.id, { from, timeoutMs: 60_000, label: "post-lock-save done" });
+  } finally {
+    try { await desktop?.close(); } catch { /* cleanup */ }
+    cleanupDir(root);
+  }
 });

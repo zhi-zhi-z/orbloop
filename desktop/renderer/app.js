@@ -34,6 +34,11 @@ const state = {
   filesTimer: null,
   countdownTimer: null,
   toastTimer: null,
+  settings: {
+    open: false, loading: false, saving: false, tab: "models",
+    data: null, draft: null, error: "", notice: null,
+    keyEnv: "", keyValue: "", keyConfirm: null,
+  },
 };
 
 function h(tag, props, ...children) {
@@ -980,6 +985,396 @@ function setupWorkspaceSwitch() {
   };
 }
 
+// ---- settings: model providers + API key -----------------------------------
+// Model/provider config mirrors the CLI /switch page's fields (providers with a
+// `${ENV_VAR}` key reference + per-agent modelOverrides) and is read/written via
+// the engine's config_get/config_set. The key value itself is never read back:
+// the API Key tab only writes it to the current workspace's .env through
+// config_set.envVars, then restarts the engine with `continue` (same session).
+const SETTINGS_PRESETS = [
+  { label: "DeepSeek", name: "deepseek", type: "openai", baseUrl: "https://api.deepseek.com", apiKeyEnv: "DEEPSEEK_API_KEY", models: ["deepseek-v4-flash", "deepseek-v4-pro"] },
+  { label: "OpenAI", name: "openai", type: "openai", baseUrl: "https://api.openai.com/v1", apiKeyEnv: "OPENAI_API_KEY", models: [] },
+  { label: "硅基流动", name: "siliconflow", type: "openai", baseUrl: "https://api.siliconflow.cn/v1", apiKeyEnv: "SILICONFLOW_API_KEY", models: [] },
+  { label: "通义千问", name: "qwen", type: "openai", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", apiKeyEnv: "DASHSCOPE_API_KEY", models: [] },
+  { label: "智谱", name: "zhipu", type: "openai", baseUrl: "https://open.bigmodel.cn/api/paas/v4", apiKeyEnv: "ZHIPU_API_KEY", models: [] },
+  { label: "Moonshot", name: "moonshot", type: "openai", baseUrl: "https://api.moonshot.cn/v1", apiKeyEnv: "MOONSHOT_API_KEY", models: ["kimi-k2.6", "kimi-k2.7-code"] },
+];
+const SETTINGS_AGENTS = [
+  { id: "builtin:coordinator", name: "Coordinator", desc: "主推理（协调者）" },
+  { id: "Worker", name: "Worker", desc: "工具执行 / 子任务" },
+  { id: "Specialist", name: "Specialist", desc: "技能专用" },
+];
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function settingsClone(o) { try { return JSON.parse(JSON.stringify(o || {})); } catch { return {}; } }
+
+function renderSettings() {
+  const root = $("settings-root");
+  root.replaceChildren();
+  const st = state.settings;
+  if (!st.open) return;
+  const paths = (st.data && st.data.paths) || {};
+  const dialog = h("div", { class: "settings-modal", role: "dialog", "aria-modal": "true", "aria-label": "设置" });
+  const head = h("div", { class: "settings-head" },
+    h("div", { class: "settings-head-row" },
+      h("div", {},
+        h("div", { class: "settings-title", text: "设置" }),
+        h("div", { class: "settings-sub", text: `模型与供应商 · API Key · 仅当前工作区${paths.workspace ? "：" + paths.workspace : ""}` }),
+      ),
+      h("button", { class: "settings-close", text: "关闭（Esc）", onclick: closeSettings }),
+    ),
+    h("div", { class: "settings-tabs" },
+      h("button", { class: `settings-tab${st.tab === "models" ? " active" : ""}`, text: "模型与供应商", onclick: () => { st.tab = "models"; st.notice = null; st.keyConfirm = null; renderSettings(); } }),
+      h("button", { class: `settings-tab${st.tab === "key" ? " active" : ""}`, text: "API Key", onclick: () => { st.tab = "key"; st.notice = null; st.keyConfirm = null; renderSettings(); } }),
+    ),
+  );
+  dialog.append(head);
+  const body = h("div", { class: "settings-body" });
+  if (st.notice) body.append(h("div", { class: `settings-notice ${st.notice.kind === "ok" ? "ok" : "bad"}`, text: st.notice.text }));
+  if (st.loading) {
+    body.append(h("div", { class: "settings-note", text: "正在读取配置…" }));
+  } else if (st.error) {
+    body.append(h("div", { class: "settings-notice bad", text: st.error }));
+    body.append(h("div", { class: "settings-actions" }, h("button", { class: "ghost", text: "重试", onclick: () => openSettings() })));
+  } else if (st.tab === "key") {
+    renderSettingsKeyTab(body);
+  } else {
+    renderSettingsModelsTab(body);
+  }
+  dialog.append(body);
+  const mask = h("div", { class: "modal-mask settings-mask", onclick: (e) => { if (e.target === mask) closeSettings(); } }, dialog);
+  root.append(mask);
+}
+
+function settingsInput(value, onInput, opts = {}) {
+  const inp = h("input", { type: opts.type || "text", placeholder: opts.placeholder || "", autocomplete: "off" });
+  inp.value = value ?? "";
+  inp.addEventListener("input", () => onInput(inp.value));
+  return inp;
+}
+function settingsTextarea(value, onInput, placeholder) {
+  const ta = h("textarea", { placeholder: placeholder || "", rows: "3" });
+  ta.value = value ?? "";
+  ta.addEventListener("input", () => onInput(ta.value));
+  return ta;
+}
+function settingsField(label, control, full = false) {
+  return h("div", { class: `settings-field${full ? " full" : ""}` }, h("label", { text: label }), control);
+}
+
+function renderSettingsModelsTab(body) {
+  const st = state.settings;
+  const draft = st.draft;
+  if (!draft) return;
+  if (!Array.isArray(draft.providers)) draft.providers = [];
+  if (!draft.modelOverrides || typeof draft.modelOverrides !== "object") draft.modelOverrides = {};
+  const paths = (st.data && st.data.paths) || {};
+
+  body.append(h("div", { class: "settings-section" },
+    h("div", { class: "settings-section-title", text: "供应商" }),
+    h("div", { class: "settings-hint", text: "这里只填「密钥环境变量名」（如 DEEPSEEK_API_KEY），不在这里存 Key 明文；Key 请到「API Key」页填写，会写进当前工作区的 .env。保存后配置写入 .orbloop/config.yaml。" }),
+  ));
+
+  for (let i = 0; i < draft.providers.length; i++) {
+    const p = draft.providers[i];
+    const headName = h("span", { class: "provider-name", text: p.name || "(未命名供应商)" });
+    const nameInput = settingsInput(p.name, (v) => { p.name = v; headName.textContent = v || "(未命名供应商)"; }, { placeholder: "供应商名称，例如 deepseek" });
+    const typeSel = h("select", {},
+      ...["openai", "deepseek", "anthropic", "ollama"].map((t) => h("option", { value: t, text: t })),
+    );
+    const currentType = String(p.type || "openai");
+    if (!["openai", "deepseek", "anthropic", "ollama"].includes(currentType)) {
+      // Existing config with a type this build does not know: show it verbatim
+      // instead of silently coercing it to openai.
+      typeSel.append(h("option", { value: currentType, text: `${currentType}（当前配置）` }));
+    }
+    typeSel.value = currentType;
+    typeSel.addEventListener("change", () => { p.type = typeSel.value; });
+    const baseInput = settingsInput(p.baseUrl, (v) => { p.baseUrl = v; }, { placeholder: "https://api.deepseek.com" });
+    const envInput = settingsInput(p.apiKeyEnv, (v) => { p.apiKeyEnv = v.trim(); }, { placeholder: "DEEPSEEK_API_KEY" });
+    const modelsTa = settingsTextarea((p.models || []).join("\n"), (v) => { p.models = v.split(/\r?\n/).map((x) => x.trim()).filter(Boolean); }, "每行一个模型名，例如 deepseek-v4-flash");
+    const card = h("div", { class: "provider-card" },
+      h("div", { class: "provider-head" },
+        headName,
+        h("span", { class: "spacer" }),
+        h("div", { class: "provider-actions" },
+          h("button", { class: "ghost mini", text: "复制", onclick: () => {
+            let n = (p.name || "provider") + "-copy";
+            let k = 2;
+            while (draft.providers.some((x) => x.name === n)) n = `${p.name || "provider"}-copy${k++}`;
+            draft.providers.push({ ...p, name: n, models: [...(p.models || [])] });
+            renderSettings();
+          } }),
+          h("button", { class: "danger-ghost", text: "删除", onclick: () => {
+            if (draft.providers.length <= 1) { toast("至少保留一个供应商"); return; }
+            draft.providers.splice(i, 1);
+            renderSettings();
+          } }),
+        ),
+      ),
+      h("div", { class: "settings-grid" },
+        settingsField("名称", nameInput),
+        settingsField("类型", typeSel),
+        settingsField("Base URL", baseInput),
+        settingsField("密钥环境变量名（存为 ${名称} 引用）", envInput),
+        settingsField("模型列表", modelsTa, true),
+      ),
+    );
+    if (p.hasLiteralApiKey && !p.apiKeyEnv) {
+      card.append(h("div", { class: "settings-hint", text: "⚠ 配置里已有字面量密钥（不会显示、不会覆盖）；填入上面的环境变量名并保存后，会改用 .env 引用。" }));
+    }
+    body.append(card);
+  }
+
+  const presetRow = h("div", { class: "preset-row" });
+  for (const preset of SETTINGS_PRESETS) {
+    presetRow.append(h("button", {
+      class: "preset-btn", text: `+ ${preset.label}`,
+      onclick: () => {
+        if (draft.providers.some((x) => x.name === preset.name)) { toast(`供应商「${preset.name}」已存在`); return; }
+        draft.providers.push({ name: preset.name, type: preset.type, baseUrl: preset.baseUrl, apiKeyEnv: preset.apiKeyEnv, models: [...preset.models], hasLiteralApiKey: false });
+        renderSettings();
+      },
+    }));
+  }
+  presetRow.append(h("button", {
+    class: "preset-btn", text: "+ 自定义",
+    onclick: () => {
+      let n = "new-provider"; let k = 2;
+      while (draft.providers.some((x) => x.name === n)) n = `new-provider-${k++}`;
+      draft.providers.push({ name: n, type: "openai", baseUrl: "https://api.example.com/v1", apiKeyEnv: "NEW_PROVIDER_API_KEY", models: [], hasLiteralApiKey: false });
+      renderSettings();
+    },
+  }));
+  body.append(h("div", { class: "settings-section" }, h("div", { class: "settings-section-title", text: "添加供应商" }), presetRow));
+
+  const agentsSection = h("div", { class: "settings-section" },
+    h("div", { class: "settings-section-title", text: "按 Agent 选择模型" }),
+    h("div", { class: "settings-hint", text: "每个 Agent 单独选模型；不选则使用第一个可用供应商 + 默认模型。切换供应商后记得给对应 Agent 选上新模型。" }),
+  );
+  for (const agent of SETTINGS_AGENTS) {
+    const override = draft.modelOverrides[agent.id] || null;
+    const sel = h("select", { "aria-label": `${agent.name} 模型` }, h("option", { value: "", text: "— 默认（第一个可用供应商 + 默认模型）—" }));
+    for (const p of draft.providers) {
+      if (!p.name) continue;
+      const group = h("optgroup", { label: p.name });
+      for (const m of (p.models || [])) group.append(h("option", { value: `${p.name}/${m}`, text: `${p.name} / ${m}` }));
+      if (p.models && p.models.length) sel.append(group);
+    }
+    const currentVal = override ? `${override.provider}/${override.model}` : "";
+    sel.value = currentVal;
+    if (sel.value !== currentVal) {
+      // Existing override points at a provider/model no longer listed; show it so it is not silently lost.
+      if (currentVal) sel.append(h("option", { value: currentVal, text: `${currentVal}（当前配置）` }));
+      sel.value = currentVal;
+    }
+    sel.addEventListener("change", () => {
+      const v = sel.value;
+      if (!v) { delete draft.modelOverrides[agent.id]; return; }
+      const idx = v.indexOf("/");
+      const provider = v.slice(0, idx);
+      const model = v.slice(idx + 1);
+      draft.modelOverrides[agent.id] = { ...(draft.modelOverrides[agent.id] || {}), provider, model };
+    });
+    agentsSection.append(h("div", { class: "agent-row" },
+      h("div", { class: "agent-name" }, agent.name, h("small", { text: agent.desc })),
+      sel,
+    ));
+  }
+  body.append(agentsSection);
+
+  const saveBtn = h("button", { class: "primary", text: st.saving ? "保存并重启引擎中…" : "保存并应用（重启引擎，保留当前会话）", disabled: st.saving, onclick: saveSettingsModels });
+  body.append(h("div", { class: "settings-actions" },
+    saveBtn,
+    h("span", { class: "spacer" }),
+    h("span", { class: "settings-hint", text: paths.configPath ? `写入：${paths.configPath}` : "" }),
+  ));
+}
+
+function renderSettingsKeyTab(body) {
+  const st = state.settings;
+  const data = st.data || {};
+  const cfg = data.config || {};
+  const keyStatus = data.keyStatus || {};
+  const paths = data.paths || {};
+  const providers = Array.isArray(cfg.providers) ? cfg.providers : [];
+
+  body.append(h("div", { class: "settings-section" },
+    h("div", { class: "settings-section-title", text: "写入位置（最保守：仅当前工作区）" }),
+    h("div", { class: "settings-note" },
+      h("div", { text: `工作区：${paths.workspace || ""}` }),
+      h("div", { text: `.env：${paths.envPath || ""}` }),
+      h("div", { text: `config.yaml：${paths.configPath || ""}` }),
+      h("div", { class: "settings-hint", text: "Key 只写入当前工作区的 .env（引擎 writePrivateFile 0600）；不写用户级 ~/.orbloop；不显示、不回传、不写日志。" }),
+    ),
+  ));
+
+  const statusSection = h("div", { class: "settings-section" },
+    h("div", { class: "settings-section-title", text: "各供应商密钥状态" }),
+  );
+  if (!providers.length) statusSection.append(h("div", { class: "settings-note", text: "还没有供应商，请先到「模型与供应商」页配置。" }));
+  for (const p of providers) {
+    let badge;
+    if (p.hasLiteralApiKey && !p.apiKeyEnv) {
+      badge = h("span", { class: "key-badge warn", text: "配置里有字面量密钥（不显示）" });
+    } else if (!p.apiKeyEnv) {
+      badge = h("span", { class: "key-badge warn", text: "未填环境变量名" });
+    } else {
+      const s = keyStatus[p.apiKeyEnv] || {};
+      if (s.inProcessEnv) badge = h("span", { class: "key-badge ok", text: "已设置（环境变量，优先）" });
+      else if (s.inEnvFile) badge = h("span", { class: "key-badge ok", text: "已设置（.env）" });
+      else badge = h("span", { class: "key-badge warn", text: "未设置" });
+    }
+    statusSection.append(h("div", { class: "key-row" },
+      h("span", { class: "key-provider", text: p.name || "(未命名)" }),
+      h("span", { class: "key-env", text: p.apiKeyEnv ? "${" + p.apiKeyEnv + "}" : (p.hasLiteralApiKey ? "（字面量，已隐藏）" : "（未配置）") }),
+      badge,
+    ));
+  }
+  body.append(statusSection);
+
+  const withEnv = providers.filter((p) => p.apiKeyEnv);
+  const formSection = h("div", { class: "settings-section" },
+    h("div", { class: "settings-section-title", text: "设置 / 更换 API Key" }),
+  );
+  if (!withEnv.length) {
+    formSection.append(h("div", { class: "settings-note", text: "没有可写 Key 的供应商：请先到「模型与供应商」页给供应商填上「密钥环境变量名」（如 DEEPSEEK_API_KEY）并保存。" }));
+  } else {
+    if (!withEnv.some((p) => p.apiKeyEnv === st.keyEnv)) st.keyEnv = withEnv[0].apiKeyEnv;
+    const provSel = h("select", { "aria-label": "选择供应商" },
+      ...withEnv.map((p) => h("option", { value: p.apiKeyEnv, text: `${p.name} → \${${p.apiKeyEnv}}` })),
+    );
+    provSel.value = st.keyEnv;
+    provSel.addEventListener("change", () => { st.keyEnv = provSel.value; st.keyConfirm = null; st.keyValue = ""; renderSettings(); });
+    const keyInp = settingsInput(st.keyValue, (v) => { st.keyValue = v; }, { type: "password", placeholder: "粘贴 sk- 开头的 Key（不会回显已保存值）" });
+    keyInp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); askConfirmKey(); } });
+    const askBtn = h("button", { class: "primary", text: "保存 Key…", onclick: askConfirmKey });
+    formSection.append(h("div", { class: "settings-hint", text: "选供应商后粘贴新 Key。保存时先弹出确认（写明目标 .env 路径），确认后写入并重启引擎；.env 不会覆盖启动器已有的同名环境变量，所以本次桌面会话也会同步使用新值。" }));
+    formSection.append(h("div", { class: "key-form" },
+      settingsField("供应商 → 环境变量", provSel),
+      settingsField("新的 API Key", keyInp),
+      askBtn,
+    ));
+    if (st.keyConfirm) {
+      const kc = st.keyConfirm;
+      formSection.append(h("div", { class: "confirm-strip" },
+        h("div", { text: `确认把 ${kc.envVar} 写入下面这个文件？（只影响当前工作区；同名旧值会被替换）` }),
+        h("span", { class: "path", text: paths.envPath || "(当前工作区 .env)" }),
+        h("div", { class: "settings-hint", text: "Key 值不会显示在页面/日志/发送内容里；写入后引擎立即重启并保留当前会话。" }),
+        h("div", { class: "settings-actions" },
+          h("button", { class: "primary", text: st.saving ? "写入中…" : "确认写入", disabled: st.saving, onclick: confirmSaveKey }),
+          h("button", { class: "ghost", text: "取消", disabled: st.saving, onclick: () => { st.keyConfirm = null; renderSettings(); } }),
+        ),
+      ));
+    }
+  }
+  body.append(formSection);
+}
+
+function askConfirmKey() {
+  const st = state.settings;
+  const key = String(st.keyValue || "").trim();
+  if (!st.keyEnv || !ENV_NAME_RE.test(st.keyEnv)) { toast("环境变量名不合法"); return; }
+  if (!key) { toast("请输入 API Key"); return; }
+  if (/[\r\n\0]/.test(st.keyValue)) { toast("Key 不能包含换行或控制字符"); return; }
+  if (key.length > 4096) { toast("Key 太长"); return; }
+  st.keyValue = key;
+  st.keyConfirm = { envVar: st.keyEnv, value: key };
+  renderSettings();
+}
+
+function applySettingsResponse(r) {
+  const st = state.settings;
+  st.data = { config: r.config, keyStatus: r.keyStatus, paths: r.paths };
+  st.draft = settingsClone(r.config);
+  if (r.snapshot) applySnapshot(r.snapshot, { replaceChat: true });
+  clearBanner();
+}
+
+async function saveSettingsModels() {
+  const st = state.settings;
+  if (st.saving) return;
+  const draft = st.draft;
+  const providers = (draft.providers || []).map((p) => ({
+    name: String(p.name || "").trim(),
+    type: p.type || "openai",
+    baseUrl: String(p.baseUrl || "").trim(),
+    apiKeyEnv: String(p.apiKeyEnv || "").trim(),
+    models: Array.isArray(p.models) ? p.models : [],
+  }));
+  const names = new Set();
+  for (const p of providers) {
+    if (!p.name) { toast("供应商名称不能为空"); return; }
+    if (names.has(p.name)) { toast(`供应商名称重复：${p.name}`); return; }
+    names.add(p.name);
+    if (p.apiKeyEnv && !ENV_NAME_RE.test(p.apiKeyEnv)) { toast(`「${p.name}」的密钥环境变量名不合法`); return; }
+  }
+  // Send only the fields the UI edits (provider/model); untouched temperature /
+  // maxTokens / contextWindow stay as they are in the existing config file.
+  const modelOverrides = {};
+  for (const [id, o] of Object.entries(draft.modelOverrides || {})) {
+    if (!o || typeof o !== "object") continue;
+    const provider = String(o.provider || "").trim();
+    const model = String(o.model || "").trim();
+    if (!provider || !model) continue;
+    modelOverrides[id] = { provider, model };
+  }
+  st.saving = true; st.notice = null; renderSettings();
+  try {
+    const r = await api("/api/config", { config: { providers, modelOverrides } });
+    applySettingsResponse(r);
+    st.notice = { kind: "ok", text: `已保存并应用：配置写入 ${r.paths.configPath}；引擎已重启，当前会话已保留。\n如果某个供应商还没有设置 Key，请到「API Key」页填写。` };
+  } catch (e) {
+    st.notice = { kind: "bad", text: `保存失败：${e.message}` };
+  }
+  st.saving = false;
+  renderSettings();
+}
+
+async function confirmSaveKey() {
+  const st = state.settings;
+  if (st.saving || !st.keyConfirm) return;
+  const { envVar, value } = st.keyConfirm;
+  st.saving = true; st.notice = null; renderSettings();
+  try {
+    const r = await api("/api/config", { envVars: { [envVar]: value } });
+    st.keyValue = "";
+    st.keyConfirm = null;
+    applySettingsResponse(r);
+    st.notice = { kind: "ok", text: `已写入 ${envVar} 到当前工作区 .env，并重启引擎（当前会话已保留）。` };
+    toast("API Key 已保存并生效");
+  } catch (e) {
+    st.keyValue = "";
+    st.keyConfirm = null;
+    st.notice = { kind: "bad", text: `写入 Key 失败：${e.message}` };
+  }
+  st.saving = false;
+  renderSettings();
+}
+
+async function openSettings() {
+  const st = state.settings;
+  st.open = true; st.loading = true; st.error = ""; st.notice = null; st.keyConfirm = null; st.keyValue = "";
+  renderSettings();
+  try {
+    const r = await api("/api/config");
+    st.data = r;
+    st.draft = settingsClone(r.config);
+    const first = (st.draft.providers || []).find((p) => p.apiKeyEnv);
+    st.keyEnv = first ? first.apiKeyEnv : "";
+  } catch (e) {
+    st.error = `读取设置失败：${e.message}`;
+  }
+  st.loading = false;
+  renderSettings();
+}
+
+function closeSettings() {
+  if (state.settings.saving) { toast("正在保存，请稍候…"); return; }
+  state.settings.open = false;
+  renderSettings();
+}
+
 // ---- actions ----------------------------------------------------------------
 async function sendMessage() {
   const input = $("input");
@@ -1035,6 +1430,7 @@ async function boot() {
   $("fork-session").onclick = forkSession;
   $("refresh-sessions").onclick = refreshSessions;
   $("refresh-files").onclick = refreshFilesNow;
+  $("open-settings").onclick = openSettings;
   document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => switchInspectorTab(b.dataset.view); });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
@@ -1060,6 +1456,11 @@ async function boot() {
       e.preventDefault();
       state.pendingDelete = null;
       renderModal();
+      return;
+    }
+    if (state.settings.open) {
+      e.preventDefault();
+      closeSettings();
     }
   });
   renderChat(); renderStatus(); renderFiles(); renderViewer(); updateComposer();

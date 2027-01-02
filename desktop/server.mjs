@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { extname, resolve, dirname } from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { EngineBridge, REPO_ROOT } from "./bridge.mjs";
+import { EngineBridge, REPO_ROOT, sanitizeConfigForUi } from "./bridge.mjs";
 
 const RENDERER_DIR = resolve(REPO_ROOT, "desktop", "renderer");
 
@@ -175,6 +175,17 @@ export async function createDesktopServer(opts = {}) {
           const status = await bridge.refreshStatus();
           return sendJson(res, 200, { ok: true, status });
         }
+        case "/api/config": {
+          if (req.method === "GET") {
+            const raw = await bridge.configGet();
+            const config = sanitizeConfigForUi(raw);
+            return sendJson(res, 200, { ok: true, config, keyStatus: bridge.keyStatusFor(config), paths: bridge.configPaths() });
+          }
+          if (req.method !== "POST") return sendJson(res, 405, { error: "method not allowed" });
+          const result = await bridge.applySettings({ config: body.config, envVars: body.envVars });
+          const config = sanitizeConfigForUi(result.config);
+          return sendJson(res, 200, { ok: true, config, keyStatus: bridge.keyStatusFor(config), paths: bridge.configPaths(), snapshot: result.snapshot });
+        }
         case "/api/files": {
           const files = await bridge.refreshFiles();
           return sendJson(res, 200, { ok: true, files });
@@ -199,7 +210,7 @@ export async function createDesktopServer(opts = {}) {
       }
     } catch (err) {
       const msg = String(err?.message ?? err);
-      const status = /running|cancel it|already running|switching|starting|active session|cannot delete|open in another instance|still open|live owner|another workspace/i.test(msg) ? 409 : /required|empty|invalid JSON|invalid session|too large/i.test(msg) ? 400 : 500;
+      const status = /running|cancel it|already running|switching|starting|being saved|being updated|active session|cannot delete|open in another instance|still open|live owner|another workspace/i.test(msg) ? 409 : /required|empty|invalid JSON|invalid session|too large|invalid env|invalid config|invalid provider|invalid baseUrl|invalid model|invalid env var|invalid modelOverrides|unsupported provider/i.test(msg) ? 400 : 500;
       return sendJson(res, status, { error: msg });
     }
   });
