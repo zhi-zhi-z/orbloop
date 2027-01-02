@@ -7,6 +7,7 @@ import { reportError } from "../util/error-report.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { VERSION } from "../version.js";
+import { scrubProxyEnv } from "../security/proxy-env.js";
 import type {
   McpServerConfig, McpToolDefinition, CallToolRequest, CallToolResult,
   McpServerInfo, McpConnectionState,
@@ -56,7 +57,11 @@ export class McpClient {
 
     this.process = spawn(cmd, args, {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, ...this.config.env },
+      // Inherited environment, minus proxy credentials: a third-party stdio
+      // server has no business receiving `user:pass@` out of the user's shell.
+      // `config.env` is applied afterwards on purpose — a proxy the user wrote
+      // into the server's own entry is theirs to set, not something to rewrite.
+      env: { ...scrubProxyEnv(), ...this.config.env },
     });
 
     this.process.stdout?.on("data", (chunk: Buffer) => this.handleData(chunk.toString()));

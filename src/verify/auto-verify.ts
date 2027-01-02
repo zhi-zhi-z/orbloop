@@ -9,6 +9,7 @@ import { reportError } from "../util/error-report.js";
 import { exec } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, extname } from "node:path";
+import { scrubProxyEnv } from "../security/proxy-env.js";
 
 const SOURCE_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".py", ".rs", ".go", ".kt", ".java"]);
 
@@ -73,7 +74,7 @@ export async function autoVerify(workDir: string, modifiedFiles: string[]): Prom
 function runCheck(cmd: string, cwd: string, timeoutMs: number): Promise<{ code: number | null; stdout: string }> {
   return new Promise((resolve) => {
     try {
-      const opts: import("node:child_process").ExecOptions = { cwd, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, shell: true as any };
+      const opts: import("node:child_process").ExecOptions = { cwd, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, shell: true as any, env: scrubProxyEnv() };
       const child = exec(cmd, opts, (err: Error | null, stdout: string | Buffer, stderr: string | Buffer) => {
         resolve({ code: err ? ((err as any).code ?? 1) : 0, stdout: String(stdout) + String(stderr) });
       });

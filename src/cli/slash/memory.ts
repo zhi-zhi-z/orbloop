@@ -4,6 +4,7 @@ import { exec } from "node:child_process";
 import { join } from "node:path";
 import { dataPath } from "../../data-home.js";
 import { existsSync as fexists } from "node:fs";
+import { scrubProxyEnv } from "../../security/proxy-env.js";
 import type { SlashContext } from "./context.js";
 
 export async function handleMemory(parsed: any, ctx: SlashContext): Promise<boolean> {
@@ -16,7 +17,7 @@ export async function handleMemory(parsed: any, ctx: SlashContext): Promise<bool
     const memPath = join(memDir, `${tier === "longterm" ? "longterm" : "working"}.jsonl`);
     if (!fexists(memPath)) { ln(`  ${A.D}Memory file not found: ${memPath}${A.R}`); return true; }
     const cmd = process.platform === "win32" ? `start "" "${memPath}"` : process.platform === "darwin" ? `open "${memPath}"` : `xdg-open "${memPath}"`;
-    exec(cmd);
+    exec(cmd, { env: scrubProxyEnv() });
     ln(`  ${A.g}✓ Opened ${tier}.jsonl in editor${A.R}`);
     return true;
   }

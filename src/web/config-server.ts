@@ -10,6 +10,7 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { exec } from "node:child_process";
+import { scrubProxyEnv } from "../security/proxy-env.js";
 
 const DEFAULT_PORT = parseInt(process.env["SWITCH_PORT"] || "0") || 0;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
@@ -654,5 +655,5 @@ export function openBrowser(url: string): void {
     : process.platform === "darwin"
     ? `open "${url}"`
     : `xdg-open "${url}"`;
-  exec(cmd, (err) => { if (err) console.error("Failed to open browser:", err.message); });
+  exec(cmd, { env: scrubProxyEnv() }, (err) => { if (err) console.error("Failed to open browser:", err.message); });
 }

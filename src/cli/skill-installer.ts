@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync
 import { join } from "node:path";
 import { dataPath } from "../data-home.js";
 import { execFileSync } from "node:child_process";
+import { scrubProxyEnv } from "../security/proxy-env.js";
 import yaml from "js-yaml";
 
 export interface SkillMeta {
@@ -38,6 +39,8 @@ function defaultSkillFetcher(url: string, opts: { accept?: string; timeoutMs?: n
       timeout: opts.timeoutMs ?? 10000,
       windowsHide: true,
       stdio: ["ignore", "pipe", "ignore"],
+      // Proxy credentials stay in this process; see security/proxy-env.ts.
+      env: scrubProxyEnv(),
     }).trim();
     return result || null;
   } catch {

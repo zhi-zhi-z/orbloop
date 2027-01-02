@@ -12,6 +12,7 @@ import { join, resolve as resolvePath } from "node:path";
 import { hostname } from "node:os";
 import { dataPath } from "./data-home.js";
 import { randomUUID } from "node:crypto";
+import { scrubProxyEnv } from "./security/proxy-env.js";
 import { loadConfig } from "./config/loader.js";
 import { isNoProviderError, missingProviderKeyEnvs, resolveModel } from "./llm/factory.js";
 import { initSession } from "./session/lifecycle.js";
@@ -532,7 +533,7 @@ function syncSleepMs(ms: number): void {
 function gitExecRetry(cmd: string, tries = 5): string {
   for (let i = 0; i < tries; i++) {
     try {
-      return execSync(cmd, { encoding: "utf-8", timeout: 10000, shell: true as any });
+      return execSync(cmd, { encoding: "utf-8", timeout: 10000, shell: true as any, env: scrubProxyEnv() });
     } catch (e: any) {
       const msg = String(e?.stderr || e?.message || "");
       if (msg.includes("index.lock") || msg.includes("Unable to create")) {
@@ -726,7 +727,7 @@ function notARepoFailure(err: unknown): boolean {
  */
 function inGitWorkTree(): boolean {
   try {
-    return execSync("git rev-parse --is-inside-work-tree", { encoding: "utf-8", timeout: 3000, stdio: ["ignore", "pipe", "pipe"] }).trim() === "true";
+    return execSync("git rev-parse --is-inside-work-tree", { encoding: "utf-8", timeout: 3000, stdio: ["ignore", "pipe", "pipe"], env: scrubProxyEnv() }).trim() === "true";
   } catch (e) {
     // A plain non-repo directory: nothing to commit, nothing to say.
     if (!notARepoFailure(e)) reportError("repl", e); // probe failed for another reason — say it once
@@ -747,7 +748,7 @@ function autoCommitTurnProgress(input: string): void {
   if (!inGitWorkTree()) return;
   try {
     const nullDev = process.platform === "win32" ? "2>nul" : "2>/dev/null";
-    const status = execSync(`git status --porcelain ${nullDev}`, { encoding: "utf-8", timeout: 5000, shell: true as any }).trim();
+    const status = execSync(`git status --porcelain ${nullDev}`, { encoding: "utf-8", timeout: 5000, shell: true as any, env: scrubProxyEnv() }).trim();
     if (!status) return; // clean tree — nothing to record
     const summary = input.slice(0, 60).replace(/"/g, "'");
     // add/commit retry on index.lock — two instances committing in the same
@@ -756,8 +757,8 @@ function autoCommitTurnProgress(input: string): void {
     // Capture staged diff for the commit report (commit would clear it)
     let statText = "", diffText = "";
     try {
-      statText = execSync(`git diff --cached --stat ${nullDev}`, { encoding: "utf-8", timeout: 5000, shell: true as any }).trim();
-      diffText = execSync(`git diff --cached ${nullDev}`, { encoding: "utf-8", timeout: 5000, shell: true as any }).trim();
+      statText = execSync(`git diff --cached --stat ${nullDev}`, { encoding: "utf-8", timeout: 5000, shell: true as any, env: scrubProxyEnv() }).trim();
+      diffText = execSync(`git diff --cached ${nullDev}`, { encoding: "utf-8", timeout: 5000, shell: true as any, env: scrubProxyEnv() }).trim();
     } catch  (e){ /* empty diff */  reportError("repl", e); }
     gitExecRetry(`git commit -m "[orbloop] ${summary}" ${nullDev}`);
     ln(systemLine(`git: committed [orbloop] ${summary}`, "success"));

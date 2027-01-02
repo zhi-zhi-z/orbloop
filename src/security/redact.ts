@@ -1,6 +1,8 @@
 // Shared secret redaction for tool output (read/grep/bash) and any other
 // bounded content that may contain credentials. Defensive, best-effort:
 // preserve key names / normal text, replace secret values.
+import { redactProxyCredentials } from "./proxy-env.js";
+
 export function redactSecrets(s: string): string {
   if (!s) return s;
   let out = s;
@@ -31,5 +33,9 @@ export function redactSecrets(s: string): string {
   out = out.replace(/\bBasic\s+[A-Za-z0-9+/=]{12,}/gi, "Basic [REDACTED]");
   // Credentials embedded in URLs (https://user:pass@host).
   out = out.replace(/\b(https?:\/\/)[^/\s:@]+:[^@\s/]+@/gi, "$1[REDACTED]:[REDACTED]@");
+  // Any other scheme with userinfo — proxy URLs are not necessarily HTTP
+  // (`socks5://user:pass@host:port` out of *_PROXY). Same fixed-length
+  // placeholder as the proxy-env rule, so the value and its length are gone.
+  out = redactProxyCredentials(out);
   return out;
 }
