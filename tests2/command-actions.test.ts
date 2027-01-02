@@ -148,6 +148,23 @@ test("#125 find -exec 删除：操作数进抽取，classifier 仍只管递归�
   }
 });
 
+// #112 组 1：PowerShell 表达式操作数的 caution 文案不再打印表达式碎片。
+// 只改文案 —— 判定仍是 caution（不升 dangerous），表达式那部分照旧由删除门
+// 报「未验证」。
+test("#112 表达式删除的 caution 不再打印 `(Join-Path` / `(Get-Location)` / `dist` 碎片", () => {
+  const expr = 'powershell -Command "Remove-Item -Path (Join-Path (Get-Location) dist) -Recurse -Force"';
+  const r = cls(expr);
+  assert.equal(r.dangerous, undefined, "本批不改判定：仍是 caution");
+  assert.ok(r.caution, "仍是 caution");
+  assert.doesNotMatch(String(r.caution), /Join-Path|Get-Location|dist/, `不许把碎片写成已判路径：${r.caution}`);
+  assert.match(String(r.caution), /recursive delete \(remove-item\) inside workspace/, "保留哪一类删除哪一档");
+  // 字面操作数照旧逐个列出（不是把所有 PowerShell 删除都变成一句话）
+  assert.match(String(cls('powershell -Command "Remove-Item -Recurse -Force dist"').caution), new RegExp(`inside workspace: .*dist`));
+  // 逗号数组里混着表达式时同样不打印碎片
+  const mixed = cls('powershell -Command "Remove-Item -Recurse -Force (Join-Path \'sub\' \'x\'),node_modules"');
+  assert.doesNotMatch(String(mixed.caution || mixed.dangerous), /Join-Path|x\)/, `${mixed.caution || mixed.dangerous}`);
+});
+
 test("#125 第二步 find 的 -name/-iname 只在 -maxdepth 1 + 纯合取时按 <起始目录>/<模式> 当操作数", () => {
   const scan = (cmd: string) => scanDeleteTargets(cmd, ctx);
   // scoped：表达式把选择范围限制为起始目录的直接子项，模式就是那个词。

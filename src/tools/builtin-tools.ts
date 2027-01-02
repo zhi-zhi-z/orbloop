@@ -548,7 +548,19 @@ clause are not read as the pattern either. Only the paths the
 command NAMES count: variables, \`$( )\`, globs and xargs are never refused for their
 paths — they get one "not checked" line. Scripts are never parsed: \`npm run clean\` or
 \`sh script.sh\` deletes whatever the script says and gets no line at all. This is a
-guard, not a sandbox.`,
+guard, not a sandbox.
+
+GIT: read by SUBCOMMAND, not by program name. Discarding uncommitted work is
+REPORTED, never refused — \`git restore <path>\` (unless only \`--staged\`/\`-S\`),
+\`git checkout <path>\` or \`-f\`, \`git switch -f/--force/--discard-changes\` and
+\`git reset --hard\` (global options included: \`git -C . reset --hard\`,
+\`git --no-pager reset --hard\`) each get one line saying the uncommitted changes will
+be discarded. The before/after snapshot is VISIBILITY, a file-change record: it keeps
+stat + the file list, not content, so it cannot restore a file. \`git rm\` without
+\`--cached\` goes to the same delete rules as \`rm\` — a pathspec that lands on the
+workspace root is refused, a specific path is allowed. \`git rm --cached\`,
+\`git restore --staged\`, \`git reset --mixed\`/\`--soft\`, a plain \`git switch\` and
+\`git status\` get no line.`,
     parameters: [
       { name: "command", type: T, required: true, description: "Shell command or pipeline to execute" },
       { name: "cwd", type: T, required: false, description: "Working directory (default: project root)" },

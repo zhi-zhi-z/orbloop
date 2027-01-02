@@ -23,6 +23,8 @@ CLI-native AI agent with full terminal integration. Built with TypeScript, runs 
 - **防御纵深不是边界**：MCP 输出/描述与 peer inbox 已经过 `sanitizeExternal` / `[UNTRUSTED]` 包装，外部文件、网页、WeChat、GitHub 输出也有标记与注入告警；这些降低被提示注入的概率，但**不能**替代容器/VM 或只读工具集。
 - **最小权限操作**：默认 `ask` 模式；`accept-edits` 只自动允许编辑工具；`bypass` 仅用于可信本机任务。不要把 API key、SSH key、云凭据或生产数据库放进与不可信任务相同的进程/容器。
 
+- **`git` 只做可见性，不拦、不回滚。** bash 的路径门按子命令读 `git`：会丢弃未提交改动的命令（`git restore <path>`，只 `--staged`/`-S` 时除外；`git checkout <path>`/`-f`；`git switch -f`/`--force`/`--discard-changes`；`git reset --hard`，含 `git -C . reset --hard`、`git --no-pager reset --hard`、`git -c k=v reset --hard` 这类全局选项前缀）**只加一行提示**，不拒绝、不改写意图；`git rm`（不带 `--cached`，含 `-f`）交给删除门：pathspec 落在工作区根 → 拒，删具体路径 → 放行；`git rm --cached`、`git restore --staged`、`git reset --mixed`/`--soft`、不带强制的 `git switch`、`git status` 不提示。bash 的 before-after 快照是**可见性 / 文件变更记录**：只存 stat 与文件清单、没有内容，所以被覆盖的未提交改动**不能**用它恢复。
+
 - **WeChat 是独立只读入口**：`npm run wechat`（`src/wechat-bot.ts`）在 bootstrap 前安装 one-way 只读 base 并走 shared-runtime；**必须**提供 `WECHAT_TOKEN`、`WECHAT_CORP_ID`、`WECHAT_ENCODING_AES_KEY`（43 字符；缺失/非法 fail-closed，无默认密钥）。CLI/desktop **不会**内联自动启动 WeChat。GET/POST 回调都校验 `msg_signature` + 5 分钟时间窗，重复签名会被去重；服务默认只监听 `127.0.0.1`（`WECHAT_BIND_HOST` 才显式放开）。仅设置 `WECHAT_CORP_ID` + `WECHAT_TOKEN` 后运行 `orbloop` 只会打印提示，不会在可写 queryLoop 上起服务。`ORBLOOP_WECHAT_TUNNEL=0` 可关闭自动 Cloudflare tunnel；公网回调仍需容器/VM 层面的隔离。
 
 ### 非生产推荐 / Experimental (not production-recommended)

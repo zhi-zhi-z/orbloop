@@ -36,6 +36,14 @@
 // `rg`/… . Quoted text is stripped before the redirect scan, so
 // `git commit -m "a > b"` is not read as a write.
 //
+// `git` is read by SUBCOMMAND (#112 group 2). `git restore <path>`, `git checkout
+// <path>`/`-f`, `git switch -f` and `git reset --hard` REPLACE worktree files: the
+// path survives, its uncommitted content does not, and the snapshot only stores
+// stat + the file list — so these get one visibility line, never a refusal, and
+// the write intent is untouched. `git rm` without `--cached` is a delete and goes
+// through the shared delete judgment; `--staged`-only / `--cached` / `--mixed` /
+// `--soft` / plain `git switch` / `git status` say nothing at all.
+//
 // DELETE targets are not re-derived here (issue #112): `scanDeleteTargets()` in
 // security/command-actions.ts extracts every delete operand — `rm`/`unlink`/
 // `shred`/`rimraf`, `rd`/`del`/`erase`/`Remove-Item` (judged on every platform:
@@ -151,6 +159,23 @@ const GAP_FIND_DELETE_PATTERN = "find -delete：`-name`/`-iname` 模式已按起
 const GAP_FIND_EXEC = "find -exec：内层命令不在检查范围，内层删除目标未验证（删除门只判了起始目录与 `-maxdepth 1` 下的 `-name`/`-iname` 模式）";
 const GAP_CD = "cd/pushd：后续相对路径的基准目录会变，按本条命令的 cwd 判定可能不准";
 const GAP_SCRIPT = "source/eval：脚本里的路径不在命令行上";
+
+// ---------------------------------------------------------------------------
+// #112 group 2: `git` subcommands that replace worktree files with the index or
+// a commit. They are not deletes — the path stays, its content is replaced — so
+// the answer here is one VISIBILITY line, not a refusal, and the write intent
+// (which decides whether a snapshot is taken at all) is untouched. The snapshot
+// stores stat + the file list only (src/session/file-index.ts), so the
+// overwritten content cannot be restored afterwards; that is what the note says.
+// Read by SUBCOMMAND + FLAG, after git's global options: `git -C . reset --hard`
+// is the same command as `git reset --hard`, while the classifier's
+// `/git\s+reset\s+--hard/` pattern only matches the literal word order.
+// ---------------------------------------------------------------------------
+const GIT_DISCARD_NOTE = "（快照只记 stat 与清单，没有文件内容，被覆盖的改动无法恢复）";
+const GAP_GIT_RESTORE = `git restore：用索引/提交覆盖工作区文件，被丢掉的未提交改动不在命令行上${GIT_DISCARD_NOTE}`;
+const GAP_GIT_CHECKOUT = `git checkout：带 pathspec 或 -f 时用索引/提交覆盖工作区文件，被丢掉的未提交改动不在命令行上${GIT_DISCARD_NOTE}`;
+const GAP_GIT_SWITCH_FORCE = `git switch：-f/--force/--discard-changes 会丢弃本地改动后切换，被丢掉的未提交改动不在命令行上${GIT_DISCARD_NOTE}`;
+const GAP_GIT_RESET_HARD = `git reset --hard：索引与工作区一起回退，被丢掉的未提交改动不在命令行上${GIT_DISCARD_NOTE}`;
 
 /** Device / pseudo-file targets: writing `2>nul` must never reach the user. */
 const DEVICE_TARGETS = new Set([
@@ -350,7 +375,12 @@ export function analyzeBashPaths(command: string, cwd: string): BashPathAnalysis
     });
   };
 
-  const push = (kind: BashTargetKind, token: string, flags: { glob?: boolean; expand?: boolean } = {}): void => {
+  const push = (
+    kind: BashTargetKind,
+    token: string,
+    flags: { glob?: boolean; expand?: boolean } = {},
+    command?: string,
+  ): void => {
     const tok = token.trim();
     if (!tok || tok.startsWith("-")) return;
     if (/^\d+(?:\.\d+)?%?$/.test(tok)) return;
@@ -361,11 +391,11 @@ export function analyzeBashPaths(command: string, cwd: string): BashPathAnalysis
     if (isDeviceTarget(tok)) return;
     const host = toHostPath(tok);
     const abs = isAbsolute(host) ? resolve(host) : resolve(cwd, host);
-    pushAbs(kind, abs, tok);
+    pushAbs(kind, abs, tok, command);
   };
 
-  const pushToken = (kind: BashTargetKind, token: ShellToken): void => {
-    push(kind, token.text, { glob: token.glob, expand: token.expand });
+  const pushToken = (kind: BashTargetKind, token: ShellToken, command?: string): void => {
+    push(kind, token.text, { glob: token.glob, expand: token.expand }, command);
   };
 
   // Deletes come from the SHARED extraction (#112) — the same operands
@@ -402,7 +432,7 @@ export function analyzeBashPaths(command: string, cwd: string): BashPathAnalysis
   for (const segments of parseStatements(command)) {
     for (const segment of segments) {
       for (const target of redirectTargets(segment)) push("write", target);
-      scanProgram(segment, pushToken, (gap) => gaps.add(gap));
+      scanProgram(segment, cwd, pushToken, (gap) => gaps.add(gap));
     }
   }
   return { targets, gaps: [...gaps], unverifiedDeletes: deletes.unverified };
@@ -434,10 +464,10 @@ function stripSingleQuoted(text: string): string {
   return out;
 }
 
-type PushTarget = (kind: BashTargetKind, token: ShellToken) => void;
+type PushTarget = (kind: BashTargetKind, token: ShellToken, command?: string) => void;
 
 /** Per-segment analysis: the program's literal operands, plus invisibility gaps. */
-function scanProgram(segment: string, push: PushTarget, gap: (message: string) => void): void {
+function scanProgram(segment: string, cwd: string, push: PushTarget, gap: (message: string) => void): void {
   const tokens = tokenize(segment);
   let i = 0;
   while (i < tokens.length && (ASSIGNMENT.test(tokens[i].text) || WRAPPERS.has(programName(tokens[i].text)))) i++;
@@ -483,12 +513,21 @@ function scanProgram(segment: string, push: PushTarget, gap: (message: string) =
     // scoped read no longer points at. Without a delete the start dirs are the
     // read targets this branch owns.
     if (!reading.deletes) for (const s of starts) push("read", s);
-    if (reading.deletes) gap(reading.byPattern ? GAP_FIND_DELETE_PATTERN : GAP_FIND_DELETE);
+    // The `-delete` line describes find's OWN predicate: `deletes` also counts a
+    // delete verb inside `-exec`, and printing that one here made
+    // `find build -exec rm {} +` report a `-delete` that is not on the command
+    // line — the inner command's gap line is the accurate one (#112 group 1).
+    if (reading.ownDelete) gap(reading.byPattern ? GAP_FIND_DELETE_PATTERN : GAP_FIND_DELETE);
     // Only a clause in OPERATOR position gets the `-exec` gap: `-name '-exec'` is
     // a pattern naming a file called `-exec`, and claiming an unchecked inner
     // command there sent the reader looking for a clause that does not exist
     // (#130 review, third round).
     if (reading.exec) gap(GAP_FIND_EXEC);
+    return;
+  }
+
+  if (program === "git") {
+    scanGit(args, cwd, push, gap);
     return;
   }
 
@@ -536,6 +575,115 @@ function scanProgram(segment: string, push: PushTarget, gap: (message: string) =
       else if (a.text.startsWith("if=")) push("read", { ...a, text: a.text.slice(3) });
     }
   }
+}
+
+const GIT_RESTORE_VALUE_FLAGS = new Set(["-s", "--source", "--pathspec-from-file"]);
+const GIT_RM_VALUE_FLAGS = new Set(["--pathspec-from-file"]);
+/** Options whose next word is a branch/revision, not a path (`git checkout -b x`). */
+const GIT_CHECKOUT_VALUE_FLAGS = new Set(["-b", "-B", "--orphan", "--conflict", "-t", "--track", "--pathspec-from-file"]);
+
+/**
+ * `git`'s own reading (#112 group 2). Three answers, by subcommand + flag:
+ *  - VISIBILITY (a gap line, never a refusal): `git restore <path>` unless only
+ *    the index is touched, `git checkout` with a pathspec or `-f`, `git switch`
+ *    with a force/discard flag, and `git reset --hard` (global-option variants
+ *    included). The worktree file is replaced, so uncommitted work disappears
+ *    with no trace — the snapshot cannot restore it.
+ *  - DELETE GATE: `git rm` without `--cached` hands its pathspecs to the shared
+ *    delete judgment, so a pathspec that lands on the workspace root is refused
+ *    and one naming a specific file is allowed.
+ *  - NOTHING: `git rm --cached`, `git restore --staged`, `git reset --mixed/--soft`,
+ *    `git switch` without force, `git status`, and `git stash drop/clear` — a
+ *    stash entry is not uncommitted worktree content, and dropping one is an
+ *    explicit cleanup rather than a silent discard.
+ */
+function scanGit(
+  args: ShellToken[],
+  cwd: string,
+  push: PushTarget,
+  gap: (message: string) => void,
+): void {
+  const { sub, rest, dir } = gitSubcommand(args);
+  const flag = (long: string, short?: string): boolean => rest.some((a) => a.text === long
+    || (short !== undefined && /^-[a-zA-Z]+$/.test(a.text) && a.text.includes(short)));
+  if (sub === "restore") {
+    // `--staged`/`-S` alone only moves the index; the default is the worktree,
+    // and `--worktree`/`-W` asks for it on top of a staged restore.
+    const touchesWorktree = flag("--worktree", "W") || !flag("--staged", "S");
+    if (touchesWorktree && gitOperands(rest, GIT_RESTORE_VALUE_FLAGS).length > 0) gap(GAP_GIT_RESTORE);
+    return;
+  }
+  if (sub === "checkout") {
+    if (flag("--force", "f") || gitCheckoutNamesPath(rest)) gap(GAP_GIT_CHECKOUT);
+    return;
+  }
+  if (sub === "switch") {
+    if (flag("--force", "f") || flag("--discard-changes")) gap(GAP_GIT_SWITCH_FORCE);
+    return;
+  }
+  if (sub === "reset") {
+    if (rest.some((a) => a.text === "--hard")) gap(GAP_GIT_RESET_HARD);
+    return;
+  }
+  if (sub === "rm") {
+    // `--cached` stages the removal and leaves the worktree file in place; a dry
+    // run deletes nothing.
+    if (rest.some((a) => a.text === "--cached") || flag("--dry-run", "n")) return;
+    for (const t of gitOperands(rest, GIT_RM_VALUE_FLAGS)) {
+      // `git -C <dir> rm` resolves its pathspec against that directory, not the
+      // command's own cwd — judging `.` there would read as "delete the workspace
+      // root" and refuse a delete of one subdirectory.
+      const token = dir && !isAbsolute(t.text) ? { ...t, text: resolve(cwd, dir, t.text) } : t;
+      push("delete", token, "git rm");
+    }
+  }
+}
+
+/** `git`'s global options (`-C <dir>`, `-c k=v`, `--no-pager` …) come BEFORE the
+ *  subcommand, so the subcommand is not necessarily the first argument. `dir` is
+ *  the last `-C` value, which moves where relative paths are read. */
+const GIT_GLOBAL_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]);
+
+function gitSubcommand(args: ShellToken[]): { sub: string; rest: ShellToken[]; dir: string | null } {
+  let i = 0;
+  let dir: string | null = null;
+  while (i < args.length) {
+    const t = args[i].text;
+    if (!t.startsWith("-")) break;
+    i++;
+    if (GIT_GLOBAL_VALUE_OPTIONS.has(t)) {
+      if (t === "-C" && args[i]) dir = args[i].text;
+      i++; // the option's own value word
+    }
+  }
+  return { sub: (args[i]?.text ?? "").toLowerCase(), rest: args.slice(i + 1), dir };
+}
+
+/** Operands of a git subcommand: flags dropped, `--` starts the pathspec list. */
+function gitOperands(args: ShellToken[], valueFlags: ReadonlySet<string>): ShellToken[] {
+  const out: ShellToken[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const t = args[i].text;
+    if (t === "--") { out.push(...args.slice(i + 1)); break; }
+    if (valueFlags.has(t)) { i++; continue; }
+    if (t.startsWith("-") && t !== "-") continue;
+    out.push(args[i]);
+  }
+  return out;
+}
+
+/**
+ * Whether a `checkout` names PATHS rather than a branch. `--` with words after it
+ * is unambiguous; otherwise the operand has to read as a path (`git checkout .`,
+ * `git checkout src/app.ts`). A bare word stays a branch — git itself resolves the
+ * ambiguous `git checkout main` case by what exists, which a static scan cannot
+ * see, so this reads the unambiguous side only. `git checkout -f` is covered by
+ * the force flag, not here.
+ */
+function gitCheckoutNamesPath(args: ShellToken[]): boolean {
+  const ddash = args.findIndex((a) => a.text === "--");
+  if (ddash >= 0 && args.length > ddash + 1) return true;
+  return gitOperands(args, GIT_CHECKOUT_VALUE_FLAGS).some((t) => looksLikePath(t.text));
 }
 
 function kindLabel(kind: BashTargetKind): string {

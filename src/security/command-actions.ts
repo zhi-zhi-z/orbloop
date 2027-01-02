@@ -393,8 +393,8 @@ function findDeletesOwn(args: string[]): boolean {
  * `<start>/<pattern>` (`byPattern`) or the start directory itself. Kept next to
  * the reading so the gap line cannot claim a scope the gate did not use.
  */
-export function readFindDelete(args: string[]): { deletes: boolean; byPattern: boolean; exec: boolean } {
-  const { exec } = findExpressionScan(args);
+export function readFindDelete(args: string[]): { deletes: boolean; byPattern: boolean; exec: boolean; ownDelete: boolean } {
+  const { exec, del } = findExpressionScan(args);
   return {
     deletes: findDeletesOwn(args),
     byPattern: findNamePatterns(args).length > 0 && findSelection(args) === "scoped",
@@ -402,6 +402,13 @@ export function readFindDelete(args: string[]): { deletes: boolean; byPattern: b
     // `-name '-exec'` is a pattern, not an inner command (#130 review, third
     // round).
     exec,
+    // `deletes` is true for BOTH a find's own `-delete` and a delete verb inside
+    // `-exec`, but the two constructs are reported differently: the `-delete` gap
+    // line describes find's own predicate, the `-exec` line describes an inner
+    // command nobody read. Callers that print the first one need this field, or
+    // `find build -exec rm {} +` claims a `-delete` that is not on the command
+    // line (#112 group 1).
+    ownDelete: del,
   };
 }
 
@@ -1208,7 +1215,24 @@ function analyzeDelete(spec: DeleteSpec, cwd: string | null, state: AnalyzeState
     return;
   }
   // All targets inside workspace / explicitly allowed write roots.
-  if (!state.caution) state.caution = `recursive delete (${spec.label}) inside workspace: ${resolvedAll.map((r) => r.path ?? r.raw).join(", ")}`;
+  if (!state.caution) state.caution = insideWorkspaceCaution(spec, resolvedAll);
+}
+
+/**
+ * The "inside workspace" caution line, with what was judged. A PowerShell operand
+ * is routinely an expression (`-Path (Join-Path (Get-Location) dist)`), and the
+ * tokenizer hands that over as the fragments `(Join-Path`, `(Get-Location)`,
+ * `dist)` — printing them read as three paths the gate had checked. The JUDGMENT
+ * is unchanged here (those fragments are still classified as before, and the
+ * delete scan reports the expression as unverified on its own); only the wording
+ * stops quoting fragments (#112 group 1).
+ */
+function insideWorkspaceCaution(spec: DeleteSpec, resolved: TargetRisk[]): string {
+  const head = `recursive delete (${spec.label}) inside workspace`;
+  if (spec.powerShell === true && spec.targets.some(isPowerShellExpression)) {
+    return `${head}（PowerShell 表达式操作数，未逐个列出）`;
+  }
+  return `${head}: ${resolved.map((r) => r.path ?? r.raw).join(", ")}`;
 }
 
 function analyzeTokens(tokensIn: string[], cwd: string | null, state: AnalyzeState, opts: { unresolvedOperands?: boolean } = {}): string | null {
