@@ -27,6 +27,7 @@ const state = {
   pendingPermissions: [],
   pendingAsks: [],
   pendingDelete: null,
+  pendingWorkspaceSwitch: null,
   activeFile: null,
   activeView: "files",
   viewer: null,
@@ -232,10 +233,27 @@ function updateComposer() {
 }
 
 // ---- sessions / status / files ---------------------------------------------
+function workspaceFolderName(root) {
+  const s = String(root || "").replace(/[\\/]+$/, "");
+  return s ? baseName(s) : "";
+}
 function renderWorkspace() {
   const root = workspaceRoot();
-  $("workspace").textContent = root;
-  $("workspace").title = root;
+  const name = workspaceFolderName(root);
+  const fallback = $("workspace");
+  fallback.textContent = root;
+  fallback.title = root;
+  const picker = $("switch-workspace");
+  const nameEl = $("workspace-name");
+  const actionEl = $("workspace-action");
+  if (nameEl) nameEl.textContent = name || "未选择";
+  if (actionEl) actionEl.textContent = root ? "打开文件夹" : "选定工作区";
+  if (picker && !picker.hidden) {
+    picker.disabled = !!(state.busy || state.switching);
+    const blockedHint = state.switching ? "正在切换工作区…" : state.busy ? "运行中，先停止再切换工作区" : "";
+    picker.title = blockedHint || (root ? `${root}\n点击「打开文件夹」选定工作区（会新建会话）` : "选定工作区");
+    picker.setAttribute("aria-label", root ? `当前工作区 ${name}，点击打开文件夹` : "选定工作区");
+  }
 }
 
 function renderSidebar() {
@@ -276,7 +294,7 @@ function renderSidebar() {
   const title = active?.title || active?.preview || (state.sessionId ? `会话 ${state.sessionId.slice(0, 12)}` : "新会话");
   $("session-title").textContent = shorten(title, 60);
   $("session-title").title = title;
-  $("session-sub").textContent = `${state.sessionId ? state.sessionId.slice(0, 22) : "尚未开始"} · ${relativePath(workspaceRoot())}`;
+  $("session-sub").textContent = state.sessionId ? state.sessionId.slice(0, 22) : "尚未开始";
 }
 function statusChip(text, cls = "") { return h("span", { class: `chip ${cls}`, text }); }
 
@@ -562,6 +580,7 @@ function applySnapshot(snap, { replaceChat = true } = {}) {
   state.pendingPermissions = Array.isArray(snap.pendingPermissions) ? snap.pendingPermissions : [];
   state.pendingAsks = Array.isArray(snap.pendingAsks) ? snap.pendingAsks : [];
   state.pendingDelete = null;
+  state.pendingWorkspaceSwitch = null;
   if (replaceChat) {
     state.chat = chatFromHistory(snap.history || []);
     state.liveAssistant = null;
@@ -604,7 +623,31 @@ function renderModal() {
   const ask = activeAsk();
   if (ask) return renderAskModal(ask);
   if (state.pendingDelete) return renderDeleteModal(state.pendingDelete);
+  if (state.pendingWorkspaceSwitch) return renderWorkspaceSwitchModal(state.pendingWorkspaceSwitch);
   return undefined;
+}
+
+function renderWorkspaceSwitchModal() {
+  const root = $("modal-root");
+  const cur = workspaceFolderName(workspaceRoot()) || "当前工作区";
+  const cancel = h("button", { class: "btn-deny", text: "取消（Esc）", onclick: () => { state.pendingWorkspaceSwitch = null; renderModal(); } });
+  const go = h("button", { class: "btn-allow", text: "选择文件夹", onclick: () => {
+    state.pendingWorkspaceSwitch = null;
+    renderModal();
+    void pickAndSwitchWorkspace();
+  } });
+  const dialog = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": "切换工作区" },
+    h("div", { class: "modal-head" },
+      h("div", {}, h("div", { class: "modal-title", text: "切换工作区？" }), h("div", { class: "modal-sub", text: `当前工作区：${cur}` })),
+      h("span", { class: "risk-badge caution", text: "新会话" }),
+    ),
+    h("div", { class: "modal-body" },
+      h("div", { class: "caution-box", text: "切换工作区会新建会话；旧会话仍保留在原来的工作区，不会丢失。" }),
+      h("div", { class: "viewer-note", text: "接下来会打开系统的文件夹选择框；选定后引擎会在新目录重启，新会话为空。想查看旧会话，切回原工作区即可。" }),
+    ),
+    h("div", { class: "modal-foot" }, h("span", { class: "spacer" }), cancel, go),
+  );
+  root.append(h("div", { class: "modal-mask" }, dialog));
 }
 
 function renderPermissionModal(req) {
@@ -940,44 +983,72 @@ function connectEvents() {
 // The renderer can NEVER hand a path to the main process: clicking this button
 // only asks the native dialog to open, and main decides what the new workspace
 // is. `desktop:web` (no Electron) shows the path read-only instead.
+function hasSessionMessages() {
+  return state.chat.length > 0 || state.history.length > 0;
+}
+
+function sameWorkspaceLoose(a, b) {
+  const norm = (p) => String(p || "").trim().replace(/[\\/]+/g, "/").replace(/\/+$/, "");
+  const x = norm(a);
+  const y = norm(b);
+  if (!x || !y) return false;
+  const platform = (window.desktopShell && window.desktopShell.platform) || "";
+  return platform === "win32" ? x.toLowerCase() === y.toLowerCase() : x === y;
+}
+
 function setupWorkspaceSwitch() {
   const btn = $("switch-workspace");
   const pick = window.desktopShell && window.desktopShell.pickWorkspace;
   if (!isElectron || typeof pick !== "function") { btn.hidden = true; btn.onclick = null; return; }
   btn.hidden = false;
-  btn.onclick = async () => {
+  const fallback = $("workspace");
+  if (fallback) fallback.hidden = true;
+  btn.onclick = () => {
     if (state.switching) { toast("正在切换工作区…"); return; }
     if (state.busy) { toast("运行中，先停止再切换工作区"); return; }
-    state.switching = true;
-    btn.disabled = true;
-    updateComposer(); renderSidebar();
-    try {
-      const r = await pick();
-      if (!r || r.canceled) return;
-      if (!r.ok) { toast(`切换失败：${r.error || "这个目录不能作为工作区"}`); return; }
-      state.pendingPermissions = [];
-      state.pendingAsks = [];
-      // Old-workspace file view/diff and any pending file refresh timer must not
-      // leak into the new workspace; bump the epoch so in-flight fetches drop.
-      state.activeFile = null;
-      state.viewer = null;
-      state.usage = null;
-      state.context = null;
-      clearTimeout(state.filesTimer);
-      state.filesTimer = null;
-      state.viewEpoch = (state.viewEpoch || 0) + 1;
-      switchInspectorTab("files");
-      if (r.snapshot) applySnapshot(r.snapshot, { replaceChat: true });
-      clearBanner();
-      toast(`工作区已切换：${r.workspace || workspaceRoot()}`);
-    } catch (e) {
-      toast(`切换失败：${e.message}`);
-    } finally {
-      state.switching = false;
-      btn.disabled = false;
-      updateComposer(); renderSidebar();
-    }
+    if (hasSessionMessages()) { state.pendingWorkspaceSwitch = { from: workspaceRoot() }; renderModal(); return; }
+    void pickAndSwitchWorkspace();
   };
+}
+
+async function pickAndSwitchWorkspace() {
+  const btn = $("switch-workspace");
+  const pick = window.desktopShell && window.desktopShell.pickWorkspace;
+  if (!isElectron || typeof pick !== "function") return;
+  if (state.switching) { toast("正在切换工作区…"); return; }
+  if (state.busy) { toast("运行中，先停止再切换工作区"); return; }
+  const before = workspaceRoot();
+  state.switching = true;
+  if (btn) btn.disabled = true;
+  updateComposer(); renderSidebar();
+  try {
+    const r = await pick();
+    if (!r || r.canceled) return;
+    if (!r.ok) { toast(`切换失败：${r.error || "这个目录不能作为工作区"}`); return; }
+    const after = String(r.workspace || r.snapshot?.status?.workspace?.root || "");
+    if (sameWorkspaceLoose(before, after)) { toast("当前工作区未变化"); return; }
+    state.pendingPermissions = [];
+    state.pendingAsks = [];
+    // Old-workspace file view/diff and any pending file refresh timer must not
+    // leak into the new workspace; bump the epoch so in-flight fetches drop.
+    state.activeFile = null;
+    state.viewer = null;
+    state.usage = null;
+    state.context = null;
+    clearTimeout(state.filesTimer);
+    state.filesTimer = null;
+    state.viewEpoch = (state.viewEpoch || 0) + 1;
+    switchInspectorTab("files");
+    if (r.snapshot) applySnapshot(r.snapshot, { replaceChat: true });
+    clearBanner();
+    toast(`已切换到工作区：${workspaceFolderName(after || workspaceRoot()) || "新工作区"}`);
+  } catch (e) {
+    toast(`切换失败：${e.message}`);
+  } finally {
+    state.switching = false;
+    if (btn) btn.disabled = false;
+    updateComposer(); renderSidebar();
+  }
 }
 
 // ---- actions ----------------------------------------------------------------
@@ -1059,6 +1130,12 @@ async function boot() {
     if (state.pendingDelete) {
       e.preventDefault();
       state.pendingDelete = null;
+      renderModal();
+      return;
+    }
+    if (state.pendingWorkspaceSwitch) {
+      e.preventDefault();
+      state.pendingWorkspaceSwitch = null;
       renderModal();
     }
   });

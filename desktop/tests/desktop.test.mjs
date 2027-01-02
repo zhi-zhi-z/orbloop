@@ -622,6 +622,27 @@ test("desktop renderer: the workspace label reads status.workspace.root only", (
 
   const html = readFileSync(join(REPO_ROOT, "desktop", "renderer", "index.html"), "utf-8");
   ok(/id="switch-workspace"[^>]*hidden/.test(html), "the switch starts hidden and is enabled by the Electron shell");
+  const css = readFileSync(join(REPO_ROOT, "desktop", "renderer", "styles.css"), "utf-8");
+  ok(css.includes(".workspace-picker[hidden] { display: none; }"), "web-mode picker is actually hidden: CSS display:flex must not override [hidden]");
+  ok(appJs.includes("运行中，先停止再切换工作区") && appJs.includes("blockedHint"), "busy/switching state is explained via the picker title (disabled button cannot toast)");
+  // T1 workspace picker: folder icon + folder basename + action label; the long
+  // engine path is only a tooltip/fallback, and the picker keeps the existing
+  // no-renderer-path IPC contract.
+  ok(html.includes(`class="workspace-picker"`), "sidebar uses a workspace picker control");
+  ok(html.includes(`id="workspace-name"`), "picker shows the folder name element");
+  ok(html.includes(`id="workspace-action"`), "picker has the action label element");
+  ok(appJs.includes(`function workspaceFolderName(root) {`), "folder basename helper exists");
+  ok(appJs.includes(`if (nameEl) nameEl.textContent = name || "未选择";`), "picker shows the folder basename, not the full path");
+  ok(appJs.includes(`if (actionEl) actionEl.textContent = root ? "打开文件夹" : "选定工作区";`), "action label reads 打开文件夹/选定工作区");
+  ok(appJs.includes(`点击「打开文件夹」选定工作区（会新建会话）`), "full path is kept as the picker tooltip");
+  ok(appJs.includes(`if (fallback) fallback.hidden = true;`), "Electron hides the read-only path fallback");
+  ok(appJs.includes(`function renderWorkspaceSwitchModal()`), "workspace switch confirmation modal exists");
+  ok(appJs.includes(`切换工作区会新建会话；旧会话仍保留在原来的工作区，不会丢失。`), "confirmation explains the new-session behavior");
+  ok(appJs.includes(`if (hasSessionMessages()) { state.pendingWorkspaceSwitch`), "confirmation only appears when the session has messages");
+  ok(appJs.includes(`if (sameWorkspaceLoose(before, after)) { toast("当前工作区未变化"); return; }`), "same/alias workspace is a no-op without a switched toast");
+  ok(appJs.includes(`toast(\`已切换到工作区：`), "success toast uses the folder name");
+  ok(appJs.includes(`$("session-sub").textContent = state.sessionId ? state.sessionId.slice(0, 22) : "尚未开始";`), "topbar sub no longer repeats the workspace path");
+  ok(!appJs.includes(`· \${relativePath(workspaceRoot())}`), "the old session-sub path suffix is gone");
 
   const preload = readFileSync(join(REPO_ROOT, "desktop", "preload.cjs"), "utf-8");
   ok(preload.includes(`pickWorkspace: () => ipcRenderer.invoke("orbloop:pick-workspace")`), "no path argument crosses the bridge");
