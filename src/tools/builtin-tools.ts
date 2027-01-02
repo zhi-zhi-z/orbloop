@@ -548,8 +548,13 @@ matches a basename at ANY depth, so \`find . -name '*.tmp' -delete\` (no
 \`-maxdepth 1\`) is judged at the workspace root and refused; negation (\`! -name\`),
 \`-o\`/\`-prune\`, \`-path\`/\`-regex\`-style predicates and arguments of an \`-exec\`
 clause are not read as the pattern either. Only the paths the
-command NAMES count: variables, \`$( )\`, globs and xargs are never refused for their
-paths — they get one "not checked" line. Scripts are never parsed: \`npm run clean\`,
+command NAMES count: variables, \`$( )\` and globs are never refused for their
+paths — they get one "not checked" line. \`xargs\` is read by its INNER command:
+the literal operands written after a delete verb go through the same delete rules
+as \`rm\`'s (\`xargs rm -f .env\` is refused, \`xargs -0 rm -f '*.key'\` is judged like
+\`rm -f '*.key'\`, \`xargs rm -rf node_modules\` needs the rm tool, with or without
+\`-n\`/\`-I\`/\`-P\`/\`-a\`), while the targets that only arrive on stdin/pipe
+(\`find … | xargs rm -f\`) are the ones that get the "not checked" line. Scripts are never parsed: \`npm run clean\`,
 \`sh script.sh\`, \`bash script.sh\` or \`make clean\` deletes whatever the script says
 and gets no line at all. Inline code is the same blind spot, put on the record:
 \`node -e "…rmSync('.git')"\` and \`python -c "shutil.rmtree('node_modules')"\` get
@@ -568,8 +573,10 @@ change list, never file content, so an overwritten file cannot be restored from 
 
 NOT REFUSED ON PURPOSE: a non-recursive delete whose target is computed at run time
 (\`rm "$FILE"\`, \`Remove-Item $env:TEMP\\foo\`) still runs with its
-\`[delete-gate: … not verified]\` first line, and \`xargs rm -f\` / \`find -exec rm {} +\`
-still run with their "not checked" line. bash has no second confirmation channel, so
+\`[delete-gate: … not verified]\` first line, and \`find -exec rm {} +\` still runs
+with its "not checked" line. So does \`xargs\` when the delete verb names no operand
+on the command line: \`find . -name '*.key' | xargs rm -f\` has nothing but stdin's
+words, and its gap line says exactly that. bash has no second confirmation channel, so
 a refusal would leave these commands no executable exit (the exits this gate offers
 are per command, e.g. \`git clean -fdxn\` first), and the recursive shapes that are
 the real risk — \`rm -rf $DIR\`, \`xargs rm -rf\`, \`rm -rf $(pwd)/dist\` — are already
