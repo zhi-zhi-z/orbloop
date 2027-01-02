@@ -74,6 +74,11 @@
 //    is allowed over the workspace root; a bare star (`*`), a wildcard-only
 //    directory segment (`*/*.log`) or a trailing slash (`*/`) is judged, so it
 //    cannot wipe the root's entries behind a "matched some files" reading.
+// A wildcard refused because it lands on a guarded `.env` / `.env.<x>` name keeps
+// the metadata exit AND gets the narrowing one (#137): "narrow the pattern to a
+// concrete prefix like `report-*`, or write the concrete file names". The `.env.`
+// suffix list only covers common suffixes, so `rm -f *.local` used to end at "the
+// secret file is the user's to write" with no way to finish the cleanup.
 // Brace expansion happens there too, before anything is judged: `rm -rf
 // {node_modules,dist}` is judged as the two words bash makes of it. A brace
 // group bash keeps literal, an extglob word (`@(a|b)`) and a sequence
@@ -89,6 +94,7 @@ import { isAbsolute, resolve } from "node:path";
 import { parseStatements } from "./exit-semantics.js";
 import { readFindDelete, scanDeleteTargets } from "../security/command-actions.js";
 import {
+  ENV_WILDCARD_EXIT,
   envWildcardDeleteVerdict,
   getSelectedWorkspace,
   getWorkspaceRoot,
@@ -698,11 +704,34 @@ function kindLabel(kind: BashTargetKind): string {
   return kind === "read" ? "读" : kind === "delete" ? "删除" : "写";
 }
 
+/** A wildcard character — a delete operand carrying one is a PATTERN, and its
+ *  refusal has to offer "narrow the pattern" as an exit (#137). */
+const WILDCARD = /[*?[\]]/;
+
+/**
+ * #137: the narrowing exit line for a delete WILDCARD that was hard-denied BECAUSE
+ * it lands on a guarded `.env` / `.env.<x>` name (`*.local`, `.env.z*`, `.env?`,
+ * `.env.*`). `deleteVerdict()` refuses a literal `.env.*` with "密钥文件由用户自己
+ * 创建…", which answers only "who may write the secret file" — a `rm -f *.local`
+ * cleanup then has no way forward. A LITERAL name gets nothing extra: "write the
+ * concrete file name" is not an exit for `rm -f .env.local`.
+ *
+ * The family is read off the judged path (`guardedNameFor()` resolves the pattern
+ * onto `.env` / `.env.<x>`), not off the reason text.
+ */
+function wildcardEnvExit(target: BashPathTarget): string {
+  if (!WILDCARD.test(target.token)) return "";
+  const cut = Math.max(target.path.lastIndexOf("/"), target.path.lastIndexOf("\\"));
+  const base = target.path.slice(cut + 1);
+  if (base !== ".env" && !base.startsWith(".env.")) return "";
+  return `出口（这条通配符）：${ENV_WILDCARD_EXIT}\n`;
+}
+
 /** The refusal for a delete the shared list hard-denies (root, `.env`, `.git`,
  *  system paths, `~/.ssh` …). Kept next to the loop so both the ordinary pass and
  *  the `.env.` wildcard pass say the same thing. */
 function deleteDenyText(target: BashPathTarget, reason: string): string {
-  return `${reason}\n[bash path gate: 命令里写明的删除目标被拒绝（"${target.token}"），整条命令没有执行]`;
+  return `${reason}\n${wildcardEnvExit(target)}[bash path gate: 命令里写明的删除目标被拒绝（"${target.token}"），整条命令没有执行]`;
 }
 
 /** The refusal for a delete that only another tool can authorize (node_modules,

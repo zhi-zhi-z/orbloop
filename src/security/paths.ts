@@ -356,6 +356,16 @@ export function judgeBashDeletePath(path: string, command?: string): BashDeleteV
 }
 
 /**
+ * The narrowing exit BOTH `.env.` wildcard tiers print (#137): 口径 C's
+ * needs-approval answer and the hard denial a wildcard earns when it lands on a
+ * guarded `.env`/`.env.<x>` name ask the same question — "which cleanup did you
+ * actually mean?". The literal-name exit (`metadataExitHint()`) answers a
+ * different one ("who writes the secret file") and used to be the only line a
+ * `rm -f *.local` refusal had, so the cleanup had no executable way forward.
+ */
+export const ENV_WILDCARD_EXIT = "要清普通文件就把通配符收窄到不会落到 .env.*（如 report-*），或逐个写具体文件名；受保护的 .env.* 请用户自己创建/清理";
+
+/**
  * 口径 C: what a delete WILDCARD that can match a `.env.<x>` name deserves.
  *
  * `deleteVerdict()` refuses every literal segment starting with `.env.`, but a
@@ -371,7 +381,7 @@ export function envWildcardDeleteVerdict(name: string, raw: string): { kind: "ne
   return {
     kind: "needs-approval",
     reason: `这条通配符会命中 .env.*（如 ${name}）—— .env.* 单独写是硬拒的，通配符不能把它变成不用确认的删除（${raw}）`,
-    exit: "要清普通文件就把通配符收窄到不会落到 .env.*（如 report-*），或逐个写具体文件名；受保护的 .env.* 请用户自己创建/清理",
+    exit: ENV_WILDCARD_EXIT,
   };
 }
 
