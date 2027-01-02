@@ -14,6 +14,7 @@ import { reportError } from "../util/error-report.js";
 
 import { execSync } from "node:child_process";
 import { buildShellEnv, cmdExe, gitExePath } from "../tools/shell-harness.js";
+import { scrubProxyEnv } from "../security/proxy-env.js";
 
 /** Absolute git.exe when discoverable (registry-backed), else `git` by name. */
 function gitExe(): string {
@@ -29,7 +30,7 @@ function gitRun(args: string, cwd: string, timeout = 5000): string {
     encoding: "utf-8",
     timeout,
     shell: cmdExe(),
-    env: buildShellEnv(),
+    env: scrubProxyEnv(buildShellEnv()),
     // Without explicit stdio, cmd.exe (the shell) inherits the parent console and
     // git's stderr on a FAILED probe (e.g. "fatal: not a git repository") leaks to
     // stdout even though execSync captures it — spam in the engine log. Piping it
@@ -255,7 +256,7 @@ export class GitIntegration {
    *  through so the panel can surface it. */
   pushAll(): { ok: boolean; error?: string } {
     try {
-      execSync(`${gitExe()} push`, { cwd: this.workDir, encoding: "utf-8", timeout: 60000, shell: cmdExe(), env: buildShellEnv(), stdio: ["ignore", "pipe", "pipe"] });
+      execSync(`${gitExe()} push`, { cwd: this.workDir, encoding: "utf-8", timeout: 60000, shell: cmdExe(), env: scrubProxyEnv(buildShellEnv()), stdio: ["ignore", "pipe", "pipe"] });
       return { ok: true };
     } catch (e: any) {
       const err = String(e?.stderr || e?.message || "");

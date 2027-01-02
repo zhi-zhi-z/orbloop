@@ -48,6 +48,13 @@ const MUTATIONS = [
     test: "tests2/file-tool-limits.test.ts",
   },
   {
+    name: "proxy credentials handed to children",
+    file: "src/security/proxy-env.ts",
+    from: "out[key] = stripProxyCredentials(value);",
+    to: "out[key] = value;",
+    test: "tests2/proxy-credentials.test.ts",
+  },
+  {
     name: "write cap bypassed",
     file: "src/tools/builtin-tools.ts",
     from: "if (contentBytes > limit) {",

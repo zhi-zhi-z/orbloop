@@ -1,5 +1,6 @@
 import { reportError } from "../util/error-report.js";
 import { redactSecrets as redact } from "../security/redact.js";
+import { scrubProxyEnv } from "../security/proxy-env.js";
 
 // =============================================================================
 // OrbLoop Built-in Tools — Claude Code-compatible toolset (~20 tools)
@@ -115,7 +116,11 @@ function shellEnv(): NodeJS.ProcessEnv {
   for (const k of Object.keys(env)) {
     if (/(?:^|_)(?:API_?KEY|SECRET|TOKEN|PASSWORD)(?:_|$)/i.test(k)) delete env[k];
   }
-  return env;
+  // The filter above reads variable NAMES, so a proxy credential — which lives
+  // in the VALUE (`HTTPS_PROXY=http://user:pass@host:port`) — went through. Drop
+  // only the userinfo; the child keeps the proxy address (see
+  // security/proxy-env.ts, including the 407 trade-off).
+  return scrubProxyEnv(env);
 }
 
 /**

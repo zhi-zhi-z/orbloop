@@ -24,6 +24,7 @@ import {
   type RetryPolicyOverride,
 } from "../llm/error-classify.js";
 import { guidanceFromFacts, type ModelErrorContext } from "../llm/error-guidance.js";
+import { redactProxyCredentials } from "../security/proxy-env.js";
 import { slicePairSafe } from "../llm/sanitize.js";
 
 export interface ModelRecoveryInput {
@@ -96,10 +97,11 @@ function rootCauseOf(kind: ModelErrorKind): string {
 
 /** Concrete fact (endpoint + model + raw text), never a bare "Avoid: …". */
 function memoryFactOf(title: string, raw: string, ctx: ModelErrorContext | undefined): string {
-  const where = [ctx?.model, ctx?.baseUrl]
+  // The endpoint can carry userinfo; memory is long-lived on disk.
+  const where = redactProxyCredentials([ctx?.model, ctx?.baseUrl]
     .map((v) => String(v ?? "").trim())
     .filter(Boolean)
-    .join(" @ ");
+    .join(" @ "));
   const detail = raw.replace(/\s+/g, " ").trim().slice(0, 80);
   return `模型调用失败（${title}）${where ? ` ${where}` : ""} — 原文：${detail || "(无原文)"}`;
 }
@@ -124,7 +126,11 @@ export async function recoverFromModelError(input: ModelRecoveryInput): Promise<
   const retryBudget = sameRequestRetriesOf(facts.kind, policy);
   const recoveryBudget = shapeRecoveriesOf(facts.kind, policy);
   const guidance = guidanceFromFacts(facts, e, input.modelContext);
-  const errMsg = facts.message || String(e);
+  // One redaction for every sink below: the SYSTEM_ERROR / LLM_INVALID_REQUEST
+  // events (transcript, kept for replay and shipped in feedback bundles), the
+  // chat bubble and the failure memory. A provider that names the proxy URL it
+  // dialled must not write `user:pass@` into any of them.
+  const errMsg = redactProxyCredentials(facts.message || String(e));
   let retries = input.sameRequestRetries;
   let recoveries = input.shapeRecoveries ?? 0;
 

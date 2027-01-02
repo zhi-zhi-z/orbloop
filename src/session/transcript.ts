@@ -9,6 +9,18 @@ import { appendFileSync, openSync, closeSync, fsyncSync, readFileSync, writeFile
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import type { OrbloopEvent } from "../types/events.js";
+import { redactProxyCredentials } from "../security/proxy-env.js";
+
+/**
+ * One JSONL line. Proxy credentials are removed from the persisted form only
+ * (`https://user:pass@host:port` → `https://***@host:port`): the transcript is
+ * replayed on resume and shipped in feedback bundles, so it must not carry the
+ * user's proxy password. Nothing else in the event is rewritten, and the
+ * placeholder contains no JSON metacharacter, so the line stays valid JSON.
+ */
+function toLine(event: OrbloopEvent): string {
+  return redactProxyCredentials(JSON.stringify(event));
+}
 
 export class TranscriptWriter {
   private path: string;
@@ -27,7 +39,7 @@ export class TranscriptWriter {
    * Calls fsync to guarantee durability.
    */
   append(event: OrbloopEvent): void {
-    const line = JSON.stringify(event) + "\n";
+    const line = toLine(event) + "\n";
     appendFileSync(this.path, line, "utf-8");
 
     // fsync the underlying fd for crash safety
@@ -46,7 +58,7 @@ export class TranscriptWriter {
   appendBatch(events: OrbloopEvent[]): void {
     if (events.length === 0) return;
 
-    const lines = events.map((e) => JSON.stringify(e)).join("\n") + "\n";
+    const lines = events.map((e) => toLine(e)).join("\n") + "\n";
     appendFileSync(this.path, lines, "utf-8");
 
     try {

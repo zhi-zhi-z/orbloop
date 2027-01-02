@@ -23,6 +23,7 @@
 // =============================================================================
 
 import { displayWidth } from "../util/text-width.js";
+import { redactProxyCredentials } from "../security/proxy-env.js";
 import {
   classifyModelError,
   type ModelErrorFacts,
@@ -81,9 +82,17 @@ const CONNECTION_KINDS: ReadonlySet<ModelErrorKind> = new Set<ModelErrorKind>([
   "connection",
 ]);
 
-/** Collapse to one line and cut on TERMINAL width, keeping a visible ellipsis. */
+/**
+ * Collapse to one line and cut on TERMINAL width, keeping a visible ellipsis.
+ *
+ * This text does NOT pass through `redactSecrets()` (that runs on tool output),
+ * so a provider error quoting the proxy URL it dialled would print
+ * `user:pass@host:port` here. The proxy userinfo is redacted first; the rest of
+ * the message is kept verbatim for support.
+ */
 export function oneLineRaw(error: unknown): string {
-  const text = (error instanceof Error ? error.message : String(error ?? "")).replace(/\s+/g, " ").trim();
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  const text = redactProxyCredentials(raw).replace(/\s+/g, " ").trim();
   const safe = text || "(no message)";
   let out = "";
   for (const ch of safe) {
@@ -226,7 +235,9 @@ const TEMPLATES = {
 function modelContextLines(ctx: ModelErrorContext | undefined, kind: ModelErrorKind): string[] {
   const out: string[] = [];
   const model = String(ctx?.model ?? "").trim();
-  const baseUrl = String(ctx?.baseUrl ?? "").trim();
+  // A configured endpoint may itself carry userinfo (`https://user:pass@host/v1`):
+  // every line below is printed and shipped in feedback bundles, so redact first.
+  const baseUrl = redactProxyCredentials(String(ctx?.baseUrl ?? "").trim());
   if (kind === "model-not-found" && model) out.push(`  · 当前模型：${model}`);
   // Connection failures and unclassified ones must name the endpoint they tried
   // (issue #80): without it the user has nothing to check and nothing to change.

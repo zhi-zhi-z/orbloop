@@ -9,6 +9,7 @@ import { reportError } from "../util/error-report.js";
 import { readdirSync, statSync, readFileSync, existsSync, writeFileSync, unlinkSync, mkdirSync } from "node:fs";
 import { join, relative, extname, dirname, normalize } from "node:path";
 import { execSync } from "node:child_process";
+import { scrubProxyEnv } from "../security/proxy-env.js";
 
 export interface IndexedFile {
   path: string;
@@ -357,11 +358,11 @@ export class ProjectIndexer {
   private getGitInfo(): { branch?: string; recentCommits: string[] } {
     try {
       const branch = execSync("git branch --show-current", {
-        cwd: this.workDir, encoding: "utf-8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"],
+        cwd: this.workDir, encoding: "utf-8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], env: scrubProxyEnv(),
       }).trim();
 
       const log = execSync('git log --oneline -5 --format="%s"', {
-        cwd: this.workDir, encoding: "utf-8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"],
+        cwd: this.workDir, encoding: "utf-8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], env: scrubProxyEnv(),
       }).trim();
 
       return {

@@ -7,6 +7,7 @@ import { reportError } from "../util/error-report.js";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
+import { scrubProxyEnv } from "../security/proxy-env.js";
 import type { FormattedMessage } from "../types/messages.js";
 import { TranscriptReader } from "./transcript-reader.js";
 import { sanitizeMessages } from "./message-sanitize.js";
@@ -173,6 +174,7 @@ export function resumeSession(
       encoding: "utf-8",
       timeout: 5000,
       stdio: ["ignore", "pipe", "pipe"], // capture git usage; do not spam the terminal
+      env: scrubProxyEnv(),
     });
     const changedFiles = diffOutput.trim().split("\n").filter(Boolean);
     if (changedFiles.length > 0) {

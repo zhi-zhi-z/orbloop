@@ -5,6 +5,7 @@
 import { execSync } from "node:child_process";
 import { buildShellEnv, cmdExe } from "../tools/shell-harness.js";
 import { analyzeCommandActions } from "../security/command-actions.js";
+import { scrubProxyEnv } from "../security/proxy-env.js";
 
 export type CommandClass = "safe" | "caution" | "dangerous";
 
@@ -127,7 +128,7 @@ export class BashSandbox {
         encoding: "utf-8",
         timeout: options?.timeoutMs ?? 30000,
         maxBuffer: options?.maxBuffer ?? 10 * 1024 * 1024,
-        env: buildShellEnv(this.filterEnv()),
+        env: scrubProxyEnv(buildShellEnv(this.filterEnv())),
         shell: process.platform === "win32" ? cmdExe() : "/bin/bash",
       });
 

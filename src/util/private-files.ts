@@ -16,6 +16,7 @@ import { writeFileSync, appendFileSync, chmodSync } from "node:fs";
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
 import { join } from "node:path";
 import { reportError } from "./error-report.js";
+import { scrubProxyEnv } from "../security/proxy-env.js";
 
 /** The only child-process shape this module uses (execFileSync's overloads collapse to one). */
 type ExecFileSyncLike = (file: string, args: string[], options: ExecFileSyncOptions) => unknown;
@@ -106,6 +107,8 @@ function currentUserSid(path: string): string | null {
   try {
     const out = env.execFileSync(systemExe("whoami.exe"), ["/user", "/fo", "csv", "/nh"], {
       encoding: "utf-8", windowsHide: true, timeout: 5000, stdio: ["ignore", "pipe", "pipe"],
+      // No proxy credential reaches a child (security/proxy-env.ts).
+      env: scrubProxyEnv(),
     });
     const m = String(out).match(/"(S-1-[0-9-]+)"/);
     cachedUserSid = m ? m[1] : null;
@@ -121,7 +124,10 @@ function currentUserSid(path: string): string | null {
 function hardenWindowsAcl(path: string): void {
   const sid = currentUserSid(path);
   if (!sid) return; // currentUserSid already reported why hardening is unavailable
-  const opts: ExecFileSyncOptions = { windowsHide: true, timeout: 5000, stdio: ["ignore", "pipe", "pipe"] };
+  const opts: ExecFileSyncOptions = {
+    windowsHide: true, timeout: 5000, stdio: ["ignore", "pipe", "pipe"],
+    env: scrubProxyEnv(),
+  };
   // /reset replaces explicit+inherited ACEs with the parent's inherited set;
   // /inheritance:r then strips inheritance; grants leave the three trusted principals.
   try {

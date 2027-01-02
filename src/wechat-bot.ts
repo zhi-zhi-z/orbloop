@@ -14,6 +14,7 @@
 import { spawn } from "node:child_process";
 import { createWechatSharedRuntime } from "./wechat/shared-runtime.js";
 import { reportError } from "./util/error-report.js";
+import { scrubProxyEnv } from "./security/proxy-env.js";
 
 const runtime = await createWechatSharedRuntime();
 // Read after bootstrap so WECHAT_PORT from .env is honored (the old inline path
@@ -44,6 +45,9 @@ const server = createWechatServer({
   try {
     const cf = spawn("cloudflared", ["tunnel", "--url", `http://127.0.0.1:${p}`, "--no-autoupdate"], {
       stdio: ["ignore", "pipe", "pipe"], detached: false,
+      // The tunnel talks to Cloudflare directly; it never needs the user's
+      // proxy credential (see security/proxy-env.ts).
+      env: scrubProxyEnv(),
     });
     const onData = (d: Buffer) => {
       const txt = d.toString();

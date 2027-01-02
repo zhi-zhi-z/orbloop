@@ -13,14 +13,16 @@
 //      pipes and the unix toolset (cp/grep/sed/awk) work. We resolve a real
 //      bash.exe explicitly instead of trusting PATH, and fall back to cmd.exe.
 //
-// Zero business dependencies — only node builtins, so both the tool layer and
-// the sandbox can import it without cycles.
+// Zero business dependencies — only node builtins (plus the dependency-free
+// security/proxy-env.js, so a child env never carries proxy credentials), so
+// both the tool layer and the sandbox can import it without cycles.
 // =============================================================================
 
 import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { reportError } from "../util/error-report.js";
+import { scrubProxyEnv } from "../security/proxy-env.js";
 // Single source of truth for the Windows `Path`/`PATH` casing rule and the
 // case-insensitive dedup normaliser — shared with the `orbloop` bin shim so the
 // two PATH builders can never drift (see bin/path-env.js, path-env.d.ts).
@@ -148,6 +150,7 @@ export function scanGitRegistryRoots(opts: RegistryScanOptions = {}): string[] {
     timeout: 4000,
     windowsHide: true,
     stdio: ["ignore", "pipe", "ignore"],
+    env: scrubProxyEnv(),
   }));
   for (const key of opts.keys ?? GIT_REGISTRY_KEYS) {
     try {
