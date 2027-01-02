@@ -196,6 +196,14 @@ test("engine protocol: major commands over JSONL, query/translate, clean exit", 
     assert.match(readFileSync(join(work, ".env"), "utf-8"), /^PROTOCOL_TEST_ENV=1$/m);
     const cfgBad = await cmdWait({ cmd: "config_set", config: [] }, (e) => e.type === "error" && /config object required/.test(e.message || ""), "config_set invalid");
     assert.ok(cfgBad.message);
+    const cfgEmpty = await cmdWait({ cmd: "config_set" }, (e) => e.type === "error" && /config object required/.test(e.message || ""), "config_set empty");
+    assert.ok(cfgEmpty.message);
+    // envVars-only config_set must not rewrite config.yaml (byte-identical).
+    const cfgBeforeEnvOnly = readFileSync(join(work, ".orbloop", "config.yaml"));
+    const cfgEnvOnly = await cmdWait({ cmd: "config_set", envVars: { PROTOCOL_TEST_ENV_ONLY: "1" } }, (e) => e.type === "config" && e.ok === true, "config_set envVars only");
+    assert.ok(cfgEnvOnly.config);
+    assert.equal(Buffer.compare(cfgBeforeEnvOnly, readFileSync(join(work, ".orbloop", "config.yaml"))), 0, "envVars-only config_set leaves config.yaml byte-identical");
+    assert.match(readFileSync(join(work, ".env"), "utf-8"), /^PROTOCOL_TEST_ENV_ONLY=1$/m);
 
     const delOwn = await cmdWait({ cmd: "session_delete", id: sid }, (e) => e.type === "session_deleted", "session_delete own");
     assert.equal(delOwn.ok, false);

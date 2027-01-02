@@ -403,35 +403,52 @@ function deleteDottedPath(obj: Record<string, unknown>, path: string): void {
 }
 
 async function saveConfig(cmd: Extract<EngineCommand, { cmd: "config_set" }>): Promise<void> {
-  if (!cmd.config || typeof cmd.config !== "object" || Array.isArray(cmd.config)) {
+  const hasConfig = cmd.config !== undefined;
+  if (hasConfig && (!cmd.config || typeof cmd.config !== "object" || Array.isArray(cmd.config))) {
+    emit({ type: "error", message: "config_set: config object required" });
+    return;
+  }
+  const wantsConfigWrite = hasConfig || cmd.replace === true || (Array.isArray(cmd.remove) && cmd.remove.length > 0);
+  const hasEnvVars = !!cmd.envVars && typeof cmd.envVars === "object" && !Array.isArray(cmd.envVars) && Object.keys(cmd.envVars).length > 0;
+  if (cmd.replace === true && !hasConfig) {
+    emit({ type: "error", message: "config_set: config object required" });
+    return;
+  }
+  if (!wantsConfigWrite && !hasEnvVars) {
     emit({ type: "error", message: "config_set: config object required" });
     return;
   }
   try {
     const yaml = await import("js-yaml");
     const cfgPath = resolve(process.cwd(), ".orbloop", "config.yaml");
-    // Merge over the *file's* current content so a partial settings patch never
-    // wipes unrelated keys (defaults / user-level overrides stay in place).
-    let base: unknown = {};
-    if (existsSync(cfgPath)) {
-      try { base = yaml.load(readFileSync(cfgPath, "utf-8")) ?? {}; } catch { base = {}; }
+    // Only touch config.yaml when a config change was actually requested: an
+    // envVars-only write (e.g. saving an API key) must leave the file byte-for-byte
+    // untouched instead of re-dumping the parsed YAML (comments/formatting) or
+    // rewriting a corrupt file as `{}`.
+    if (wantsConfigWrite) {
+      // Merge over the *file's* current content so a partial settings patch never
+      // wipes unrelated keys (defaults / user-level overrides stay in place).
+      let base: unknown = {};
+      if (existsSync(cfgPath)) {
+        try { base = yaml.load(readFileSync(cfgPath, "utf-8")) ?? {}; } catch { base = {}; }
+      }
+      const merged: Record<string, unknown> = cmd.replace === true
+        ? (cmd.config as Record<string, unknown>)
+        : (deepMerge(base, cmd.config ?? {}) as Record<string, unknown>);
+      if (Array.isArray(cmd.remove)) {
+        for (const p of cmd.remove) if (typeof p === "string") deleteDottedPath(merged, p);
+      }
+      writePrivateFile(cfgPath, yaml.dump(merged, { indent: 2, lineWidth: 120, quotingType: "\"" }));
     }
-    const merged: Record<string, unknown> = cmd.replace === true
-      ? (cmd.config as Record<string, unknown>)
-      : (deepMerge(base, cmd.config) as Record<string, unknown>);
-    if (Array.isArray(cmd.remove)) {
-      for (const p of cmd.remove) if (typeof p === "string") deleteDottedPath(merged, p);
-    }
-    writePrivateFile(cfgPath, yaml.dump(merged, { indent: 2, lineWidth: 120, quotingType: "\"" }));
-    if (cmd.envVars && typeof cmd.envVars === "object") {
+    if (hasEnvVars) {
       const envPath = resolve(process.cwd(), ".env");
       let content = existsSync(envPath) ? readFileSync(envPath, "utf-8") : "";
-      for (const [k, v] of Object.entries(cmd.envVars)) {
+      for (const [k, v] of Object.entries(cmd.envVars!)) {
         const re = new RegExp(`^${k}=.*$`, "m");
         content = re.test(content) ? content.replace(re, `${k}=${v}`) : `${content}${content.endsWith("\n") || !content ? "" : "\n"}${k}=${v}\n`;
       }
       writePrivateFile(envPath, content);
-      for (const k of Object.keys(cmd.envVars)) process.env[k] = cmd.envVars[k];
+      for (const k of Object.keys(cmd.envVars!)) process.env[k] = cmd.envVars![k];
     }
     // Push back the freshly merged *effective* config (defaults + file + env), so
     // the desktop settings UI reflects exactly what the next engine boot resolves.
