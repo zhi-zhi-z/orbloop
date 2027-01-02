@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { buildSpawnOptions, engineEntryPath, tsxCliPath } from "../bin/launch.js";
 import { checkWorkspaceChoice, sameWorkspacePath } from "../bin/workspace-choice.js";
 import { isValidSessionId } from "../bin/session-id.js";
+import { describeEngineExit, describeEngineFailure } from "./engine-error.mjs";
 
 export const DESKTOP_DIR = resolve(fileURLToPath(new URL(".", import.meta.url)));
 export const REPO_ROOT = resolve(DESKTOP_DIR, "..");
@@ -88,11 +89,18 @@ export class EngineBridge extends EventEmitter {
     this.sessionId = null;
     this.busy = false;
     this.switching = false;
+    this._mutationKind = null;
     this.queryId = null;
     this.pendingPermissions = new Map();
     this.pendingAsks = new Map();
     this.stderrLog = "";
     this._closing = false;
+    // Last engine failure (startup gate or runtime exit), already redacted.
+    // { code, message, hint, stderrTail, keyEnv?, exitCode?, signal? } | null
+    this.engineError = null;
+    this.lastExit = null;
+    // Incremented per spawned child; late events from an older child are ignored.
+    this._generation = 0;
   }
 
   snapshot() {
@@ -107,6 +115,7 @@ export class EngineBridge extends EventEmitter {
       pendingPermissions: [...this.pendingPermissions.values()],
       pendingAsks: [...this.pendingAsks.values()],
       engineAlive: !!this.child,
+      engineError: this.engineError,
     };
   }
 
@@ -183,10 +192,17 @@ export class EngineBridge extends EventEmitter {
       });
       const child = spawn(spec.command, spec.args, spec.options);
       this.child = child;
+      const generation = ++this._generation;
       this._closing = false;
       this.stderrLog = "";
+      this.lastExit = null;
+      // A child replaced by stop()/start() may still flush output or emit a
+      // late exit; it must never touch the state of the engine that is current
+      // now (busy, pending permissions, engineError, exit notification).
+      const isCurrent = () => this.child === child && this._generation === generation;
       const rl = createInterface({ input: child.stdout, terminal: false });
       rl.on("line", (line) => {
+        if (!isCurrent()) return;
         try {
           const ev = JSON.parse(line);
           this._handleEvent(ev);
@@ -197,19 +213,32 @@ export class EngineBridge extends EventEmitter {
         }
       });
       child.stderr.on("data", (d) => {
+        if (!isCurrent()) return;
         this.stderrLog += String(d);
         this.stderrLog = this.stderrLog.slice(-20_000);
       });
       child.on("exit", (code, signal) => {
-        if (this.child === child) this.child = null;
+        if (!isCurrent()) return;
+        this.child = null;
+        this.lastExit = { code: code ?? null, signal: signal ?? null, at: Date.now() };
         this.busy = false;
         this.queryId = null;
         this.pendingPermissions.clear();
         this.pendingAsks.clear();
-        if (!this._closing) this.emit("exit", { code, signal });
+        if (this._closing) return;
+        this.engineError = describeEngineExit({ code, signal, stderr: this.stderrLog });
+        this.emit("exit", { code, signal, message: this.engineError.message });
       });
       child.on("error", (err) => {
+        if (!isCurrent()) return;
         this.stderrLog += `[spawn-error] ${err?.message ?? err}\n`;
+        this.engineError = describeEngineFailure({ stderr: this.stderrLog, cause: err, fallback: `spawn error: ${err?.message ?? err}` });
+        // A spawn failure never gets a pid and may not emit "exit": drop the
+        // dead child so waitFor() fails fast instead of waiting out its timeout.
+        if (child.pid === undefined) {
+          this.child = null;
+          this.busy = false;
+        }
         this.emit("engine-error", err);
       });
     }
@@ -219,6 +248,9 @@ export class EngineBridge extends EventEmitter {
   /** Start a fresh engine (no sessionId) or resume an existing session. */
   async start({ sessionId = null } = {}) {
     await this.stop();
+    const resumeId = sessionId ? String(sessionId) : null;
+    const previousSessionId = this.sessionId;
+    const previousHistory = this.history;
     this.events = [];
     this.history = [];
     this.files = [];
@@ -228,22 +260,82 @@ export class EngineBridge extends EventEmitter {
     this.queryId = null;
     this.pendingPermissions.clear();
     this.pendingAsks.clear();
+    this.engineError = null;
+    this.lastExit = null;
     this._closing = false;
     // `continue` + pinned ORBLOOP_SESSION_ID reuses the SAME session id and
     // replays its transcript (bare `resume` intentionally loads history into a
     // fresh id; that would make a desktop "switch" silently fork the session).
-    const args = sessionId ? ["continue", String(sessionId)] : [];
-    this._spawn(args, sessionId);
-    const ready = await this.waitFor((e) => e.type === "ready", { timeoutMs: 60_000, label: "ready" });
-    this.sessionId = String(ready.sessionId ?? "");
-    if (sessionId) {
-      // Resumed engines emit history right after ready; empty sessions may not.
-      await this.waitFor((e) => e.type === "history", { timeoutMs: 2500, label: "history" }).catch(() => {});
+    const args = resumeId ? ["continue", resumeId] : [];
+    try {
+      this._spawn(args, resumeId);
+      const ready = await this.waitFor((e) => e.type === "ready", { timeoutMs: 60_000, label: "ready" });
+      this.sessionId = String(ready.sessionId ?? "");
+      this.engineError = null;
+      if (resumeId) {
+        // Resumed engines emit history right after ready; empty sessions may not.
+        await this.waitFor((e) => e.type === "history", { timeoutMs: 2500, label: "history" }).catch(() => {});
+      }
+      await this.refreshStatus().catch(() => {});
+      await this.refreshSessions().catch(() => {});
+      await this.refreshFiles().catch(() => {});
+      return this.snapshot();
+    } catch (err) {
+      const stderr = this.stderrLog;
+      const exitInfo = this.lastExit || {};
+      const child = this.child;
+      this.child = null;
+      this.busy = false;
+      this.queryId = null;
+      this.pendingPermissions.clear();
+      this.pendingAsks.clear();
+      if (child) { try { child.kill(); } catch { /* already gone */ } }
+      // Keep the previous session id/history so the page and the next retry
+      // still point at the session we were on (restart = resume that id).
+      this.sessionId = previousSessionId || resumeId || null;
+      this.history = previousSessionId ? previousHistory : [];
+      this.engineError = describeEngineFailure({
+        stderr,
+        exitCode: exitInfo.code,
+        signal: exitInfo.signal,
+        cause: err,
+        fallback: err?.message,
+      });
+      const wrapped = new Error(this.engineError.message);
+      wrapped.engineError = this.engineError;
+      throw wrapped;
     }
-    await this.refreshStatus().catch(() => {});
-    await this.refreshSessions().catch(() => {});
-    await this.refreshFiles().catch(() => {});
-    return this.snapshot();
+  }
+
+  /**
+   * One mutex (`switching`) covers every restart-capable mutation: workspace
+   * switch, engine restart, settings save and permission updates. While it is
+   * held, every entry point that would send/restart the engine rejects instead
+   * of being killed mid-way; the message names what is actually in progress.
+   */
+  _mutationMessage(suffix = "") {
+    const base = this._mutationKind === "settings"
+      ? "Settings are being saved"
+      : this._mutationKind === "permissions"
+        ? "Permissions are being updated"
+        : this._mutationKind === "restart"
+          ? "Engine restart is in progress"
+          : "Workspace switching is in progress";
+    return suffix ? `${base}; ${suffix}` : `${base}.`;
+  }
+
+  /** Restart after an engine exit/crash, resuming the current session if any. */
+  async restart() {
+    if (this.switching) throw new Error(this._mutationMessage());
+    if (this.busy) throw new Error("A query is running. Cancel it before restarting the engine.");
+    this.switching = true;
+    this._mutationKind = "restart";
+    try {
+      return await this.start({ sessionId: this.sessionId || null });
+    } finally {
+      this.switching = false;
+      this._mutationKind = null;
+    }
   }
 
   async stop() {
@@ -271,7 +363,7 @@ export class EngineBridge extends EventEmitter {
   }
 
   async switchSession(id) {
-    if (this.switching) throw new Error("Workspace switching is in progress.");
+    if (this.switching) throw new Error(this._mutationMessage());
     if (this.busy) throw new Error("A query is running. Cancel it before switching sessions.");
     const sid = String(id ?? "").trim();
     if (!sid) throw new Error("session id is required");
@@ -288,7 +380,7 @@ export class EngineBridge extends EventEmitter {
   }
 
   async newSession() {
-    if (this.switching) throw new Error("Workspace switching is in progress.");
+    if (this.switching) throw new Error(this._mutationMessage());
     if (this.busy) throw new Error("A query is running. Cancel it before starting a new session.");
     return this.start({ sessionId: null });
   }
@@ -307,7 +399,7 @@ export class EngineBridge extends EventEmitter {
    * killed, so a rejected pick costs nothing.
    */
   async switchWorkspace(dir) {
-    if (this.switching) throw new Error("Workspace switching is in progress.");
+    if (this.switching) throw new Error(this._mutationMessage());
     if (this.busy) throw new Error("A query is running. Cancel it before switching workspaces.");
     const next = resolveEngineWorkspace(dir);
     const previous = this.workspace;
@@ -318,6 +410,7 @@ export class EngineBridge extends EventEmitter {
     // the other session mutators reject while `switching` is true, so a prompt
     // is never silently accepted and then killed by stop().
     this.switching = true;
+    this._mutationKind = "workspace";
     try {
       if (this.child) {
         const checkId = randomUUID();
@@ -345,17 +438,26 @@ export class EngineBridge extends EventEmitter {
       return this.snapshot();
     } finally {
       this.switching = false;
+      this._mutationKind = null;
     }
   }
 
   async query(text, id = randomUUID()) {
     const t = String(text ?? "").trim();
     if (!t) throw new Error("message is empty");
-    if (this.switching) throw new Error("Workspace switching is in progress; the message was not sent. Retry after the switch.");
+    if (this.switching) throw new Error(this._mutationMessage("the message was not sent. Retry after it finishes."));
     if (this.busy) throw new Error("A query is already running");
+    // A rejected send (engine dead) must not leave the bridge stuck as busy.
+    if (!this.child || !this.child.stdin || this.child.stdin.destroyed) throw new Error("engine is not running");
     this.busy = true;
     this.queryId = id;
-    this.send({ cmd: "query", id, text: t });
+    try {
+      this.send({ cmd: "query", id, text: t });
+    } catch (err) {
+      this.busy = false;
+      this.queryId = null;
+      throw err;
+    }
     this.emit("query", { id, text: t });
     return id;
   }
@@ -405,7 +507,7 @@ export class EngineBridge extends EventEmitter {
   }
 
   async forkSession() {
-    if (this.switching) throw new Error("Workspace switching is in progress.");
+    if (this.switching) throw new Error(this._mutationMessage());
     const ev = await this.request({ cmd: "session_fork" }, (e) => e.type === "session_forked", { timeoutMs: 30_000 });
     if (ev?.ok && ev.newSessionId) await this.refreshSessions().catch(() => {});
     return ev;
@@ -415,7 +517,7 @@ export class EngineBridge extends EventEmitter {
     const sid = String(id ?? "").trim();
     if (!sid) throw new Error("session id is required");
     if (!isValidSessionId(sid)) throw new Error("invalid session id");
-    if (this.switching) throw new Error("Workspace switching is in progress.");
+    if (this.switching) throw new Error(this._mutationMessage());
     if (sid === this.sessionId) throw new Error("cannot delete the active session; switch or start a new session first");
     if (this.busy) throw new Error("A query is running. Cancel it before deleting sessions.");
     // Engine's own guard only protects the child that receives the command. A

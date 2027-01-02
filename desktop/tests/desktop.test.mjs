@@ -8,6 +8,7 @@ import { isAbsolute, join, resolve, parse } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDesktopServer } from "../server.mjs";
 import { EngineBridge, REPO_ROOT, buildEngineSpawn } from "../bridge.mjs";
+import { describeEngineExit, describeEngineFailure } from "../engine-error.mjs";
 import { engineEntryPath, tsxCliPath } from "../../bin/launch.js";
 
 /** Windows can hold directory handles briefly after the engine child exits. */
@@ -630,4 +631,346 @@ test("desktop renderer: the workspace label reads status.workspace.root only", (
   ok(main.includes(`ipcMain.handle("orbloop:pick-workspace", async () =>`), "the handler takes no renderer path");
   ok(main.includes(`properties: ["openDirectory"]`), "the native directory picker is used");
   ok(main.includes("switchWorkspace(picked.filePaths[0])"), "the picked path goes straight to the bridge");
+});
+
+test("desktop engine errors: redaction and startup-failure classification (pure)", () => {
+  const home = process.platform === "win32" ? "C:\\Users\\alice" : "/home/alice";
+  const stderr = [
+    "\x1b[31;1m  ✕ 还没设置访问密钥（API key），启动停在这里\x1b[0m",
+    `  → PowerShell：$env:DEEPSEEK_API_KEY="sk-live-abcdef123456"`,
+    `  → setx OPENAI_API_KEY "ghp_abcdefghijklmnop1234"`,
+    `  → file at ${home}${process.platform === "win32" ? "\\" : "/"}project${process.platform === "win32" ? "\\" : "/"}.env Bearer abcdef1234567890`,
+  ].join("\n");
+  const d = describeEngineFailure({ stderr, exitCode: 1, home });
+  assert.equal(d.code, "missing_api_key");
+  assert.equal(d.keyEnv, "DEEPSEEK_API_KEY");
+  assert.match(d.message, /缺少 API key/);
+  assert.match(d.message, /DEEPSEEK_API_KEY/);
+  assert.match(d.hint, /DEEPSEEK_API_KEY/);
+  assert.equal(d.exitCode, 1);
+  assert.equal(d.stderrTail.includes("sk-live-abcdef123456"), false, "sk-* secret must be redacted");
+  assert.equal(d.stderrTail.includes("ghp_abcdefghijklmnop1234"), false, "ghp_* token must be redacted");
+  assert.equal(d.stderrTail.includes("abcdef1234567890"), false, "Bearer token must be redacted");
+  assert.equal(d.stderrTail.includes(home), false, "home directory must be redacted");
+  assert.ok(d.stderrTail.includes("~"), "home directory is replaced with ~");
+  assert.equal(/\x1b\[/.test(d.stderrTail), false, "ANSI escapes are stripped");
+  assert.match(d.stderrTail, /还没设置访问密钥/, "readable engine guidance survives");
+
+  const noProvider = describeEngineFailure({ stderr: "✕ 还没有可用的模型服务商，启动停在这里", home });
+  assert.equal(noProvider.code, "no_provider");
+  assert.match(noProvider.message, /模型服务商/);
+
+  const generic = describeEngineFailure({ stderr: "\x1b[31mfatal: boom sk-secret123456\x1b[0m", home });
+  assert.equal(generic.code, "engine_exit");
+  assert.match(generic.message, /boom/);
+  assert.equal(generic.stderrTail.includes("sk-secret123456"), false);
+
+  const empty = describeEngineFailure({ cause: new Error("engine exited while waiting for ready"), home });
+  assert.equal(empty.code, "engine_exit");
+  assert.match(empty.message, /就绪前退出/);
+
+  const exit = describeEngineExit({ code: 23, stderr: "", home });
+  assert.equal(exit.code, "engine_exit");
+  assert.match(exit.message, /退出码 23/);
+  assert.equal(exit.exitCode, 23);
+  const bySignal = describeEngineExit({ code: null, signal: "SIGTERM", home });
+  assert.match(bySignal.message, /信号 SIGTERM/);
+  assert.equal(bySignal.signal, "SIGTERM");
+});
+
+test("desktop engine startup failure: server stays up with engineError, then restart with a key works", { timeout: 180_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "ouro-desktop-nokey-"));
+  const home = join(root, "data");
+  const work = join(root, "work");
+  mkdirSync(work, { recursive: true });
+  let desktop;
+  try {
+    desktop = await createDesktopServer({
+      workspace: work, port: 0,
+      env: {
+        ORBLOOP_DATA_HOME: home,
+        ORBLOOP_TEST: "1",
+        ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
+        DEEPSEEK_API_KEY: "",
+        OPENAI_API_KEY: "",
+      },
+    });
+    assert.ok(desktop.token, "server is listening even though the engine failed to start");
+    assert.equal(desktop.bridge.child, null, "no engine child after a failed start");
+
+    const snap = await api(desktop, "/api/snapshot");
+    assert.equal(snap.status, 200);
+    assert.equal(snap.data.engineAlive, false);
+    assert.equal(snap.data.engineError?.code, "missing_api_key", JSON.stringify(snap.data.engineError));
+    assert.match(snap.data.engineError.message, /缺少 API key/);
+    assert.match(snap.data.engineError.hint, /DEEPSEEK_API_KEY/);
+    assert.match(snap.data.engineError.stderrTail, /还没设置访问密钥/);
+    assert.equal(snap.data.engineError.stderrTail.includes("sk-你的密钥"), true, "the non-secret placeholder hint stays readable");
+    assert.equal(/\x1b\[/.test(snap.data.engineError.stderrTail), false, "ANSI codes never reach the page");
+
+    // The page itself still loads while the engine is down.
+    const page = await fetch(desktop.url);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /OrbLoop/);
+    assert.equal((await fetch(`${baseUrl(desktop)}/app.js`)).status, 200);
+
+    // No engine => query is refused as a state error (409), not a 500.
+    const q0 = await api(desktop, "/api/query", { text: "hello?" });
+    assert.equal(q0.status, 409, JSON.stringify(q0.data));
+    assert.match(q0.data.error, /engine is not running/i);
+    assert.equal(q0.data.engineError?.code, "missing_api_key", "error responses carry the readable engineError");
+
+    // "The user configures the key": the next child gets it, restart succeeds.
+    desktop.bridge.env.DEEPSEEK_API_KEY = "sk-test-isolated-not-a-real-key";
+    const restarted = await api(desktop, "/api/engine/restart", {});
+    assert.equal(restarted.status, 200, JSON.stringify(restarted.data));
+    assert.equal(restarted.data.snapshot.engineAlive, true);
+    assert.equal(restarted.data.snapshot.engineError, null);
+    assert.ok(restarted.data.snapshot.sessionId);
+
+    const from = desktop.bridge.events.length;
+    const q = await api(desktop, "/api/query", { text: "hello after restart" });
+    assert.equal(q.status, 200);
+    const done = await desktop.bridge.waitFor((e) => e.type === "done" && e.id === q.data.id, { from, timeoutMs: 30_000, label: "post-startup-restart done" });
+    assert.equal(done.text, "protocol-ok");
+  } finally {
+    try { await desktop?.close(); } catch { /* cleanup */ }
+    cleanupDir(root);
+  }
+});
+
+test("desktop engine restart: crash -> readable exit -> restart resumes the same session; stale child events ignored", { timeout: 240_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "ouro-desktop-restart-"));
+  const home = join(root, "data");
+  const work = join(root, "work");
+  mkdirSync(work, { recursive: true });
+  let desktop;
+  let sseAbort = null;
+  try {
+    desktop = await createDesktopServer({
+      workspace: work, port: 0,
+      env: {
+        ORBLOOP_DATA_HOME: home,
+        ORBLOOP_TEST: "1",
+        ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-crash-provider.ts"),
+        DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
+      },
+    });
+    const firstSession = desktop.bridge.sessionId;
+    assert.ok(firstSession);
+
+    // Open the SSE stream so the engine_exit notification can be observed.
+    sseAbort = new AbortController();
+    const sseRes = await fetch(`${baseUrl(desktop)}/events?token=${encodeURIComponent(desktop.token)}`, { signal: sseAbort.signal });
+    assert.equal(sseRes.status, 200);
+    const reader = sseRes.body.getReader();
+    const decoder = new TextDecoder();
+    let sseText = "";
+    const pump = (async () => {
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          sseText += decoder.decode(value, { stream: true });
+        }
+      } catch { /* aborted in finally */ }
+    })();
+    const waitSse = async (re, timeoutMs = 15_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (re.test(sseText)) return;
+        await sleep(25);
+      }
+      throw new Error(`SSE did not contain ${re}; got: ${sseText.slice(-600)}`);
+    };
+    await waitSse(/"kind":"snapshot"/);
+
+    // Seed one completed turn so resume has history to replay.
+    let from = desktop.bridge.events.length;
+    const seed = await api(desktop, "/api/query", { text: "seed before crash" });
+    assert.equal(seed.status, 200);
+    const seedDone = await desktop.bridge.waitFor((e) => e.type === "done" && e.id === seed.data.id, { from, timeoutMs: 60_000, label: "seed done" });
+    assert.equal(seedDone.text, "stable-ok");
+    const crashedChild = desktop.bridge.child;
+    assert.ok(crashedChild, "engine child must be alive before the crash");
+
+    // Trigger a real engine crash: the provider exits the engine process.
+    const exitPromise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("engine did not exit after crash query")), 60_000);
+      desktop.bridge.once("exit", (info) => { clearTimeout(timer); resolve(info); });
+    });
+    const crashQ = await api(desktop, "/api/query", { text: "CRASH_ENGINE now" });
+    assert.equal(crashQ.status, 200);
+    const exitInfo = await exitPromise;
+    assert.match(String(exitInfo.message || ""), /引擎已退出/);
+    assert.ok(exitInfo.code === 23 || exitInfo.code === 1 || exitInfo.signal, `unexpected exit info: ${JSON.stringify(exitInfo)}`);
+
+    const dead = await api(desktop, "/api/snapshot");
+    assert.equal(dead.status, 200);
+    assert.equal(dead.data.engineAlive, false);
+    assert.equal(dead.data.engineError?.code, "engine_exit");
+    assert.match(dead.data.engineError.message, /引擎已退出/);
+    assert.equal(dead.data.sessionId, firstSession, "the session id survives the crash");
+    await waitSse(/"kind":"engine_exit"/);
+    assert.match(sseText, /"engineError":\{"code":"engine_exit"/, "engine_exit SSE carries the readable error");
+    assert.match(sseText, /引擎已退出/, "engine_exit SSE carries the reason");
+
+    // No engine => query is a 409 state error, not a 500.
+    const qDead = await api(desktop, "/api/query", { text: "while dead" });
+    assert.equal(qDead.status, 409, JSON.stringify(qDead.data));
+    assert.match(qDead.data.error, /engine is not running/i);
+
+    // Busy refuses restart (409); nothing is killed mid-run.
+    desktop.bridge.busy = true;
+    const busy = await api(desktop, "/api/engine/restart", {});
+    assert.equal(busy.status, 409, JSON.stringify(busy.data));
+    assert.match(busy.data.error, /running/i);
+    desktop.bridge.busy = false;
+
+    // Restart resumes the SAME session and replays history.
+    const restarted = await api(desktop, "/api/engine/restart", {});
+    assert.equal(restarted.status, 200, JSON.stringify(restarted.data));
+    assert.equal(restarted.data.snapshot.engineAlive, true);
+    assert.equal(restarted.data.snapshot.engineError, null);
+    assert.equal(restarted.data.snapshot.sessionId, firstSession, "restart must resume the same session id");
+    const hist = restarted.data.snapshot.history || [];
+    assert.ok(hist.some((m) => m.role === "assistant" && String(m.content).includes("stable-ok")), `history must replay after restart: ${JSON.stringify(hist).slice(0, 400)}`);
+
+    // The recovered engine answers a new turn.
+    from = desktop.bridge.events.length;
+    const after = await api(desktop, "/api/query", { text: "after restart" });
+    assert.equal(after.status, 200);
+    const afterDone = await desktop.bridge.waitFor((e) => e.type === "done" && e.id === after.data.id, { from, timeoutMs: 60_000, label: "after restart done" });
+    assert.equal(afterDone.text, "stable-ok");
+
+    // Generation guard: a late exit from the crashed child must not clear the
+    // current child's busy/pending state or emit another engine_exit.
+    const currentChild = desktop.bridge.child;
+    assert.notEqual(currentChild, crashedChild);
+    let staleExits = 0;
+    const countExit = () => { staleExits++; };
+    desktop.bridge.on("exit", countExit);
+    desktop.bridge.pendingPermissions.set("guard-probe", { id: "guard-probe" });
+    desktop.bridge.busy = true;
+    crashedChild.emit("exit", 1, null);
+    assert.equal(desktop.bridge.child, currentChild, "stale exit must not clear the current child");
+    assert.equal(desktop.bridge.busy, true, "stale exit must not clear busy");
+    assert.equal(desktop.bridge.pendingPermissions.has("guard-probe"), true, "stale exit must not clear pending permissions");
+    assert.equal(staleExits, 0, "stale exit must not emit another exit event");
+    desktop.bridge.off("exit", countExit);
+    desktop.bridge.busy = false;
+    desktop.bridge.pendingPermissions.clear();
+
+    // The current engine is still usable after the stale event.
+    from = desktop.bridge.events.length;
+    const again = await api(desktop, "/api/query", { text: "after stale exit" });
+    assert.equal(again.status, 200);
+    const againDone = await desktop.bridge.waitFor((e) => e.type === "done" && e.id === again.data.id, { from, timeoutMs: 60_000, label: "after stale exit done" });
+    assert.equal(againDone.text, "stable-ok");
+
+    sseAbort.abort();
+    await pump;
+  } finally {
+    try { sseAbort?.abort(); } catch { /* ignore */ }
+    try { await desktop?.close(); } catch { /* cleanup */ }
+    cleanupDir(root);
+  }
+});
+
+test("desktop renderer: engine failure/exit banner with restart, no misleading reconnect copy (static)", () => {
+  const ok = (cond, msg) => assert.equal(!!cond, true, msg);
+  const appJs = readFileSync(join(REPO_ROOT, "desktop", "renderer", "app.js"), "utf-8");
+  ok(!appJs.includes(".innerHTML"), "engine text is rendered via textContent, never innerHTML");
+  ok(appJs.includes("function renderEngineBanner(err)"), "engine error banner renderer");
+  ok(appJs.includes(`id: "engine-restart"`), "restart button in the engine banner");
+  ok(appJs.includes(`api("/api/engine/restart", {})`), "restart button calls POST /api/engine/restart");
+  ok(appJs.includes("applySnapshot(r.snapshot, { replaceChat: true })"), "restart applies the fresh snapshot");
+  ok(appJs.includes("syncEngineBanner"), "snapshot applies the engine error banner");
+  ok(appJs.includes("state.engineAlive = false"), "engine_exit marks the engine down");
+  ok(appJs.includes("state.engineError = e.engineError"), "restart/send failures keep the server's engineError");
+  ok(!appJs.includes("可切换会话或刷新重连"), "old misleading reconnect copy is gone");
+  ok(appJs.includes("!state.engineAlive || state.restarting) return;"), "send is blocked while the engine is down/restarting");
+  ok(appJs.includes("引擎未运行，请先重启引擎"), "composer hint explains the engine is down");
+
+  const css = readFileSync(join(REPO_ROOT, "desktop", "renderer", "styles.css"), "utf-8");
+  ok(css.includes(`#banner[data-kind="engine"]:not([hidden])`), "engine banner layout does not override [hidden]");
+
+  const serverJs = readFileSync(join(REPO_ROOT, "desktop", "server.mjs"), "utf-8");
+  ok(serverJs.includes(`case "/api/engine/restart"`), "server exposes the restart route");
+  ok(serverJs.includes("engineError: snapshot.engineError"), "engine_exit SSE carries the engine error");
+  ok(serverJs.includes("bridge.engineError = describeEngineFailure("), "startup failure is kept instead of throwing the server");
+
+  const main = readFileSync(join(REPO_ROOT, "desktop", "electron-main.cjs"), "utf-8");
+  ok(!main.includes("String(err?.stack || err)"), "hard startup errors show a readable message, not a raw stack");
+  ok(main.includes("err?.engineError?.message"), "error box prefers the classified engineError");
+
+  const bridge = readFileSync(join(REPO_ROOT, "desktop", "bridge.mjs"), "utf-8");
+  ok(bridge.includes("const isCurrent = () => this.child === child && this._generation === generation;"), "child events are generation-guarded");
+  ok(bridge.includes("async restart()"), "bridge exposes restart()");
+  ok(bridge.includes("return await this.start({ sessionId: this.sessionId || null });"), "restart resumes the current session");
+  ok(bridge.includes("engineError: this.engineError"), "snapshot carries engineError");
+});
+
+test("desktop engine restart: restart holds the shared mutation lock; concurrent restart/newSession/query rejected", { timeout: 240_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "ouro-desktop-restart-lock-"));
+  const home = join(root, "data");
+  const work = join(root, "work");
+  mkdirSync(work, { recursive: true });
+  let desktop;
+  try {
+    desktop = await createDesktopServer({
+      workspace: work, port: 0,
+      env: {
+        ORBLOOP_DATA_HOME: home,
+        ORBLOOP_TEST: "1",
+        ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
+        DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
+      },
+    });
+    const firstSession = desktop.bridge.sessionId;
+    const origStart = desktop.bridge.start.bind(desktop.bridge);
+    let startCalls = 0;
+    desktop.bridge.start = async (...args) => {
+      startCalls++;
+      await sleep(300);
+      return origStart(...args);
+    };
+    try {
+      const p1 = api(desktop, "/api/engine/restart", {});
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline && !desktop.bridge.switching) await sleep(10);
+      assert.equal(desktop.bridge.switching, true, "restart holds the mutation lock");
+      assert.equal(desktop.bridge._mutationKind, "restart");
+
+      const p2 = await api(desktop, "/api/engine/restart", {});
+      assert.equal(p2.status, 409, JSON.stringify(p2.data));
+      assert.match(p2.data.error, /engine restart is in progress/i);
+      const ns = await api(desktop, "/api/session/new", {});
+      assert.equal(ns.status, 409, JSON.stringify(ns.data));
+      assert.match(ns.data.error, /engine restart is in progress/i);
+      const q = await api(desktop, "/api/query", { text: "during restart" });
+      assert.equal(q.status, 409, JSON.stringify(q.data));
+      assert.match(q.data.error, /engine restart is in progress/i);
+      await assert.rejects(() => desktop.bridge.restart(), /engine restart is in progress/i);
+
+      const first = await p1;
+      assert.equal(first.status, 200, JSON.stringify(first.data));
+      assert.equal(first.data.snapshot.sessionId, firstSession, "restart resumes the same session");
+      assert.equal(startCalls, 1, "only the first restart ran; concurrent ones were rejected");
+      assert.equal(desktop.bridge.switching, false, "lock released after restart");
+      assert.equal(desktop.bridge._mutationKind, null);
+
+      // Usable again after the lock is released.
+      const from = desktop.bridge.events.length;
+      const q2 = await api(desktop, "/api/query", { text: "after restart lock" });
+      assert.equal(q2.status, 200);
+      const done = await desktop.bridge.waitFor((e) => e.type === "done" && e.id === q2.data.id, { from, timeoutMs: 60_000, label: "post-restart-lock done" });
+      assert.equal(done.text, "protocol-ok");
+    } finally {
+      desktop.bridge.start = origStart;
+    }
+  } finally {
+    try { await desktop?.close(); } catch { /* cleanup */ }
+    cleanupDir(root);
+  }
 });

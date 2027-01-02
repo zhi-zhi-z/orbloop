@@ -153,7 +153,11 @@ if (!gotLock) {
     registerWorkspaceIpc();
     try { await createWindow(); }
     catch (err) {
-      try { dialog.showErrorBox("OrbLoop desktop failed to start", String(err?.stack || err)); } catch { /* no GUI */ }
+      // Show a readable reason (engine startup failures keep the window open
+      // and are rendered in-page; this is for hard startup errors only).
+      const message = String(err?.engineError?.message || err?.message || err || "unknown error");
+      const tail = String(err?.engineError?.stderrTail || "");
+      try { dialog.showErrorBox("OrbLoop desktop failed to start", tail ? `${message}\n\n${tail}` : message); } catch { /* no GUI */ }
       app.exit(1);
     }
   });

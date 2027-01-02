@@ -8,6 +8,7 @@ import { extname, resolve, dirname } from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { EngineBridge, REPO_ROOT } from "./bridge.mjs";
+import { describeEngineFailure } from "./engine-error.mjs";
 
 const RENDERER_DIR = resolve(REPO_ROOT, "desktop", "renderer");
 
@@ -76,7 +77,18 @@ export async function createDesktopServer(opts = {}) {
   const sseClients = new Set();
   let closed = false;
 
-  if (bridge.child === null && !opts.noStart) await bridge.start();
+  // An engine that cannot start (e.g. no API key) must not take the local
+  // server down: keep listening with engineAlive:false + engineError so the
+  // page can show the reason and a retry button.
+  if (bridge.child === null && !opts.noStart) {
+    try {
+      await bridge.start();
+    } catch (err) {
+      if (!bridge.engineError) {
+        bridge.engineError = describeEngineFailure({ stderr: bridge.stderrLog, cause: err, fallback: err?.message ?? String(err) });
+      }
+    }
+  }
   const sendSse = (res, obj) => {
     if (res.writableEnded) return;
     try { res.write(`data: ${JSON.stringify(obj)}\n\n`); } catch { /* client disconnected */ }
@@ -86,7 +98,8 @@ export async function createDesktopServer(opts = {}) {
     for (const res of sseClients) sendSse(res, { kind: "event", event: ev });
   };
   const onExit = (info) => {
-    for (const res of sseClients) sendSse(res, { kind: "engine_exit", ...info, snapshot: bridge.snapshot() });
+    const snapshot = bridge.snapshot();
+    for (const res of sseClients) sendSse(res, { kind: "engine_exit", ...info, engineError: snapshot.engineError, snapshot });
   };
   bridge.on("event", onEvent);
   bridge.on("exit", onExit);
@@ -159,6 +172,12 @@ export async function createDesktopServer(opts = {}) {
           const snapshot = await bridge.newSession();
           return sendJson(res, 200, { ok: true, snapshot });
         }
+        case "/api/engine/restart": {
+          // Restart after an exit/crash (or a failed start). Resumes the
+          // current session id when there is one; busy/switching are refused.
+          const snapshot = await bridge.restart();
+          return sendJson(res, 200, { ok: true, snapshot });
+        }
         case "/api/session/fork": {
           const result = await bridge.forkSession();
           return sendJson(res, 200, { ok: true, result, sessions: bridge.sessions });
@@ -199,8 +218,8 @@ export async function createDesktopServer(opts = {}) {
       }
     } catch (err) {
       const msg = String(err?.message ?? err);
-      const status = /running|cancel it|already running|switching|starting|active session|cannot delete|open in another instance|still open|live owner|another workspace/i.test(msg) ? 409 : /required|empty|invalid JSON|invalid session|too large/i.test(msg) ? 400 : 500;
-      return sendJson(res, status, { error: msg });
+      const status = /running|cancel it|already running|switching|restart|starting|active session|cannot delete|open in another instance|still open|live owner|another workspace|engine is not running/i.test(msg) ? 409 : /required|empty|invalid JSON|invalid session|too large/i.test(msg) ? 400 : 500;
+      return sendJson(res, status, { error: msg, ...(bridge.engineError ? { engineError: bridge.engineError } : {}) });
     }
   });
 

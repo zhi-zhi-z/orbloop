@@ -26,6 +26,9 @@ const state = {
   context: null,
   pendingPermissions: [],
   pendingAsks: [],
+  engineAlive: true,
+  engineError: null,
+  restarting: false,
   pendingDelete: null,
   activeFile: null,
   activeView: "files",
@@ -63,7 +66,11 @@ async function api(path, body) {
   });
   let data = null;
   try { data = await res.json(); } catch { data = { error: `HTTP ${res.status}` }; }
-  if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error((data && data.error) || `HTTP ${res.status}`);
+    if (data && data.engineError) err.engineError = data.engineError;
+    throw err;
+  }
   return data;
 }
 
@@ -77,10 +84,83 @@ function toast(msg, ms = 3200) {
 
 function showBanner(msg) {
   const b = $("banner");
+  b.replaceChildren();
+  delete b.dataset.kind;
   b.textContent = String(msg || "未知错误");
   b.hidden = false;
 }
-function clearBanner() { $("banner").hidden = true; $("banner").textContent = ""; }
+function clearBanner() {
+  const b = $("banner");
+  b.replaceChildren();
+  b.hidden = true;
+  delete b.dataset.kind;
+}
+function clearEngineBanner() {
+  const b = $("banner");
+  if (b.dataset.kind !== "engine") return;
+  b.replaceChildren();
+  b.hidden = true;
+  delete b.dataset.kind;
+}
+// Engine startup failure / exit banner: readable reason + guidance + restart
+// button. Built with DOM nodes only (engine text goes through textContent).
+function renderEngineBanner(err) {
+  if (!err) { clearEngineBanner(); return; }
+  const b = $("banner");
+  b.replaceChildren();
+  b.dataset.kind = "engine";
+  const message = String(err.message || "引擎未运行");
+  const hint = String(err.hint || "");
+  const tail = String(err.stderrTail || "");
+  const body = h("div", { class: "banner-body" },
+    h("div", { class: "banner-msg", text: message }),
+    hint ? h("div", { class: "banner-hint", text: hint }) : null,
+  );
+  if (tail && tail !== message) {
+    body.append(h("details", { class: "banner-details" },
+      h("summary", { text: "引擎输出（已脱敏）" }),
+      h("pre", { class: "banner-tail", text: tail }),
+    ));
+  }
+  const btn = h("button", {
+    id: "engine-restart",
+    class: "primary banner-action",
+    text: state.restarting ? "正在重启…" : "重启引擎",
+    disabled: !!state.restarting,
+  });
+  btn.onclick = restartEngine;
+  b.append(body, btn);
+  b.hidden = false;
+}
+function syncEngineBanner() {
+  if (state.engineError) renderEngineBanner(state.engineError);
+  else clearEngineBanner();
+}
+async function restartEngine() {
+  if (state.restarting) return;
+  state.restarting = true;
+  renderEngineBanner(state.engineError || { code: "engine_exit", message: "引擎未运行" });
+  updateComposer(); renderSidebar(); renderStatus();
+  try {
+    const r = await api("/api/engine/restart", {});
+    state.restarting = false;
+    state.engineAlive = true;
+    state.engineError = null;
+    clearBanner();
+    setConn("已连接（本地）", "ok");
+    if (r.snapshot) applySnapshot(r.snapshot, { replaceChat: true });
+    toast("引擎已重启");
+  } catch (e) {
+    state.restarting = false;
+    state.engineAlive = false;
+    state.engineError = e.engineError || { code: "engine_exit", message: `重启失败：${e.message}`, hint: "请检查当前工作区配置或引擎输出后重试。" };
+    renderEngineBanner(state.engineError);
+    toast(`重启失败：${e.message}`);
+  } finally {
+    state.restarting = false;
+    updateComposer(); renderSidebar(); renderStatus();
+  }
+}
 
 function setConn(text, cls = "") {
   const e = $("conn-state");
@@ -225,10 +305,11 @@ function finishLiveAssistant(text) {
 }
 
 function updateComposer() {
-  const locked = !!state.busy || !!state.switching;
+  const engineDown = !state.engineAlive || !!state.restarting;
+  const locked = !!state.busy || !!state.switching || engineDown;
   $("send-btn").disabled = locked || !$("input").value.trim();
   $("cancel-btn").hidden = !state.busy;
-  $("composer-hint").textContent = state.switching ? "正在切换工作区…" : state.busy ? "运行中… 可在右侧查看文件改动，权限请求会弹窗" : "Enter 发送 · Shift+Enter 换行";
+  $("composer-hint").textContent = state.switching ? "正在切换工作区…" : state.restarting ? "正在重启引擎…" : !state.engineAlive ? "引擎未运行，请先重启引擎" : state.busy ? "运行中… 可在右侧查看文件改动，权限请求会弹窗" : "Enter 发送 · Shift+Enter 换行";
 }
 
 // ---- sessions / status / files ---------------------------------------------
@@ -242,7 +323,7 @@ function renderSidebar() {
   renderWorkspace();
   const list = $("session-list");
   list.replaceChildren();
-  const locked = !!(state.busy || state.switching);
+  const locked = !!(state.busy || state.switching || state.restarting || !state.engineAlive);
   if (!state.sessions.length) {
     list.append(h("div", { class: "note-row", text: "暂无历史会话" }));
   }
@@ -283,6 +364,9 @@ function statusChip(text, cls = "") { return h("span", { class: `chip ${cls}`, t
 function renderStatus() {
   const wrap = $("status-chips");
   wrap.replaceChildren();
+  if (!state.engineAlive || state.engineError || state.restarting) {
+    wrap.append(statusChip(state.restarting ? "引擎重启中…" : "引擎未启动", "danger"));
+  }
   const status = state.status || {};
   const provider = status.model?.provider || "";
   const model = status.model?.name || status.model?.model || "";
@@ -561,13 +645,15 @@ function applySnapshot(snap, { replaceChat = true } = {}) {
   state.queryId = snap.queryId || null;
   state.pendingPermissions = Array.isArray(snap.pendingPermissions) ? snap.pendingPermissions : [];
   state.pendingAsks = Array.isArray(snap.pendingAsks) ? snap.pendingAsks : [];
+  if (typeof snap.engineAlive === "boolean") state.engineAlive = snap.engineAlive;
+  if ("engineError" in snap) state.engineError = snap.engineError || null;
   state.pendingDelete = null;
   if (replaceChat) {
     state.chat = chatFromHistory(snap.history || []);
     state.liveAssistant = null;
     state.toolById.clear();
   }
-  renderSidebar(); renderStatus(); renderChat(); renderFiles(); renderViewer(); updateComposer(); renderModal();
+  renderSidebar(); renderStatus(); renderChat(); renderFiles(); renderViewer(); updateComposer(); renderModal(); syncEngineBanner();
 }
 
 // ---- permission / ask modals ------------------------------------------------
@@ -781,7 +867,10 @@ function handleEngineEvent(ev) {
   switch (ev.type) {
     case "ready":
       if (ev.sessionId) state.sessionId = String(ev.sessionId);
-      renderSidebar();
+      state.engineAlive = true;
+      state.engineError = null;
+      syncEngineBanner();
+      renderSidebar(); renderStatus(); updateComposer();
       break;
     case "history":
       state.history = Array.isArray(ev.messages) ? ev.messages : [];
@@ -926,10 +1015,15 @@ function connectEvents() {
       handleEngineEvent(data.event);
     } else if (data.kind === "engine_exit") {
       state.busy = false; state.queryId = null;
-      if (data.snapshot) state.sessions = data.snapshot.sessions || state.sessions;
+      state.engineAlive = false;
+      state.engineError = data.engineError || data.snapshot?.engineError || { code: "engine_exit", message: "引擎已退出", hint: "点「重启引擎」会续回当前会话。" };
+      if (data.snapshot) {
+        state.sessions = data.snapshot.sessions || state.sessions;
+        if (Array.isArray(data.snapshot.files)) state.files = data.snapshot.files;
+      }
       setConn("engine 已退出", "bad");
-      showBanner("engine 进程已退出，可切换会话或刷新重连。");
-      renderSidebar(); updateComposer(); renderStatus();
+      renderEngineBanner(state.engineError);
+      renderSidebar(); updateComposer(); renderStatus(); renderFiles();
     }
   };
   es.onerror = () => { state.connected = false; setConn("连接中断，重连中…", "bad"); };
@@ -985,6 +1079,7 @@ async function sendMessage() {
   const input = $("input");
   const text = input.value.trim();
   if (!text || state.busy || state.switching) return;
+  if (!state.engineAlive || state.restarting) return;
   const key = nextKey();
   const id = `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   state.chat.push({ kind: "user", key, text });
@@ -1004,7 +1099,13 @@ async function sendMessage() {
     if (idx >= 0) state.chat.splice(idx, 1);
     if (!input.value.trim()) input.value = text;
     renderChat();
-    showBanner(`发送失败：${e.message}`);
+    if (e.engineError) {
+      state.engineAlive = false;
+      state.engineError = e.engineError;
+      renderEngineBanner(state.engineError);
+    } else {
+      showBanner(`发送失败：${e.message}`);
+    }
     updateComposer(); renderStatus(); renderSidebar();
   }
 }
