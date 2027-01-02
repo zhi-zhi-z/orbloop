@@ -538,7 +538,10 @@ instead: \`find . -maxdepth 1 -name '*.tmp' -delete\` (and \`'*.bak'\`, \`'*.old
 delete \`.env.tmp\` because \`find -name\` matches dot-files, and
 so do \`Remove-Item -Force *.bak\` / \`cmd /c del /s *.bak\`. Bash's \`*\` does NOT
 match a leading dot, so \`rm -f *.tmp\` stays allowed, and so do patterns that
-cannot reach \`.env.\` (\`find . -maxdepth 1 -name 'report-*' -delete\`). \`-name '*'\`
+cannot reach \`.env.\` (\`find . -maxdepth 1 -name 'report-*' -delete\`). That is the
+deliberate cost: a routine cleanup such as \`find . -maxdepth 1 -name '*.tmp' -delete\`
+no longer goes through in one step — narrow the pattern, name the files, or use
+\`rm -f *.tmp\`. \`-name '*'\`
 is a release-all pattern, not a narrowed cleanup: it is judged at the workspace
 root and refused. \`-name\`
 matches a basename at ANY depth, so \`find . -name '*.tmp' -delete\` (no
@@ -546,9 +549,31 @@ matches a basename at ANY depth, so \`find . -name '*.tmp' -delete\` (no
 \`-o\`/\`-prune\`, \`-path\`/\`-regex\`-style predicates and arguments of an \`-exec\`
 clause are not read as the pattern either. Only the paths the
 command NAMES count: variables, \`$( )\`, globs and xargs are never refused for their
-paths — they get one "not checked" line. Scripts are never parsed: \`npm run clean\` or
-\`sh script.sh\` deletes whatever the script says and gets no line at all. This is a
-guard, not a sandbox.
+paths — they get one "not checked" line. Scripts are never parsed: \`npm run clean\`,
+\`sh script.sh\`, \`bash script.sh\` or \`make clean\` deletes whatever the script says
+and gets no line at all. Inline code is the same blind spot, put on the record:
+\`node -e "…rmSync('.git')"\` and \`python -c "shutil.rmtree('node_modules')"\` get
+exactly ONE inline-code "not checked" line, no path inside the code is judged or
+refused, and the write intent is recorded as \`opaque\` (post-run mtime attribution,
+never a verdict). This is a guard, not a sandbox.
+
+OVERWRITE: a write this gate allows keeps no copy of what was there. \`> file\`
+(\`>>\` is a write target too, but it appends), \`truncate -s 0 file\`, \`| tee file\`,
+\`cp /dev/null file\` and \`dd of=file\` are write targets named on the command line and
+judged by the write rules (guarded names, system paths, out-of-workspace targets
+refused as usual); of these only \`sed -i\` adds a gap line (its \`w\` command writes
+files the command line never names), the other five add none. The before/after
+snapshot is a VISIBILITY record either way: path / size / mtime / birthtime plus the
+change list, never file content, so an overwritten file cannot be restored from it.
+
+NOT REFUSED ON PURPOSE: a non-recursive delete whose target is computed at run time
+(\`rm "$FILE"\`, \`Remove-Item $env:TEMP\\foo\`) still runs with its
+\`[delete-gate: … not verified]\` first line, and \`xargs rm -f\` / \`find -exec rm {} +\`
+still run with their "not checked" line. bash has no second confirmation channel, so
+a refusal would leave these commands no executable exit (the exits this gate offers
+are per command, e.g. \`git clean -fdxn\` first), and the recursive shapes that are
+the real risk — \`rm -rf $DIR\`, \`xargs rm -rf\`, \`rm -rf $(pwd)/dist\` — are already
+classified dangerous before this gate runs.
 
 GIT: read by SUBCOMMAND, not by program name. Discarding uncommitted work is
 REPORTED, never refused — \`git restore <path>\` (unless only \`--staged\`/\`-S\`),
