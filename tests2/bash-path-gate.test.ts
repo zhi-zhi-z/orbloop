@@ -20,7 +20,7 @@ import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 
 import { builtinTools, configureBashRuntime, guardWrite, setBashClassifier } from "../src/tools/builtin-tools.js";
-import { commandWriteIntent } from "../src/security/command-actions.js";
+import { analyzeCommandActions, commandWriteIntent } from "../src/security/command-actions.js";
 import {
   analyzeBashPaths,
   formatBashPathGap,
@@ -511,6 +511,101 @@ test("#112 xargs 只保留 gap 行，不新增删除门提示（不记两本账�
   assert.deepEqual(a.unverifiedDeletes, [], "xargs 的目标完全来自运行时，删除门不记第二笔账");
   assert.equal(a.gaps.length, 1, "xargs 只留一条 gap");
   assert.match(a.gaps[0], /未验证/, "这条 gap 要写明「未验证」，别读成「检查过」");
+});
+
+// ---------------------------------------------------------------------------
+// #125 — `xargs` 里删除动词的**字面**操作数进删除门
+//
+// `xargs` 把 stdin 的词**追加**在命令行写明的词的后面，不是替换，所以
+// `xargs rm -f .env` 里的 `.env` 就是命令行上写明的删除目标：它与没有 `xargs` 时
+// 同一份读法（`deleteSpecFor()` / `staticOperand()` / `guardedNameFor()`）、同一道
+// 删除门，不另写一份通配符读法。只有命令行上没写字面操作数（目标完全来自
+// stdin/管道，如 `find … | xargs rm -f`）才保持「一条缺口 + 执行」。
+// ---------------------------------------------------------------------------
+
+test("#125 xargs 的字面删除目标照 rm 判：.env 硬拒、node_modules 需单独确认", () => {
+  const denied: Array<[string, RegExp]> = [
+    ["xargs rm -f .env", /protected workspace metadata \(\.env\)/],
+    ["xargs -n 1 rm -f .env", /protected workspace metadata \(\.env\)/],
+    ["xargs -0 rm -rf .env", /protected workspace metadata \(\.env\)/],
+    ["xargs rm -f node_modules/a.txt", /受保护删除目标（node_modules）/],
+  ];
+  for (const [cmd, expected] of denied) {
+    const a = analyzeBashPaths(cmd, ws);
+    assert.equal(a.targets.filter((t) => t.kind === "delete").length, 1, `${cmd} 的字面目标要进删除门`);
+    assert.deepEqual(a.gaps, [], `${cmd} 已判过的字面目标不再留缺口：${JSON.stringify(a.gaps)}`);
+    assert.deepEqual(a.unverifiedDeletes, [], `${cmd} 目标在命令行上，不是「未验证」`);
+    const v = judgeBashCommand(cmd, ws);
+    assert.ok(v.deny, `${cmd} 必须被拒`);
+    assert.match(v.deny!, expected, `${cmd} → ${v.deny}`);
+  }
+});
+
+test("#125 xargs 自己的选项不影响这一步：-n / -I / -P / -a 后面的命令照读", () => {
+  for (const cmd of [
+    "xargs -n 2 rm -f .env",
+    "xargs -I{} rm -f .env",
+    "xargs -I {} rm -f .env",
+    "xargs -P 4 rm -f .env",
+    "xargs -a list.txt rm -f .env",
+    "xargs --max-args=2 rm -f .env",
+  ]) {
+    const v = judgeBashCommand(cmd, ws);
+    assert.ok(v.deny, `${cmd} 的 .env 仍要判`);
+    assert.match(v.deny!, /protected workspace metadata \(\.env\)/, cmd);
+  }
+});
+
+test("#125 完全来自 stdin 的 xargs 删除仍是缺口 + 执行，文案写明来源", async () => {
+  const cmd = "find . -maxdepth 2 -name '*.tmpprobe' | xargs rm -f";
+  const a = analyzeBashPaths(cmd, ws);
+  assert.deepEqual(a.unverifiedDeletes, [], "只留一条 gap，不记第二本账");
+  assert.equal(a.gaps.length, 1, JSON.stringify(a.gaps));
+  assert.match(a.gaps[0], /xargs/);
+  assert.match(a.gaps[0], /stdin/, "文案要写明目标完全来自 stdin/管道");
+  assert.match(a.gaps[0], /未验证/, "还要写明这部分没判过");
+  assert.doesNotMatch(a.gaps[0], /参数在运行时才产生/, "旧文案对字面形态是错的，不能再留");
+  const v = judgeBashCommand(cmd, ws);
+  assert.equal(v.deny, undefined, "命令行上没有字面目标 → 不拒绝");
+  mkdirSync(join(ws, "tmp-probe"), { recursive: true });
+  writeFileSync(join(ws, "tmp-probe", "a.tmpprobe"), "x\n", "utf-8");
+  const r = await run(cmd);
+  assert.equal(r.success, true, `缺口是告警不是拒绝，管线要照常执行：${r.output}${r.error}`);
+  assert.equal(existsSync(join(ws, "tmp-probe", "a.tmpprobe")), false, "管线真的删掉了匹配到的文件");
+});
+
+test("#125 被拒的 xargs 删除一个文件都不许删（真跑一次，确认没有落盘）", async () => {
+  writeFileSync(join(ws, ".env"), "SECRET=1\n", "utf-8");
+  mkdirSync(join(ws, "node_modules"), { recursive: true });
+  writeFileSync(join(ws, "node_modules", "a.txt"), "keep\n", "utf-8");
+  const env = await run("xargs rm -f .env");
+  assert.equal(env.success, false, `xargs rm -f .env 必须被拒：${env.output}`);
+  assert.equal(existsSync(join(ws, ".env")), true, "被拒时 .env 还在");
+  const nm = await run("xargs rm -f node_modules/a.txt");
+  assert.equal(nm.success, false, String(nm.output || ""));
+  assert.match(String(nm.error || ""), /受保护删除目标（node_modules）/);
+  assert.equal(existsSync(join(ws, "node_modules", "a.txt")), true, "被拒时依赖目录里的文件还在");
+});
+
+test("#125 xargs rm -rf node_modules 结论不变：classifier 仍 dangerous，门与 rm 同判", () => {
+  const x = analyzeCommandActions("xargs rm -rf node_modules", { workspaceRoot: ws, cwd: ws });
+  assert.ok(x.dangerous, "递归删除的性质不变：classifier 先判 dangerous");
+  const viaXargs = judgeBashCommand("xargs rm -rf node_modules", ws);
+  const plain = judgeBashCommand("rm -rf node_modules", ws);
+  assert.ok(viaXargs.deny, "node_modules 要 rm 工具单独确认");
+  assert.match(viaXargs.deny!, /受保护删除目标（node_modules）/);
+  assert.match(plain.deny!, /受保护删除目标（node_modules）/, "与 rm 同一份拒绝理由");
+});
+
+test("#125 xargs -0 rm -f '*.key' 按口径 C 与 rm -f '*.key' 同结论", () => {
+  // 口径 C：名单外后缀在 bash `rm` 侧与 `*.tmp` 同档放行（`*` 不匹配点开头文件），
+  // 只留一条通配符缺口 —— xargs 里走的是同一份读法，结论不许变。
+  const viaXargs = judgeBashCommand("xargs -0 rm -f '*.key'", ws);
+  const plain = judgeBashCommand("rm -f '*.key'", ws);
+  assert.equal(plain.deny, undefined, "基线：bash rm 侧放行");
+  assert.equal(viaXargs.deny, plain.deny, "两条同结论");
+  assert.deepEqual(viaXargs.gaps, plain.gaps, "通配符缺口行也一致");
+  assert.match(viaXargs.gaps.join("；"), /通配符/);
 });
 
 // ---------------------------------------------------------------------------

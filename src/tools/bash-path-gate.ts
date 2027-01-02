@@ -20,15 +20,16 @@
 //     REFUSED with the reason spelled out; the single bash approval stays the
 //     only prompt, and it never pretends to be an out-of-workspace write
 //     authorization. Everything the command computes at run time — variables,
-//     `$( )`, globs, `xargs`, scripts — is NOT refused here: it falls under rule
-//     2 instead. "All out-of-workspace writes are refused" is not this gate.
+//     `$( )`, globs, scripts, the words `xargs` appends from stdin — is NOT
+//     refused here: it falls under rule 2 instead. "All out-of-workspace writes
+//     are refused" is not this gate.
 //
 //  2. NO COVERAGE CLAIMS. A command whose targets are written literally is gated
 //     silently — no "checked N targets" chatter. Only when the command contains
 //     something that cannot be judged statically (inline code, command
-//     substitution, variables, globs, xargs, sed -i, find -delete/-exec) does the
-//     tool print ONE gap line naming what was not checked. A gate that overstates
-//     its reach is worse than no gate.
+//     substitution, variables, globs, sed -i, find -delete/-exec, the targets
+//     stdin appends to `xargs`) does the tool print ONE gap line naming what was
+//     not checked. A gate that overstates its reach is worse than no gate.
 //
 // What the gate sees: literal targets of `>`, `>>`, `&>`, `tee`, `cp`, `mv`, `ln`,
 // `install`, `dd`, `rm`, `rmdir`, `unlink`, `mkdir`, `touch`, `truncate`, `sed -i`,
@@ -48,7 +49,9 @@
 // `shred`/`rimraf`, `rd`/`del`/`erase`/`Remove-Item` (judged on every platform:
 // without Git Bash the same command line runs through cmd.exe), `git clean`,
 // `git rm` (its pathspecs, `--pathspec-from-file` included — #138), `find -delete`
-// and `find -exec <delete verb>` (recursive or not — #125), and the inner string
+// and `find -exec <delete verb>` (recursive or not — #125), the literal operands
+// a delete verb is handed by `xargs` (#125: its own options and any wrapper
+// stripped, `xargs rm -f .env` read like `rm -f .env`), and the inner string
 // of `bash -c` / `sh -c` / `cmd /c` / `powershell -c`. There is no second delete
 // list in this file: a pathspec of `git rm` is read exactly like the operand of
 // `rm`, wildcards and guarded names included.
@@ -92,7 +95,7 @@
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { parseStatements } from "./exit-semantics.js";
-import { readFindDelete, scanDeleteTargets } from "../security/command-actions.js";
+import { readFindDelete, scanDeleteTargets, xargsDeleteReading } from "../security/command-actions.js";
 import {
   ENV_WILDCARD_EXIT,
   envWildcardDeleteVerdict,
@@ -149,7 +152,12 @@ export interface BashPathVerdict {
 const GAP_SUBSTITUTION = "$(...) / 反引号：被替换进来的路径不在命令行上";
 const GAP_VARIABLE = "变量展开：目标路径要到运行时才知道";
 const GAP_GLOB = "通配符：匹配出来的文件不在命令行上";
-const GAP_XARGS = "xargs：参数在运行时才产生，目标未验证";
+const GAP_XARGS = "xargs：参数由 stdin/管道追加，命令行上没有写明的目标未验证";
+// #125: the wording above used to say the arguments are "produced at run time",
+// which read as if `xargs rm -f .env` were an unchecked command. It is not: the
+// operands written after the verb are judged like `rm`'s, and only the words
+// stdin appends are unknown — so the stdin-only form says exactly that.
+const GAP_XARGS_STDIN = "xargs：删除目标完全来自 stdin/管道，命令行上没有写明的目标，删除目标未验证";
 const GAP_SED_IN_PLACE = "sed -i：替换脚本里的 w 命令会写命令行上没有的文件（文件参数本身已检查）";
 const GAP_FIND_DELETE = "find -delete：按条件删除的匹配集不在命令行上（删除门只判了起始目录 —— `-name` 匹配任意深度，没有 `-maxdepth 1` 或表达式不是纯合取时它不是一级通配符）";
 // #125 review: the pattern is judged as `<start>/<pattern>` ONLY under
@@ -407,8 +415,9 @@ export function analyzeBashPaths(command: string, cwd: string): BashPathAnalysis
 
   // Deletes come from the SHARED extraction (#112) — the same operands
   // `analyzeCommandActions` reads, wildcards reduced to their static prefix — so
-  // this gate only has to hand each one to judgeBashDeletePath(). xargs operands
-  // are deliberately absent: their gap line is the record. `find -delete` /
+  // this gate only has to hand each one to judgeBashDeletePath(). `xargs`'s
+  // literal operands are in that list too (#125); only the words stdin appends
+  // are absent, and their gap line is the record. `find -delete` /
   // `find -exec <delete verb>` contributes its start directory — or, under
   // `-maxdepth 1` and a plain conjunction, its `-name`/`-iname` pattern as
   // `<start>/<pattern>` (#125); what the inner command deletes stays on the gap
@@ -486,7 +495,16 @@ function scanProgram(segment: string, cwd: string, push: PushTarget, gap: (messa
   const inlineFlag = inline?.flags.find((f) => args.some((a) => a.text.toLowerCase() === f || a.text.toLowerCase().startsWith(`${f}=`)));
   if (inlineFlag) gap(`${program} ${inlineFlag} 的内联代码：代码里写的路径不在命令行上`);
 
-  if (program === "xargs") { gap(GAP_XARGS); return; }
+  if (program === "xargs") {
+    // #125: the literal operands of the delete verb after `xargs` are already in
+    // `scanDeleteTargets()`'s list — the same reading `rm` gets — so a command
+    // line that names them owes no gap line, exactly like `rm -f .env`. Only the
+    // words stdin appends stay invisible, and a verb with no operand has nothing
+    // but those.
+    const reading = xargsDeleteReading(args.map((a) => a.text));
+    if (!reading.namesOperands) gap(reading.deletes ? GAP_XARGS_STDIN : GAP_XARGS);
+    return;
+  }
   if (program === "cd" || program === "pushd" || program === "popd") { gap(GAP_CD); return; }
   if (program === "source" || program === "eval") { gap(GAP_SCRIPT); return; }
 

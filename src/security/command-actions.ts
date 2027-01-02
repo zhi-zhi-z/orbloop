@@ -1151,6 +1151,57 @@ function deleteSpecFor(
 /** `git rm`'s pathspec list can be read from a file instead of the command line. */
 const GIT_PATHSPEC_FROM_FILE = "--pathspec-from-file";
 
+/** `xargs`'s own options that consume the next word (`-n 2`, `-I {}`, `-a list`). */
+const XARGS_VALUE_OPTIONS = new Set([
+  "-I", "-n", "-P", "-d", "-L", "-s", "-E", "-a",
+  "--max-args", "--max-procs", "--delimiter", "--replace", "--arg-file",
+]);
+
+/**
+ * Whether a delete spec names operands ON THE COMMAND LINE — the ones a static
+ * gate can judge. `xargs` is the case that matters (#125): it APPENDS stdin's
+ * words to the ones written after the verb, so the written words are real
+ * targets while a spec with no operand has only stdin's.
+ */
+function namesDeleteOperands(spec: DeleteSpec): boolean {
+  return !spec.unresolvedOperands && spec.targets.length > 0;
+}
+
+/**
+ * What `xargs` names (#125): the inner command's words — xargs's own options and
+ * any wrapper in front of the real verb stripped — plus the delete spec that
+ * verb has. ONE reading, shared by the classifier walk here and by the bash path
+ * gate, so `xargs -n 2 rm -f .env` and `rm -f .env` cannot drift apart; the
+ * operand reading itself stays `deleteSpecFor()`'s.
+ */
+function xargsReading(args: string[], powerShell?: boolean): { inner: string[]; spec: DeleteSpec | null } {
+  let i = 0;
+  while (i < args.length && args[i].startsWith("-")) {
+    const o = args[i++];
+    if (XARGS_VALUE_OPTIONS.has(o) && i < args.length) i++;
+  }
+  const inner = args.slice(i);
+  if (inner.length === 0) return { inner, spec: null };
+  const { rest } = skipPrefixes(inner);
+  if (rest.length === 0) return { inner, spec: null };
+  return { inner, spec: deleteSpecFor(basenameLower(rest[0]), rest.slice(1), rest, { powerShell }) };
+}
+
+/**
+ * The bash path gate's view of one `xargs` command line (#125). Two answers:
+ *  - `deletes`: the inner command is a delete verb at all;
+ *  - `namesOperands`: it wrote operands on the command line. Those came to the
+ *    gate through `scanDeleteTargets()` with `rm`'s own reading, so the command
+ *    line owes no "not checked" line for them — exactly like `rm -f .env`.
+ *    The words stdin appends are still not on the command line, and a verb with
+ *    no operand at all has nothing but those.
+ */
+export function xargsDeleteReading(args: string[]): { deletes: boolean; namesOperands: boolean } {
+  const { spec } = xargsReading(args);
+  if (!spec) return { deletes: false, namesOperands: false };
+  return { deletes: true, namesOperands: namesDeleteOperands(spec) };
+}
+
 /** git's global options, which come BEFORE the subcommand. */
 const GIT_GLOBAL_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]);
 /** The two of them that move where relative paths are read from. `--work-tree`
@@ -1355,16 +1406,14 @@ function analyzeTokens(tokensIn: string[], cwd: string | null, state: AnalyzeSta
       }
     }
     if (head === "xargs") {
-      let i = 0;
-      while (i < args.length && args[i].startsWith("-")) {
-        const o = args[i++];
-        if (["-I", "-n", "-P", "-d", "-L", "-s", "-E", "--max-args", "--max-procs", "--delimiter", "--replace"].includes(o) && i < args.length) i++;
-      }
-      const inner = args.slice(i);
+      const { inner, spec: innerSpec } = xargsReading(args, state.powerShell);
       if (inner.length === 0) return cwd;
+      // #125: operands WRITTEN after the delete verb are delete targets in their
+      // own right — xargs appends stdin's words, it does not replace them — so
+      // they go to the gate exactly like `rm`'s. A spec with no operand has only
+      // stdin's words, and those stay on the gap ledger.
+      if (innerSpec && namesDeleteOperands(innerSpec) && state.collectDelete) state.collectDelete(innerSpec, cwd);
       // stdin-derived targets are unknown: recursive deletes via xargs fail closed.
-      const innerHead = basenameLower(inner[0]);
-      const innerSpec = deleteSpecFor(innerHead, inner.slice(1), inner, { powerShell: state.powerShell });
       if (innerSpec?.recursive) { analyzeDelete({ ...innerSpec, unresolvedOperands: true }, cwd, state); return cwd; }
       analyzeTokens(inner, cwd, state, { unresolvedOperands: true });
       return cwd;
@@ -1399,8 +1448,10 @@ function analyzeTokens(tokensIn: string[], cwd: string | null, state: AnalyzeSta
     // Recursive deletes and path risk.
     const spec = deleteSpecFor(head, args, rest, { powerShell: state.powerShell });
     if (spec) {
-      // Runtime-produced targets (xargs) stay on the gap ledger — one record per
-      // construct instead of a second ledger. `find -exec` is collected anyway:
+      // Words that only arrive at run time (stdin's) stay on the gap ledger —
+      // one record per construct instead of a second ledger; the literal
+      // operands of an `xargs` delete were collected in the branch above (#125).
+      // `find -exec` is collected anyway:
       // its start directory (or, under `-maxdepth 1`, its `-name`/`-iname`
       // pattern) IS on the command line, only the inner operands are not (#125),
       // and those are the words judgeBashDeletePath() sees.
@@ -1556,10 +1607,12 @@ interface DeleteTargetScan {
  * judged at the root (#125 review). Only the inner operands of `-exec` (`{}`,
  * stdin) are runtime data.
  *
- * Operands produced at runtime (`xargs rm`) are NOT reported here: the gate's gap
- * line is their single record, not a second ledger. Scripts (`sh clean.sh`,
- * `npm run clean`) and other commands that may delete from code the command line
- * does not show are out of scope for the same reason.
+ * `xargs rm` is reported when the delete verb NAMES its operands (#125) — those
+ * words are on the command line and are judged exactly like `rm`'s, xargs's own
+ * options stripped. Only a verb with no operand has nothing but stdin's words,
+ * and those are left to the gate's gap line (one record, not a second ledger).
+ * Scripts (`sh clean.sh`, `npm run clean`) and other commands that may delete
+ * from code the command line does not show are out of scope for the same reason.
  */
 export function scanDeleteTargets(command: string, ctx: ActionContext = {}): DeleteTargetScan {
   const scan: DeleteTargetScan = { targets: [], globs: [], unverified: [] };
