@@ -8,6 +8,7 @@ import { isAbsolute, join, resolve, parse } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDesktopServer } from "../server.mjs";
 import { EngineBridge, REPO_ROOT, buildEngineSpawn } from "../bridge.mjs";
+import { emptyDesktopState, loadDesktopState, recentWorkspacesForUi, recordWorkspace, resolveStartupWorkspace, saveDesktopState, stateFilePath, validRecentWorkspaces } from "../state.mjs";
 import { engineEntryPath, tsxCliPath } from "../../bin/launch.js";
 
 /** Windows can hold directory handles briefly after the engine child exits. */
@@ -622,6 +623,52 @@ test("desktop renderer: the workspace label reads status.workspace.root only", (
 
   const html = readFileSync(join(REPO_ROOT, "desktop", "renderer", "index.html"), "utf-8");
   ok(/id="switch-workspace"[^>]*hidden/.test(html), "the switch starts hidden and is enabled by the Electron shell");
+  const css = readFileSync(join(REPO_ROOT, "desktop", "renderer", "styles.css"), "utf-8");
+  ok(css.includes(".workspace-picker[hidden] { display: none; }"), "web-mode picker is actually hidden: CSS display:flex must not override [hidden]");
+  ok(appJs.includes("运行中，先停止再切换工作区") && appJs.includes("blockedHint"), "busy/switching state is explained via the picker title (disabled button cannot toast)");
+  // T1 workspace picker: folder icon + folder basename + action label; the long
+  // engine path is only a tooltip/fallback, and the picker keeps the existing
+  // no-renderer-path IPC contract.
+  ok(html.includes(`class="workspace-picker"`), "sidebar uses a workspace picker control");
+  ok(html.includes(`id="workspace-name"`), "picker shows the folder name element");
+  ok(html.includes(`id="workspace-action"`), "picker has the action label element");
+  ok(appJs.includes(`function workspaceFolderName(root) {`), "folder basename helper exists");
+  ok(appJs.includes(`if (nameEl) nameEl.textContent = name || "未选择";`), "picker shows the folder basename, not the full path");
+  ok(appJs.includes(`if (actionEl) actionEl.textContent = root ? "打开文件夹" : "选定工作区";`), "action label reads 打开文件夹/选定工作区");
+  ok(appJs.includes(`点击「打开文件夹」选定工作区（会新建会话）`), "full path is kept as the picker tooltip");
+  ok(appJs.includes(`if (fallback) fallback.hidden = true;`), "Electron hides the read-only path fallback");
+  ok(appJs.includes(`function renderWorkspaceSwitchModal(ctx)`), "workspace switch confirmation modal exists");
+  ok(appJs.includes(`切换工作区会新建会话；旧会话仍保留在原来的工作区，不会丢失。`), "confirmation explains the new-session behavior");
+  ok(appJs.includes(`if (hasSessionMessages()) { state.pendingWorkspaceSwitch`), "confirmation only appears when the session has messages");
+  ok(appJs.includes(`if (sameWorkspaceLoose(before, after)) { toast("当前工作区未变化"); return; }`), "same/alias workspace is a no-op without a switched toast");
+  ok(appJs.includes(`toast(\`已切换到工作区：`), "success toast uses the folder name");
+  ok(appJs.includes(`$("session-sub").textContent = state.sessionId ? state.sessionId.slice(0, 22) : "尚未开始";`), "topbar sub no longer repeats the workspace path");
+  ok(!appJs.includes(`· \${relativePath(workspaceRoot())}`), "the old session-sub path suffix is gone");
+  // T2: no-workspace welcome chooser + recent workspaces (paths stay in main; renderer sends indices only).
+  ok(html.includes(`id="welcome"`), "welcome chooser section exists");
+  ok(html.includes(`id="welcome-pick"`), "welcome has a pick-workspace button");
+  ok(html.includes(`id="welcome-recent"`), "welcome lists recent workspaces");
+  ok(html.includes(`id="recent-workspaces"`), "sidebar has a recent-workspaces toggle");
+  ok(html.includes(`id="recent-menu"`), "sidebar recent-workspaces menu exists");
+  ok(html.includes(`选择一个工作区开始`), "welcome title explains picking a workspace");
+  ok(appJs.includes(`function renderRecentWorkspaces()`), "recent list renderer exists");
+  ok(appJs.includes(`async function loadDesktopState()`), "desktop state loader exists");
+  ok(appJs.includes(`async function switchRecentWorkspace(index)`), "recent switch uses an index");
+  ok(appJs.includes(`requestWorkspaceSwitch("recent", i)`), "recent menu requests a switch by index");
+  ok(!appJs.includes('class: "ri-path"') && !appJs.includes('class: "wr-path"'), "recent lists show folder names only; full path stays in the title/tooltip");
+  ok(appJs.includes(`if (noWorkspaceSelected()) return;`), "send is blocked while no workspace is selected");
+  ok(appJs.includes(`请先选定工作区`), "composer hint points at picking a workspace");
+  ok(appJs.includes(`welcome.hidden = !noWs;`), "welcome toggles on no-workspace state");
+  const preloadForT2 = readFileSync(join(REPO_ROOT, "desktop", "preload.cjs"), "utf-8");
+  const mainForT2 = readFileSync(join(REPO_ROOT, "desktop", "electron-main.cjs"), "utf-8");
+  ok(preloadForT2.includes(`getDesktopState: () => ipcRenderer.invoke("orbloop:desktop-state")`), "preload exposes desktop state");
+  ok(preloadForT2.includes(`switchRecentWorkspace: (index) => ipcRenderer.invoke("orbloop:switch-recent-workspace", index)`), "preload passes only the recent index");
+  ok(mainForT2.includes(`ipcMain.handle("orbloop:desktop-state"`), "main handles desktop-state IPC");
+  ok(mainForT2.includes(`ipcMain.handle("orbloop:switch-recent-workspace"`), "main handles recent-workspace switch IPC");
+  ok(mainForT2.includes(`resolveStartupWorkspace(`), "main resolves startup workspace");
+  ok(mainForT2.includes(`persistWorkspace(desktop.bridge.workspace)`), "main persists the chosen workspace");
+  ok(mainForT2.includes(`stateMod.recordWorkspace(`), "main records workspace into state");
+  ok(mainForT2.includes(`desktop.bridge.switchWorkspace(list[idx])`), "main resolves the recent path itself (index -> path)");
 
   const preload = readFileSync(join(REPO_ROOT, "desktop", "preload.cjs"), "utf-8");
   ok(preload.includes(`pickWorkspace: () => ipcRenderer.invoke("orbloop:pick-workspace")`), "no path argument crosses the bridge");
@@ -630,4 +677,126 @@ test("desktop renderer: the workspace label reads status.workspace.root only", (
   ok(main.includes(`ipcMain.handle("orbloop:pick-workspace", async () =>`), "the handler takes no renderer path");
   ok(main.includes(`properties: ["openDirectory"]`), "the native directory picker is used");
   ok(main.includes("switchWorkspace(picked.filePaths[0])"), "the picked path goes straight to the bridge");
+});
+
+test("desktop state: last/recent persistence, alias dedupe, cap, corrupt tolerance and startup order", { timeout: 60_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "ouro-desktop-state-"));
+  const home = join(root, "data");
+  const dirs = [];
+  for (let i = 0; i < 10; i++) {
+    const d = join(root, `ws${i}`);
+    mkdirSync(d, { recursive: true });
+    dirs.push(d);
+  }
+  try {
+    // missing / corrupt / wrong-shaped state degrades to empty (never throws)
+    assert.deepEqual(loadDesktopState({ dataHome: home }), emptyDesktopState());
+    mkdirSync(home, { recursive: true });
+    writeFileSync(stateFilePath(home), "{not json", "utf-8");
+    assert.deepEqual(loadDesktopState({ dataHome: home }), emptyDesktopState());
+    writeFileSync(stateFilePath(home), JSON.stringify({ lastWorkspace: 123, recentWorkspaces: "nope" }), "utf-8");
+    assert.deepEqual(loadDesktopState({ dataHome: home }), emptyDesktopState());
+
+    // newest first, capped at 8
+    let st = emptyDesktopState();
+    for (const d of dirs) st = recordWorkspace(st, d);
+    assert.equal(st.recentWorkspaces.length, 8);
+    assert.equal(samePath(st.lastWorkspace, dirs[9]), true);
+    assert.equal(samePath(st.recentWorkspaces[0], dirs[9]), true);
+
+    // alias (symlink/junction) of an older workspace moves it to the front, no duplicate
+    const alias = join(root, "alias-ws3");
+    symlinkSync(dirs[3], alias, process.platform === "win32" ? "junction" : "dir");
+    st = recordWorkspace(st, alias);
+    assert.equal(st.recentWorkspaces.filter((x) => samePath(x, dirs[3])).length, 1, "alias must dedupe");
+    assert.equal(samePath(st.recentWorkspaces[0], dirs[3]), true);
+    if (process.platform === "win32") {
+      st = recordWorkspace(st, dirs[4].toLowerCase());
+      assert.equal(st.recentWorkspaces.filter((x) => samePath(x, dirs[4])).length, 1, "case variant must dedupe");
+    }
+
+    // save/load round-trip, saved under data home only
+    const saved = saveDesktopState(st, { dataHome: home });
+    const loaded = loadDesktopState({ dataHome: home });
+    assert.deepEqual(loaded, saved);
+    assert.equal(existsSync(join(home, "config.yaml")), false, "no config.yaml written");
+    assert.equal(existsSync(join(home, ".orbloop", "config.yaml")), false);
+
+    // startup resolution order: explicit > persisted > cwd > none
+    const stAB = recordWorkspace(recordWorkspace(emptyDesktopState(), dirs[0]), dirs[1]);
+    let r = resolveStartupWorkspace({ cliWorkspace: dirs[2], cwd: dirs[0], state: stAB });
+    assert.equal(r.source, "explicit");
+    assert.equal(samePath(r.workspace, dirs[2]), true);
+    r = resolveStartupWorkspace({ envWorkspace: dirs[2], cwd: dirs[0], state: stAB });
+    assert.equal(r.source, "explicit");
+    assert.equal(samePath(r.workspace, dirs[2]), true);
+    r = resolveStartupWorkspace({ cwd: dirs[0], state: stAB });
+    assert.equal(r.source, "persisted");
+    assert.equal(samePath(r.workspace, dirs[1]), true);
+    assert.throws(() => resolveStartupWorkspace({ cliWorkspace: "", cwd: dirs[0], state: stAB }), /empty/i);
+    assert.throws(() => resolveStartupWorkspace({ cliWorkspace: join(root, "missing"), cwd: dirs[0], state: stAB }), /does not exist/i);
+
+    const stMissing = { version: 1, lastWorkspace: join(root, "gone"), recentWorkspaces: [join(root, "gone")] };
+    r = resolveStartupWorkspace({ cwd: dirs[5], state: stMissing });
+    assert.equal(r.source, "cwd");
+    assert.equal(samePath(r.workspace, dirs[5]), true);
+    r = resolveStartupWorkspace({ cwd: homedir(), state: stMissing });
+    assert.equal(r.source, "none");
+    assert.equal(r.workspace, null);
+
+    // recent list for UI: invalid entries filtered; current workspace excluded
+    const stRec = { version: 1, lastWorkspace: dirs[1], recentWorkspaces: [dirs[1], dirs[2], join(root, "gone")] };
+    const valid = validRecentWorkspaces(stRec);
+    assert.equal(valid.some((x) => x.includes("gone")), false);
+    const forUi = recentWorkspacesForUi(stRec, dirs[1]);
+    assert.deepEqual(forUi.map((x) => samePath(x, dirs[2])), [true]);
+  } finally {
+    cleanupDir(root);
+  }
+});
+
+test("desktop no-workspace startup: server starts without an engine, then switching workspace starts it", { timeout: 240_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "ouro-desktop-nows-"));
+  const home = join(root, "data");
+  const work = join(root, "work");
+  mkdirSync(work, { recursive: true });
+  let desktop;
+  try {
+    desktop = await createDesktopServer({
+      workspace: null, port: 0,
+      env: {
+        ORBLOOP_DATA_HOME: home,
+        ORBLOOP_TEST: "1",
+        ORBLOOP_TEST_PROVIDER_MODULE: join(ROOT, "tests2", "helpers", "engine-protocol-provider.ts"),
+        DEEPSEEK_API_KEY: "sk-test-isolated-not-a-real-key",
+      },
+    });
+    assert.equal(desktop.bridge.workspace, null);
+    assert.equal(desktop.bridge.child, null, "no engine child is spawned before a workspace is chosen");
+
+    const snap = await api(desktop, "/api/snapshot");
+    assert.equal(snap.status, 200);
+    assert.equal(snap.data.engineAlive, false);
+    assert.equal(snap.data.status, null);
+
+    // Operations that need an engine reject cleanly (409) instead of crashing.
+    const q0 = await api(desktop, "/api/query", { text: "hello?" });
+    assert.equal(q0.status, 409);
+    assert.match(q0.data.error || "", /no workspace selected/i);
+    const n0 = await api(desktop, "/api/session/new", {});
+    assert.equal(n0.status, 409);
+    assert.match(n0.data.error || "", /no workspace selected/i);
+
+    // Picking a workspace starts the engine there and it answers queries.
+    const after = await desktop.bridge.switchWorkspace(work);
+    assert.equal(after.engineAlive, true);
+    assert.ok(after.sessionId);
+    assert.equal(samePath(after.status.workspace.root, work), true);
+    const from = desktop.bridge.events.length;
+    const qid = await desktop.bridge.query("hello after picking");
+    await desktop.bridge.waitFor((e) => e.type === "done" && e.id === qid, { from, timeoutMs: 60_000, label: "post-pick done" });
+  } finally {
+    try { await desktop?.close(); } catch { /* cleanup */ }
+    cleanupDir(root);
+  }
 });

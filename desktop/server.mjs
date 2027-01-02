@@ -76,7 +76,7 @@ export async function createDesktopServer(opts = {}) {
   const sseClients = new Set();
   let closed = false;
 
-  if (bridge.child === null && !opts.noStart) await bridge.start();
+  if (bridge.child === null && !opts.noStart && bridge.workspace) await bridge.start();
   const sendSse = (res, obj) => {
     if (res.writableEnded) return;
     try { res.write(`data: ${JSON.stringify(obj)}\n\n`); } catch { /* client disconnected */ }
@@ -199,7 +199,7 @@ export async function createDesktopServer(opts = {}) {
       }
     } catch (err) {
       const msg = String(err?.message ?? err);
-      const status = /running|cancel it|already running|switching|starting|active session|cannot delete|open in another instance|still open|live owner|another workspace/i.test(msg) ? 409 : /required|empty|invalid JSON|invalid session|too large/i.test(msg) ? 400 : 500;
+      const status = /running|cancel it|already running|switching|starting|active session|cannot delete|open in another instance|still open|live owner|another workspace|no workspace selected/i.test(msg) ? 409 : /required|empty|invalid JSON|invalid session|too large/i.test(msg) ? 400 : 500;
       return sendJson(res, status, { error: msg });
     }
   });

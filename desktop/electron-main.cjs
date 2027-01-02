@@ -11,14 +11,32 @@ let tray = null;
 let desktop = null;
 let isQuitting = false;
 let stopping = false;
+let stateMod = null;
+let desktopState = null;
 
-function workspaceArg() {
+/** Explicit workspace from CLI arg or env; undefined = not provided. */
+function explicitWorkspaceArg() {
   const args = process.argv.slice(1);
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--workspace") return args[i + 1] ?? "";
-    if (String(args[i]).startsWith("--workspace=")) return String(args[i]).slice("--workspace=".length);
+    if (args[i] === "--workspace") return { cli: args[i + 1] ?? "" };
+    if (String(args[i]).startsWith("--workspace=")) return { cli: String(args[i]).slice("--workspace=".length) };
   }
-  return process.env.ORBLOOP_DESKTOP_WORKSPACE || process.cwd();
+  const env = process.env.ORBLOOP_DESKTOP_WORKSPACE;
+  return { env: typeof env === "string" && env.trim() ? env : undefined };
+}
+
+function persistWorkspace(dir) {
+  if (!stateMod || !dir) return;
+  try {
+    desktopState = stateMod.recordWorkspace(desktopState, dir);
+    stateMod.saveDesktopState(desktopState, {});
+  } catch { /* state persistence is best-effort; the workspace still works */ }
+}
+
+function recentWorkspaceList() {
+  if (!stateMod || !desktopState) return [];
+  const current = desktop && desktop.bridge ? desktop.bridge.workspace : null;
+  try { return stateMod.recentWorkspacesForUi(desktopState, current); } catch { return []; }
 }
 
 function focusWindow() {
@@ -87,7 +105,7 @@ function registerWorkspaceIpc() {
     if (!desktop) return { ok: false, error: "desktop server is not ready" };
     if (desktop.bridge.busy) return { ok: false, error: "A query is running. Cancel it before switching workspaces." };
     if (desktop.bridge.switching) return { ok: false, error: "Workspace switching is in progress." };
-    const options = { title: "选择工作区", properties: ["openDirectory"], defaultPath: desktop.bridge.workspace };
+    const options = { title: "选择工作区", properties: ["openDirectory"], ...(desktop.bridge.workspace ? { defaultPath: desktop.bridge.workspace } : {}) };
     let picked;
     try {
       picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
@@ -97,7 +115,32 @@ function registerWorkspaceIpc() {
     if (!picked || picked.canceled || !picked.filePaths || !picked.filePaths.length) return { canceled: true };
     try {
       const snapshot = await desktop.bridge.switchWorkspace(picked.filePaths[0]);
-      return { ok: true, workspace: desktop.bridge.workspace, snapshot };
+      persistWorkspace(desktop.bridge.workspace);
+      return { ok: true, workspace: desktop.bridge.workspace, snapshot, recentWorkspaces: recentWorkspaceList() };
+    } catch (err) {
+      return { ok: false, error: String(err?.message ?? err) };
+    }
+  });
+
+  // Current workspace + recent workspaces (paths never come from the renderer).
+  ipcMain.handle("orbloop:desktop-state", async () => {
+    if (!desktop) return { current: null, recentWorkspaces: [] };
+    return { current: desktop.bridge.workspace || null, recentWorkspaces: recentWorkspaceList() };
+  });
+
+  // Switch to an entry of the recent list by INDEX; main resolves the path.
+  ipcMain.handle("orbloop:switch-recent-workspace", async (_event, index) => {
+    if (!desktop) return { ok: false, error: "desktop server is not ready" };
+    if (desktop.bridge.busy) return { ok: false, error: "A query is running. Cancel it before switching workspaces." };
+    if (desktop.bridge.switching) return { ok: false, error: "Workspace switching is in progress." };
+    const idx = Number(index);
+    if (!Number.isInteger(idx) || idx < 0) return { ok: false, error: "invalid recent workspace index" };
+    const list = recentWorkspaceList();
+    if (idx >= list.length) return { ok: false, error: "recent workspace is no longer available" };
+    try {
+      const snapshot = await desktop.bridge.switchWorkspace(list[idx]);
+      persistWorkspace(desktop.bridge.workspace);
+      return { ok: true, workspace: desktop.bridge.workspace, snapshot, recentWorkspaces: recentWorkspaceList() };
     } catch (err) {
       return { ok: false, error: String(err?.message ?? err) };
     }
@@ -106,7 +149,17 @@ function registerWorkspaceIpc() {
 
 async function createWindow() {
   const { createDesktopServer } = await import(pathToFileURL(path.join(__dirname, "server.mjs")).href);
-  desktop = await createDesktopServer({ workspace: workspaceArg(), port: 0 });
+  stateMod = await import(pathToFileURL(path.join(__dirname, "state.mjs")).href);
+  desktopState = stateMod.loadDesktopState({});
+  const explicit = explicitWorkspaceArg();
+  const resolved = stateMod.resolveStartupWorkspace({
+    cliWorkspace: explicit.cli,
+    envWorkspace: explicit.env,
+    cwd: process.cwd(),
+    state: desktopState,
+  });
+  desktop = await createDesktopServer({ workspace: resolved.workspace, port: 0 });
+  if (resolved.workspace) persistWorkspace(resolved.workspace);
   attachNotifications(desktop.bridge);
 
   win = new BrowserWindow({

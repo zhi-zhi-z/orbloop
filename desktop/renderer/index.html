@@ -11,9 +11,22 @@
   <div id="app">
     <aside id="sidebar">
       <div class="brand">OrbLoop <small>desktop mvp</small></div>
-      <div class="workspace-row">
-        <div class="workspace" id="workspace" title="workspace"></div>
-        <button id="switch-workspace" class="ghost" hidden title="选择另一个目录作为工作区（重启引擎并新开会话）">切换</button>
+      <div class="workspace-block">
+        <div class="workspace-row">
+          <button id="switch-workspace" class="workspace-picker" type="button" hidden title="选定工作区">
+            <svg class="workspace-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h4.2l1.8 2h7A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z"/>
+            </svg>
+            <span class="workspace-text">
+              <span class="workspace-kicker">工作区</span>
+              <span class="workspace-name" id="workspace-name">未选择</span>
+            </span>
+            <span class="workspace-action" id="workspace-action">选定工作区</span>
+          </button>
+          <button id="recent-workspaces" class="workspace-recent" type="button" hidden title="最近工作区" aria-label="最近工作区" aria-expanded="false">▾</button>
+          <div class="workspace" id="workspace" title="workspace"></div>
+        </div>
+        <div id="recent-menu" class="recent-menu" hidden></div>
       </div>
       <div class="side-actions">
         <button id="new-session" class="primary" title="开始新会话">＋ 新会话</button>
@@ -37,6 +50,19 @@
         <div class="status-chips" id="status-chips"></div>
       </header>
       <div id="banner" class="banner" hidden></div>
+      <section id="welcome" class="welcome" hidden>
+        <div class="welcome-card">
+          <div class="welcome-badge">OrbLoop · Desktop</div>
+          <h1>选择一个工作区开始</h1>
+          <p class="welcome-sub">OrbLoop 会在你选定的文件夹里读取和修改文件。选好后会开启一个新会话；之后启动会自动回到上次的工作区。</p>
+          <button id="welcome-pick" class="welcome-pick" type="button">选定工作区</button>
+          <div id="welcome-recent-wrap" class="welcome-recent-wrap" hidden>
+            <div class="welcome-recent-title">最近工作区</div>
+            <div id="welcome-recent" class="welcome-recent"></div>
+          </div>
+          <div class="welcome-note">没有可用的上次工作区（可能已被移动/删除，或当前目录不能作为工作区）。请选择一个文件夹。</div>
+        </div>
+      </section>
       <section id="chat" aria-live="polite"><div id="messages"></div></section>
       <footer id="composer">
         <textarea id="input" rows="2" placeholder="输入任务…（Enter 发送，Shift+Enter 换行）" aria-label="消息"></textarea>

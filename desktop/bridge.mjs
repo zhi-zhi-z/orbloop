@@ -77,7 +77,11 @@ export class EngineBridge extends EventEmitter {
     this.repoRoot = opts.repoRoot ?? REPO_ROOT;
     // The selected workspace IS the engine child's cwd (see buildEngineSpawn).
     // Validated up front so a bad `--workspace` fails at startup, not silently.
-    this.workspace = resolveEngineWorkspace(opts.workspace ?? process.env.ORBLOOP_DESKTOP_WORKSPACE ?? process.cwd());
+    // An explicit `null` means "no workspace selected yet" (Electron opens the
+    // chooser); the engine is only started after switchWorkspace() picks one.
+    this.workspace = opts.workspace === null
+      ? null
+      : resolveEngineWorkspace(opts.workspace ?? process.env.ORBLOOP_DESKTOP_WORKSPACE ?? process.cwd());
     this.env = opts.env ?? {};
     this.child = null;
     this.events = [];
@@ -218,6 +222,7 @@ export class EngineBridge extends EventEmitter {
 
   /** Start a fresh engine (no sessionId) or resume an existing session. */
   async start({ sessionId = null } = {}) {
+    if (!this.workspace) throw new Error("no workspace selected; pick a workspace first");
     await this.stop();
     this.events = [];
     this.history = [];
@@ -271,6 +276,7 @@ export class EngineBridge extends EventEmitter {
   }
 
   async switchSession(id) {
+    if (!this.workspace) throw new Error("no workspace selected; pick a workspace first");
     if (this.switching) throw new Error("Workspace switching is in progress.");
     if (this.busy) throw new Error("A query is running. Cancel it before switching sessions.");
     const sid = String(id ?? "").trim();
@@ -288,6 +294,7 @@ export class EngineBridge extends EventEmitter {
   }
 
   async newSession() {
+    if (!this.workspace) throw new Error("no workspace selected; pick a workspace first");
     if (this.switching) throw new Error("Workspace switching is in progress.");
     if (this.busy) throw new Error("A query is running. Cancel it before starting a new session.");
     return this.start({ sessionId: null });
@@ -298,8 +305,9 @@ export class EngineBridge extends EventEmitter {
    *
    * Semantics: stop -> new spawn cwd -> force a NEW session (no cross-workspace
    * resume: a transcript's relative paths and tool results belong to the old
-   * directory). Nothing is persisted — the config `security.workspaceRoot` is
-   * untouched, so this lasts for the life of the desktop process only.
+   * directory). The bridge itself persists nothing — the Electron shell keeps
+   * lastWorkspace/recentWorkspaces in desktop-state.json; config
+   * `security.workspaceRoot` is untouched.
    *
    * The candidate is validated with the shared rules both at the bridge
    * (startup / child-less switches) and by the live ENGINE (`workspace_check`:
@@ -338,7 +346,7 @@ export class EngineBridge extends EventEmitter {
         try {
           await this.stop();
           this.workspace = previous;
-          await this.start({ sessionId: null });
+          if (previous) await this.start({ sessionId: null });
         } catch { /* rollback is best-effort; the caller still sees the failure */ }
         throw err;
       }
@@ -351,6 +359,7 @@ export class EngineBridge extends EventEmitter {
   async query(text, id = randomUUID()) {
     const t = String(text ?? "").trim();
     if (!t) throw new Error("message is empty");
+    if (!this.workspace) throw new Error("no workspace selected; pick a workspace first");
     if (this.switching) throw new Error("Workspace switching is in progress; the message was not sent. Retry after the switch.");
     if (this.busy) throw new Error("A query is already running");
     this.busy = true;

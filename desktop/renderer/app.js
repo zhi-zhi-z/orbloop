@@ -27,6 +27,9 @@ const state = {
   pendingPermissions: [],
   pendingAsks: [],
   pendingDelete: null,
+  pendingWorkspaceSwitch: null,
+  recentWorkspaces: [],
+  recentMenuOpen: false,
   activeFile: null,
   activeView: "files",
   viewer: null,
@@ -224,26 +227,109 @@ function finishLiveAssistant(text) {
   }
 }
 
+function noWorkspaceSelected() {
+  return isElectron && !workspaceRoot();
+}
+
 function updateComposer() {
-  const locked = !!state.busy || !!state.switching;
+  const noWs = noWorkspaceSelected();
+  const locked = !!state.busy || !!state.switching || noWs;
+  $("input").disabled = noWs;
   $("send-btn").disabled = locked || !$("input").value.trim();
   $("cancel-btn").hidden = !state.busy;
-  $("composer-hint").textContent = state.switching ? "正在切换工作区…" : state.busy ? "运行中… 可在右侧查看文件改动，权限请求会弹窗" : "Enter 发送 · Shift+Enter 换行";
+  $("composer-hint").textContent = noWs ? "请先选定工作区" : state.switching ? "正在切换工作区…" : state.busy ? "运行中… 可在右侧查看文件改动，权限请求会弹窗" : "Enter 发送 · Shift+Enter 换行";
 }
 
 // ---- sessions / status / files ---------------------------------------------
+function workspaceFolderName(root) {
+  const s = String(root || "").replace(/[\\/]+$/, "");
+  return s ? baseName(s) : "";
+}
 function renderWorkspace() {
   const root = workspaceRoot();
-  $("workspace").textContent = root;
-  $("workspace").title = root;
+  const name = workspaceFolderName(root);
+  const fallback = $("workspace");
+  fallback.textContent = root;
+  fallback.title = root;
+  const picker = $("switch-workspace");
+  const nameEl = $("workspace-name");
+  const actionEl = $("workspace-action");
+  if (nameEl) nameEl.textContent = name || "未选择";
+  if (actionEl) actionEl.textContent = root ? "打开文件夹" : "选定工作区";
+  if (picker && !picker.hidden) {
+    picker.disabled = !!(state.busy || state.switching);
+    const blockedHint = state.switching ? "正在切换工作区…" : state.busy ? "运行中，先停止再切换工作区" : "";
+    picker.title = blockedHint || (root ? `${root}\n点击「打开文件夹」选定工作区（会新建会话）` : "选定工作区");
+    picker.setAttribute("aria-label", root ? `当前工作区 ${name}，点击打开文件夹` : "选定工作区");
+  }
+  // No valid workspace (no-workspace startup): show the welcome chooser instead
+  // of the chat/composer; session controls are disabled in renderSidebar.
+  const noWs = noWorkspaceSelected();
+  const welcome = $("welcome");
+  if (welcome) welcome.hidden = !noWs;
+  const chat = $("chat");
+  if (chat) chat.hidden = noWs;
+  const composer = $("composer");
+  if (composer) composer.hidden = noWs;
+  renderRecentWorkspaces();
+}
+
+function renderRecentWorkspaces() {
+  const items = isElectron && Array.isArray(state.recentWorkspaces) ? state.recentWorkspaces : [];
+  const cur = workspaceRoot();
+  const menu = $("recent-menu");
+  if (menu) {
+    menu.replaceChildren();
+    const open = state.recentMenuOpen && items.length > 0 && !state.switching;
+    menu.hidden = !open;
+    if (open) {
+      for (let i = 0; i < items.length; i++) {
+        const p = items[i];
+        menu.append(h("button", {
+          class: "recent-item", type: "button", title: p, disabled: state.busy || state.switching,
+          onclick: () => { state.recentMenuOpen = false; renderRecentWorkspaces(); requestWorkspaceSwitch("recent", i); },
+        },
+          h("span", { class: "ri-name", text: workspaceFolderName(p) || p }),
+        ));
+      }
+    }
+  }
+  const toggle = $("recent-workspaces");
+  if (toggle) {
+    toggle.hidden = !isElectron || items.length === 0;
+    toggle.disabled = !!(state.busy || state.switching);
+    toggle.textContent = state.recentMenuOpen ? "▴" : "▾";
+    toggle.setAttribute("aria-expanded", state.recentMenuOpen ? "true" : "false");
+    toggle.title = items.length ? `最近工作区（${items.length}）` : "最近工作区";
+  }
+  const wrap = $("welcome-recent-wrap");
+  const box = $("welcome-recent");
+  if (wrap && box) {
+    box.replaceChildren();
+    wrap.hidden = !(isElectron && items.length > 0);
+    for (let i = 0; i < items.length; i++) {
+      const p = items[i];
+      box.append(h("button", {
+        class: "welcome-recent-item", type: "button", title: p, disabled: state.busy || state.switching,
+        onclick: () => requestWorkspaceSwitch("recent", i),
+      },
+        h("span", { class: "wr-name", text: workspaceFolderName(p) || p }),
+      ));
+    }
+  }
+  // Avoid stale menu state when the current workspace changes.
+  if (cur && state.recentMenuOpen && items.some((p) => sameWorkspaceLoose(p, cur))) state.recentMenuOpen = false;
 }
 
 function renderSidebar() {
   renderWorkspace();
   const list = $("session-list");
   list.replaceChildren();
-  const locked = !!(state.busy || state.switching);
-  if (!state.sessions.length) {
+  const noWs = noWorkspaceSelected();
+  const locked = !!(state.busy || state.switching || noWs);
+  if (noWs) {
+    list.append(h("div", { class: "note-row", text: "选定工作区后显示会话" }));
+  } else if (!state.sessions.length) {
     list.append(h("div", { class: "note-row", text: "暂无历史会话" }));
   }
   for (const s of state.sessions) {
@@ -272,11 +358,13 @@ function renderSidebar() {
   $("new-session").disabled = locked;
   $("fork-session").disabled = locked || !state.sessionId;
   $("refresh-sessions").disabled = locked;
+  const welcomePick = $("welcome-pick");
+  if (welcomePick) welcomePick.disabled = !!(state.busy || state.switching);
   const active = state.sessions.find((s) => s.id === state.sessionId);
   const title = active?.title || active?.preview || (state.sessionId ? `会话 ${state.sessionId.slice(0, 12)}` : "新会话");
   $("session-title").textContent = shorten(title, 60);
   $("session-title").title = title;
-  $("session-sub").textContent = `${state.sessionId ? state.sessionId.slice(0, 22) : "尚未开始"} · ${relativePath(workspaceRoot())}`;
+  $("session-sub").textContent = state.sessionId ? state.sessionId.slice(0, 22) : "尚未开始";
 }
 function statusChip(text, cls = "") { return h("span", { class: `chip ${cls}`, text }); }
 
@@ -286,6 +374,7 @@ function renderStatus() {
   const status = state.status || {};
   const provider = status.model?.provider || "";
   const model = status.model?.name || status.model?.model || "";
+  if (noWorkspaceSelected()) wrap.append(statusChip("未选择工作区", "warn"));
   wrap.append(statusChip(model ? `${provider ? provider + "/" : ""}${model}` : "模型未配置"));
   const last = state.usage || status.usage?.last || null;
   const cumulative = status.usage?.cumulative || null;
@@ -562,6 +651,7 @@ function applySnapshot(snap, { replaceChat = true } = {}) {
   state.pendingPermissions = Array.isArray(snap.pendingPermissions) ? snap.pendingPermissions : [];
   state.pendingAsks = Array.isArray(snap.pendingAsks) ? snap.pendingAsks : [];
   state.pendingDelete = null;
+  state.pendingWorkspaceSwitch = null;
   if (replaceChat) {
     state.chat = chatFromHistory(snap.history || []);
     state.liveAssistant = null;
@@ -604,7 +694,36 @@ function renderModal() {
   const ask = activeAsk();
   if (ask) return renderAskModal(ask);
   if (state.pendingDelete) return renderDeleteModal(state.pendingDelete);
+  if (state.pendingWorkspaceSwitch) return renderWorkspaceSwitchModal(state.pendingWorkspaceSwitch);
   return undefined;
+}
+
+function renderWorkspaceSwitchModal(ctx) {
+  const root = $("modal-root");
+  const cur = workspaceFolderName(workspaceRoot()) || "当前工作区";
+  const isRecent = !!(ctx && ctx.kind === "recent");
+  const recentPath = isRecent && Number.isInteger(ctx.index) ? state.recentWorkspaces[ctx.index] : "";
+  const recentName = recentPath ? (workspaceFolderName(recentPath) || recentPath) : "";
+  const cancel = h("button", { class: "btn-deny", text: "取消（Esc）", onclick: () => { state.pendingWorkspaceSwitch = null; renderModal(); } });
+  const go = h("button", { class: "btn-allow", text: isRecent ? "切换到此工作区" : "选择文件夹", onclick: () => {
+    const pending = state.pendingWorkspaceSwitch;
+    state.pendingWorkspaceSwitch = null;
+    renderModal();
+    if (pending && pending.kind === "recent") void switchRecentWorkspace(pending.index);
+    else void pickAndSwitchWorkspace();
+  } });
+  const dialog = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": "切换工作区" },
+    h("div", { class: "modal-head" },
+      h("div", {}, h("div", { class: "modal-title", text: "切换工作区？" }), h("div", { class: "modal-sub", text: isRecent ? `当前工作区：${cur} → ${recentName || "最近工作区"}` : `当前工作区：${cur}` })),
+      h("span", { class: "risk-badge caution", text: "新会话" }),
+    ),
+    h("div", { class: "modal-body" },
+      h("div", { class: "caution-box", text: "切换工作区会新建会话；旧会话仍保留在原来的工作区，不会丢失。" }),
+      h("div", { class: "viewer-note", text: isRecent ? `将直接切换到最近工作区「${recentName}」；引擎会在该目录重启，新会话为空。想查看旧会话，切回原工作区即可。` : "接下来会打开系统的文件夹选择框；选定后引擎会在新目录重启，新会话为空。想查看旧会话，切回原工作区即可。" }),
+    ),
+    h("div", { class: "modal-foot" }, h("span", { class: "spacer" }), cancel, go),
+  );
+  root.append(h("div", { class: "modal-mask" }, dialog));
 }
 
 function renderPermissionModal(req) {
@@ -940,44 +1059,99 @@ function connectEvents() {
 // The renderer can NEVER hand a path to the main process: clicking this button
 // only asks the native dialog to open, and main decides what the new workspace
 // is. `desktop:web` (no Electron) shows the path read-only instead.
+function hasSessionMessages() {
+  return state.chat.length > 0 || state.history.length > 0;
+}
+
+function sameWorkspaceLoose(a, b) {
+  const norm = (p) => String(p || "").trim().replace(/[\\/]+/g, "/").replace(/\/+$/, "");
+  const x = norm(a);
+  const y = norm(b);
+  if (!x || !y) return false;
+  const platform = (window.desktopShell && window.desktopShell.platform) || "";
+  return platform === "win32" ? x.toLowerCase() === y.toLowerCase() : x === y;
+}
+
+async function loadDesktopState() {
+  if (!isElectron || !window.desktopShell || typeof window.desktopShell.getDesktopState !== "function") return;
+  try {
+    const s = await window.desktopShell.getDesktopState();
+    state.recentWorkspaces = Array.isArray(s && s.recentWorkspaces) ? s.recentWorkspaces : [];
+  } catch { /* recent list is best-effort */ }
+  renderRecentWorkspaces();
+}
+
+function requestWorkspaceSwitch(kind = "pick", index = null) {
+  if (state.switching) { toast("正在切换工作区…"); return; }
+  if (state.busy) { toast("运行中，先停止再切换工作区"); return; }
+  if (hasSessionMessages()) { state.pendingWorkspaceSwitch = { kind, index }; renderModal(); return; }
+  if (kind === "recent") void switchRecentWorkspace(index);
+  else void pickAndSwitchWorkspace();
+}
+
 function setupWorkspaceSwitch() {
   const btn = $("switch-workspace");
   const pick = window.desktopShell && window.desktopShell.pickWorkspace;
   if (!isElectron || typeof pick !== "function") { btn.hidden = true; btn.onclick = null; return; }
   btn.hidden = false;
-  btn.onclick = async () => {
-    if (state.switching) { toast("正在切换工作区…"); return; }
-    if (state.busy) { toast("运行中，先停止再切换工作区"); return; }
-    state.switching = true;
-    btn.disabled = true;
+  const fallback = $("workspace");
+  if (fallback) fallback.hidden = true;
+  btn.onclick = () => requestWorkspaceSwitch("pick");
+}
+
+async function performWorkspaceSwitch(switcher) {
+  const btn = $("switch-workspace");
+  if (!isElectron || typeof switcher !== "function") return;
+  if (state.switching) { toast("正在切换工作区…"); return; }
+  if (state.busy) { toast("运行中，先停止再切换工作区"); return; }
+  const before = workspaceRoot();
+  state.switching = true;
+  state.recentMenuOpen = false;
+  if (btn) btn.disabled = true;
+  updateComposer(); renderSidebar();
+  try {
+    const r = await switcher();
+    if (!r || r.canceled) return;
+    if (!r.ok) { toast(`切换失败：${r.error || "这个目录不能作为工作区"}`); return; }
+    const after = String(r.workspace || r.snapshot?.status?.workspace?.root || "");
+    if (sameWorkspaceLoose(before, after)) { toast("当前工作区未变化"); return; }
+    state.pendingPermissions = [];
+    state.pendingAsks = [];
+    // Old-workspace file view/diff and any pending file refresh timer must not
+    // leak into the new workspace; bump the epoch so in-flight fetches drop.
+    state.activeFile = null;
+    state.viewer = null;
+    state.usage = null;
+    state.context = null;
+    clearTimeout(state.filesTimer);
+    state.filesTimer = null;
+    state.viewEpoch = (state.viewEpoch || 0) + 1;
+    switchInspectorTab("files");
+    if (r.snapshot) applySnapshot(r.snapshot, { replaceChat: true });
+    if (Array.isArray(r.recentWorkspaces)) state.recentWorkspaces = r.recentWorkspaces;
+    clearBanner();
+    toast(`已切换到工作区：${workspaceFolderName(after || workspaceRoot()) || "新工作区"}`);
+    void loadDesktopState();
+  } catch (e) {
+    toast(`切换失败：${e.message}`);
+  } finally {
+    state.switching = false;
+    if (btn) btn.disabled = false;
     updateComposer(); renderSidebar();
-    try {
-      const r = await pick();
-      if (!r || r.canceled) return;
-      if (!r.ok) { toast(`切换失败：${r.error || "这个目录不能作为工作区"}`); return; }
-      state.pendingPermissions = [];
-      state.pendingAsks = [];
-      // Old-workspace file view/diff and any pending file refresh timer must not
-      // leak into the new workspace; bump the epoch so in-flight fetches drop.
-      state.activeFile = null;
-      state.viewer = null;
-      state.usage = null;
-      state.context = null;
-      clearTimeout(state.filesTimer);
-      state.filesTimer = null;
-      state.viewEpoch = (state.viewEpoch || 0) + 1;
-      switchInspectorTab("files");
-      if (r.snapshot) applySnapshot(r.snapshot, { replaceChat: true });
-      clearBanner();
-      toast(`工作区已切换：${r.workspace || workspaceRoot()}`);
-    } catch (e) {
-      toast(`切换失败：${e.message}`);
-    } finally {
-      state.switching = false;
-      btn.disabled = false;
-      updateComposer(); renderSidebar();
-    }
-  };
+  }
+}
+
+async function pickAndSwitchWorkspace() {
+  const pick = window.desktopShell && window.desktopShell.pickWorkspace;
+  if (!isElectron || typeof pick !== "function") return;
+  await performWorkspaceSwitch(() => pick());
+}
+
+async function switchRecentWorkspace(index) {
+  const sw = window.desktopShell && window.desktopShell.switchRecentWorkspace;
+  if (!isElectron || typeof sw !== "function") return;
+  if (!Number.isInteger(index) || index < 0) return;
+  await performWorkspaceSwitch(() => sw(index));
 }
 
 // ---- actions ----------------------------------------------------------------
@@ -985,6 +1159,7 @@ async function sendMessage() {
   const input = $("input");
   const text = input.value.trim();
   if (!text || state.busy || state.switching) return;
+  if (noWorkspaceSelected()) return;
   const key = nextKey();
   const id = `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   state.chat.push({ kind: "user", key, text });
@@ -1035,6 +1210,17 @@ async function boot() {
   $("fork-session").onclick = forkSession;
   $("refresh-sessions").onclick = refreshSessions;
   $("refresh-files").onclick = refreshFilesNow;
+  const welcomePick = $("welcome-pick");
+  if (welcomePick) welcomePick.onclick = () => requestWorkspaceSwitch("pick");
+  const recentToggle = $("recent-workspaces");
+  if (recentToggle) recentToggle.onclick = () => { state.recentMenuOpen = !state.recentMenuOpen; renderRecentWorkspaces(); };
+  document.addEventListener("click", (e) => {
+    if (!state.recentMenuOpen) return;
+    const t = e.target;
+    if (t && t.closest && (t.closest("#recent-menu") || t.closest("#recent-workspaces"))) return;
+    state.recentMenuOpen = false;
+    renderRecentWorkspaces();
+  });
   document.querySelectorAll(".tab").forEach((b) => { b.onclick = () => switchInspectorTab(b.dataset.view); });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
@@ -1060,6 +1246,18 @@ async function boot() {
       e.preventDefault();
       state.pendingDelete = null;
       renderModal();
+      return;
+    }
+    if (state.pendingWorkspaceSwitch) {
+      e.preventDefault();
+      state.pendingWorkspaceSwitch = null;
+      renderModal();
+      return;
+    }
+    if (state.recentMenuOpen) {
+      e.preventDefault();
+      state.recentMenuOpen = false;
+      renderRecentWorkspaces();
     }
   });
   renderChat(); renderStatus(); renderFiles(); renderViewer(); updateComposer();
@@ -1067,6 +1265,7 @@ async function boot() {
     const snap = await api("/api/snapshot");
     applySnapshot(snap, { replaceChat: true });
     connectEvents();
+    void loadDesktopState();
   } catch (e) {
     setConn("连接失败", "bad");
     showBanner(`无法连接本地桌面服务：${e.message}`);
